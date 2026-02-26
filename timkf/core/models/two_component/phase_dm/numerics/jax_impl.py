@@ -1,25 +1,32 @@
 """jax implementation of two-component phase model (numpy -> jax.numpy)"""
 # TODO: add DM related modifications
 
+from typing import Literal
+
 import jax
 from jax.numpy import finfo, float64, array, asarray, where, arange
-from jax.numpy import (
-    ceil,
-    log10,
-    expm1,
-    abs,
-    diagflat,
-    empty,
-    polyval,
-    zeros,
-)
-from ....base import ModelConfig, MyBaseModel
+from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, ones
+from ....base import ModelConfig
 
 jax.config.update("jax_enable_x64", True)
 
 
-class JaxTwoComponentPhaseWithDM(MyBaseModel):
+# def get_backend(backend_str: str):
+#     if backend_str == "jax":
+#         import jax.numpy as xp
+#     elif backend_str == "numpy":
+#         import numpy as xp
+#     else:
+#         raise ValueError("backend must be 'numpy' or 'jax'")
+#     return xp
+
+
+class JaxTwoComponentPhaseWithDM:
     def __init__(self, model_config: ModelConfig):
+        self.model_config = model_config
+        # self.xp = get_backend(model_config.numeric_impl)
+
+    def basic_setup(self):
         self.dtype = float64
         self.highest_leading_order: int = 3
         # this is set by knowing np.finfo(np.float64).eps ~ 1e-16 and our leading order is x^3
@@ -28,12 +35,12 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
             log10((finfo(self.dtype).eps) ** (1 / self.highest_leading_order))
         )  # float64 -> 1e-5
 
-        if model_config.Omega_ref is None:
+        if self.model_config.Omega_ref is None:
             raise NotImplementedError(
                 "Omega_ref cannot be None for JaxTwoComponentPhaseWithDM"
             )
-        self.Omega_ref = model_config.Omega_ref
-        self.Omega_dot_ref = model_config.Omega_dot_ref
+        self.Omega_ref = self.model_config.Omega_ref
+        self.Omega_dot_ref = self.model_config.Omega_dot_ref
 
     @staticmethod
     def param_map(params: dict):
@@ -68,8 +75,9 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
         self,
         params,
         dts,
+        R_orig,
         K_DM: float = 4.148808e3,  # MHz -> seconds for DM in pc cm^-3)
-    ):
+    ) -> tuple[Literal["F", "Q", "B", "H", "R"]]:
         """
         Build Kalman matrices: F, Q, B, H, R for the two-component phase model with DM.
         """
@@ -89,8 +97,31 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
         F = self._construct_transit_F(tauc, taus)
         Q = self._construct_proccov_Q(tauc, taus, Qc, Qs)
         B = self._construct_control_B(tauc, taus, Nc, Ns, dts)
+        R = self._construct_2CDM_meascov_R(
+            len(dts),
+            1,  # only one band for now, can be easily modified to multiple bands by changing the mask_band input
+            ones(
+                len(dts)
+            ),  # all ones for now, can be modified to mask certain epochs/bands
+            R_orig=R_orig,
+            EFAC=params["EFAC"],
+            EQUAD=params["EQUAD"],
+            jitter=params.get("jitter", None),
+        )
+        H = self._construct_2CDM_measmat_H(
+            len(dts),
+            1,  # only one band for now, can be easily modified to multiple bands by changing the mask_band input
+            ones(
+                len(dts)
+            ),  # all ones for now, can be modified to mask certain epochs/bands
+            nu_ep=params.get(
+                "nu_ep", 1e60
+            ),  # only needed for DM contribution to H, set to 0 if not provided
+            omega_ref=self.Omega_ref,
+            K_DM=K_DM,
+        )
 
-        return F, Q, B
+        return F, Q, B, H, R
 
     def build_2C_FQB(self, params, dts):
         """
@@ -109,9 +140,9 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
         self.small_mask = abs(self.dts_tau) < self.TAYLOR_THRESHOLD
         self.small_dts_tau = self.dts_tau[self.small_mask]
 
-        F = self._construct_transit_F(tauc, taus)
-        Q = self._construct_proccov_Q(tauc, taus, Qc, Qs)
-        B = self._construct_control_B(tauc, taus, Nc, Ns, dts)
+        F = self._construct_2C_transit_F(tauc, taus)
+        Q = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
+        B = self._construct_2C_torques_B(tauc, taus, Nc, Ns, dts)
 
         return F, Q, B
 
@@ -140,6 +171,30 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
         )
 
         return X0, P0
+
+    def _construct_transit_F(self, tauc, taus):
+        F_2C = self._construct_2C_transit_F(tauc, taus)
+        F_DM = array([1], dtype=self.dtype)
+        F = zeros((len(self.dts_tau), 5, 5))
+        F = F.at[:, :4, :4].set(F_2C)
+        F = F.at[:, 4, 4].set(F_DM)
+        return F
+
+    def _construct_proccov_Q(self, tauc, taus, Qc, Qs, dts, Qdm):
+        Q_2C = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
+        Q_DM = array([Qdm * dts**2 / 2], dtype=self.dtype)  # simple random walk for DM
+        Q = zeros((len(self.dts_tau), 5, 5))
+        Q = Q.at[:, :4, :4].set(Q_2C)
+        Q = Q.at[:, 4, 4].set(Q_DM)
+        return Q
+
+    def _construct_control_B(self, tauc, taus, Nc, Ns, dts):
+        B_2C = self._construct_2C_torques_B(tauc, taus, Nc, Ns, dts)
+        B_DM = array([0], dtype=self.dtype)  # no external drives for DM
+        B = zeros((len(self.dts_tau), 5))
+        B = B.at[:, :4].set(B_2C)
+        B = B.at[:, 4].set(B_DM)
+        return B
 
     def _construct_2C_proccov_Q(self, tauc, taus, Qc, Qs):
         tau = 1 / (1 / tauc + 1 / taus)
@@ -282,7 +337,7 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
 
         return F
 
-    def _construct_2C_control_B(self, tauc, taus, Nc, Ns, dts):
+    def _construct_2C_torques_B(self, tauc, taus, Nc, Ns, dts):
         tau = (tauc * taus) / (tauc + taus)
         Na = (Nc - Ns) / (tauc + taus)
         Nb = (tauc * Nc + taus * Ns) / (tauc + taus)
@@ -318,33 +373,13 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
         B = B.at[:, 3].set(-tauc * Na_tau_1m_dts_over_tau_decay + Nb_dts)
         return B
 
-    def _construct_meascov_R(self, R_orig, EFAC, EQUAD):
+    def _construct_2C_meascov_R(self, R_orig, EFAC, EQUAD):
         return R_orig * EFAC**2 + EQUAD**2
 
-    def _construct_2CDM_measmat_HR(
-        self,
-        nepochs,
-        nbands,
-        R_orig,
-        nu_ep,
-        mask_band,
-        *,
-        omega_ref,
-        K_DM,
-        EFAC,
-        EQUAD,
-        jitter=None,
+    def _construct_2CDM_meascov_R(
+        self, nepochs, nbands, mask_band, R_orig, EFAC, EQUAD, jitter=None
     ):
         NE, NB = nepochs, nbands
-        N_STATES = 5  # [phi_c, phi_s, Omega_c, Omega_s, DM]
-        # ========== H ==========
-        beta = omega_ref * K_DM / (nu_ep**2)  # (nepochs, nbands)
-        H = zeros((NE, NB, N_STATES))
-        H = H.at[:, :, 0].set(1.0 * mask_band)  # we only observe phi_c
-        H = H.at[:, :, 4].set(
-            beta * mask_band
-        )  # DM contribution only for the masked (observed) band
-
         # ========== R ==========
         # base diagonal R_orig, (nepochs, nbands)
         diag = R_orig * EFAC**2 + EQUAD**2
@@ -360,5 +395,26 @@ class JaxTwoComponentPhaseWithDM(MyBaseModel):
             # only correlate present entries: outer(mask, mask)
             mm = mask_band[:, :, None] * mask_band[:, None, :]
             R = R + jitter * mm
+        return R
 
-        return H, R
+    def _construct_2CDM_measmat_H(
+        self,
+        nepochs,
+        nbands,
+        mask_band,
+        *,
+        omega_ref,
+        nu_ep,
+        K_DM,
+    ):
+        NE, NB = nepochs, nbands
+        N_STATES = 5  # [phi_c, phi_s, Omega_c, Omega_s, DM]
+        # ========== H ==========
+        beta = omega_ref * K_DM / (nu_ep**2)  # (nepochs, nbands)
+        H = zeros((NE, NB, N_STATES))
+        H = H.at[:, :, 0].set(1.0 * mask_band)  # we only observe phi_c
+        H = H.at[:, :, 4].set(
+            beta * mask_band
+        )  # DM contribution only for the masked (observed) band
+
+        return H
