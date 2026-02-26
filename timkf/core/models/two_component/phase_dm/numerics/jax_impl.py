@@ -1,11 +1,13 @@
-"""jax implementation of two-component phase model (numpy -> jax.numpy)"""
-# TODO: add DM related modifications
+"""JAX dynamics for the two-component + DM model.
 
-from typing import Literal
+This class intentionally owns only process dynamics terms (F/Q/B) and initial-state
+guessing. Observation terms (y/H/R, including multiband/ragged handling) are now
+built in ``timkf.core.observations.builders``.
+"""
 
 import jax
-from jax.numpy import finfo, float64, array, asarray, where, arange
-from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, ones
+from jax.numpy import finfo, float64, array, asarray
+from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros
 from ....base import ModelConfig
 
 jax.config.update("jax_enable_x64", True)
@@ -24,7 +26,7 @@ jax.config.update("jax_enable_x64", True)
 class JaxTwoComponentPhaseWithDM:
     def __init__(self, model_config: ModelConfig):
         self.model_config = model_config
-        # self.xp = get_backend(model_config.numeric_impl)
+        self.basic_setup()
 
     def basic_setup(self):
         self.dtype = float64
@@ -71,59 +73,7 @@ class JaxTwoComponentPhaseWithDM:
             float64(Ns),
         )
 
-    def build_2CDM_FQBHR(
-        self,
-        params,
-        dts,
-        R_orig,
-        K_DM: float = 4.148808e3,  # MHz -> seconds for DM in pc cm^-3)
-    ) -> tuple[Literal["F", "Q", "B", "H", "R"]]:
-        """
-        Build Kalman matrices: F, Q, B, H, R for the two-component phase model with DM.
-        """
-        tauc, taus, Qc, Qs, Nc, Ns = self.param_map(params)
-
-        dts = asarray(dts, dtype=self.dtype)
-        self.dts_tau = dts / float64(params["tau"])
-        # jnp.expm1 does not support dtype specification, make sure the input is already in dtype
-        self.decay_m1 = expm1(-self.dts_tau)
-        self.decay = self.decay_m1 + 1
-        assert (-self.decay_m1 >= 0).all(), (
-            "1 - exp_neg_dts_over_tau cannot be negative"
-        )
-        self.small_mask = abs(self.dts_tau) < self.TAYLOR_THRESHOLD
-        self.small_dts_tau = self.dts_tau[self.small_mask]
-
-        F = self._construct_transit_F(tauc, taus)
-        Q = self._construct_proccov_Q(tauc, taus, Qc, Qs)
-        B = self._construct_control_B(tauc, taus, Nc, Ns, dts)
-        R = self._construct_2CDM_meascov_R(
-            len(dts),
-            1,  # only one band for now, can be easily modified to multiple bands by changing the mask_band input
-            ones(
-                len(dts)
-            ),  # all ones for now, can be modified to mask certain epochs/bands
-            R_orig=R_orig,
-            EFAC=params["EFAC"],
-            EQUAD=params["EQUAD"],
-            jitter=params.get("jitter", None),
-        )
-        H = self._construct_2CDM_measmat_H(
-            len(dts),
-            1,  # only one band for now, can be easily modified to multiple bands by changing the mask_band input
-            ones(
-                len(dts)
-            ),  # all ones for now, can be modified to mask certain epochs/bands
-            nu_ep=params.get(
-                "nu_ep", 1e60
-            ),  # only needed for DM contribution to H, set to 0 if not provided
-            omega_ref=self.Omega_ref,
-            K_DM=K_DM,
-        )
-
-        return F, Q, B, H, R
-
-    def build_2C_FQB(self, params, dts):
+    def initialise_KFmatricesFQB(self, params, dts):
         """
         Initialise Kalman matrices: F, Q, B.
         """
@@ -146,6 +96,10 @@ class JaxTwoComponentPhaseWithDM:
 
         return F, Q, B
 
+    # Backward-compatible alias for older call sites.
+    def build_2C_FQB(self, params, dts):
+        return self.initialise_KFmatricesFQB(params, dts)
+
     def initial_state_guess(self, params: dict, measurement_R, dt_av):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
@@ -162,12 +116,20 @@ class JaxTwoComponentPhaseWithDM:
         omgc_0 = omgc_0 - self.Omega_ref
         omgs_0 = omgs_0 - self.Omega_ref
 
-        phase_cov = measurement_R[0]
+        phase_cov_arr = asarray(measurement_R, dtype=self.dtype)
+        if phase_cov_arr.ndim == 0:
+            phase_cov = phase_cov_arr
+        elif phase_cov_arr.ndim == 1:
+            phase_cov = phase_cov_arr[0]
+        else:
+            phase_cov = phase_cov_arr[0, 0]
         freq_cov = phase_cov / (dt_av) ** 2
 
-        X0 = array([phic_0, phis_0, omgc_0, omgs_0], dtype=self.dtype)
+        dm_0 = self.dtype(params.get("dm_0", 0.0))
+        dm_cov = self.dtype(params.get("dm_cov_0", phase_cov))
+        X0 = array([phic_0, phis_0, omgc_0, omgs_0, dm_0], dtype=self.dtype)
         P0 = diagflat(
-            array([phase_cov, phase_cov, freq_cov, freq_cov], dtype=self.dtype)
+            array([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov], dtype=self.dtype)
         )
 
         return X0, P0
@@ -180,7 +142,9 @@ class JaxTwoComponentPhaseWithDM:
         F = F.at[:, 4, 4].set(F_DM)
         return F
 
-    def _construct_proccov_Q(self, tauc, taus, Qc, Qs, dts, Qdm):
+    def _construct_proccov_Q(self, tauc, taus, Qc, Qs, dts=None, Qdm=0.0):
+        if dts is None:
+            dts = self.dts_tau
         Q_2C = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
         Q_DM = array([Qdm * dts**2 / 2], dtype=self.dtype)  # simple random walk for DM
         Q = zeros((len(self.dts_tau), 5, 5))
@@ -375,46 +339,3 @@ class JaxTwoComponentPhaseWithDM:
 
     def _construct_2C_meascov_R(self, R_orig, EFAC, EQUAD):
         return R_orig * EFAC**2 + EQUAD**2
-
-    def _construct_2CDM_meascov_R(
-        self, nepochs, nbands, mask_band, R_orig, EFAC, EQUAD, jitter=None
-    ):
-        NE, NB = nepochs, nbands
-        # ========== R ==========
-        # base diagonal R_orig, (nepochs, nbands)
-        diag = R_orig * EFAC**2 + EQUAD**2
-        # mask missing by huge variance
-        HUGE = 1e20
-        diag = where(mask_band > 0, diag, HUGE)
-
-        R = zeros((NE, NB, NB))
-        R = R.at[:, arange(NB), arange(NB)].set(diag)
-
-        # within-epoch correlated jitter: J * 1 1^T
-        if jitter:
-            # only correlate present entries: outer(mask, mask)
-            mm = mask_band[:, :, None] * mask_band[:, None, :]
-            R = R + jitter * mm
-        return R
-
-    def _construct_2CDM_measmat_H(
-        self,
-        nepochs,
-        nbands,
-        mask_band,
-        *,
-        omega_ref,
-        nu_ep,
-        K_DM,
-    ):
-        NE, NB = nepochs, nbands
-        N_STATES = 5  # [phi_c, phi_s, Omega_c, Omega_s, DM]
-        # ========== H ==========
-        beta = omega_ref * K_DM / (nu_ep**2)  # (nepochs, nbands)
-        H = zeros((NE, NB, N_STATES))
-        H = H.at[:, :, 0].set(1.0 * mask_band)  # we only observe phi_c
-        H = H.at[:, :, 4].set(
-            beta * mask_band
-        )  # DM contribution only for the masked (observed) band
-
-        return H
