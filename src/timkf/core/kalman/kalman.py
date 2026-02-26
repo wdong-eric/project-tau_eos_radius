@@ -101,7 +101,9 @@ class KalmanFilterStandard:
     def configure(self, params: dict[str, Any]):
         """Materialize model-dependent matrices/observations for a parameter set."""
         if self.model is None:
-            raise RuntimeError("configure(params) is only valid for model-driven instances")
+            raise RuntimeError(
+                "configure(params) is only valid for model-driven instances"
+            )
 
         if not hasattr(self.model, "_prepare_KF_essentials"):
             raise AttributeError("Model must implement _prepare_KF_essentials(params)")
@@ -185,9 +187,13 @@ class KalmanFilterStandard:
         self.op_dtype = NP_LONGDOUBLE_TYPE
         self._set_backend()
 
-        self.F = self._cast_array(F_transit).reshape((self.n_obs - 1, self.n_states, self.n_states))
+        self.F = self._cast_array(F_transit).reshape(
+            (self.n_obs - 1, self.n_states, self.n_states)
+        )
         self.B = self._cast_array(B_control).reshape((self.n_obs - 1, self.n_states))
-        self.Q = self._cast_array(Q_proccov).reshape((self.n_obs - 1, self.n_states, self.n_states))
+        self.Q = self._cast_array(Q_proccov).reshape(
+            (self.n_obs - 1, self.n_states, self.n_states)
+        )
         self.x0 = self._cast_array(x0).reshape((self.n_states,))
         self.P0 = self._cast_array(P0).reshape((self.n_states, self.n_states))
 
@@ -317,7 +323,9 @@ class KalmanFilterStandard:
 
     def run_jaxscan(self):
         if self._is_ragged:
-            raise NotImplementedError("run_jaxscan currently requires fixed observation dimension")
+            raise NotImplementedError(
+                "run_jaxscan currently requires fixed observation dimension"
+            )
         if self.numeric_impl != "jax":
             raise RuntimeError("run_jaxscan requires numeric_impl='jax'")
 
@@ -338,6 +346,51 @@ class KalmanFilterStandard:
         _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
 
         return lls, xreturns, Preturns, xpreds, Ppreds
+
+    def make_associative_filtering_elements(self):
+        # the first data point is set to be the initial guess
+        # the first filtering element then should take the 2nd data point (hence the 2nd R matrix)
+        first_elems = self._kf.first_filtering_element(
+            self.F[0],
+            self.B[0],
+            self.H[1],
+            self.Q[0],
+            self.R[1],
+            self.data[1],
+            self.x0,
+            self.P0,
+        )
+        # map the rest of len(model.F) - 1 elements
+        generic_elems = jax.vmap(
+            lambda t: self._kf.generic_filtering_element(
+                self.F[t],
+                self.B[t],
+                self.H[t + 1],
+                self.Q[t],
+                self.R[t + 1],
+                self.data[t + 1],
+            )
+        )(jnp.arange(1, len(self.F)).astype(int))
+        return tuple(
+            jnp.concatenate([jnp.expand_dims(first_e, 0), gen_es])
+            for first_e, gen_es in zip(first_elems, generic_elems)
+        )
+
+    def run_parallelscan(self, device=None):
+        self.H = jnp.array(self.H, self.op_dtype).reshape(
+            (self.max_meas_states, self.n_states)
+        )
+        self.R = jnp.array(self.R, self.op_dtype)
+        self.data = jnp.array(self.data, self.op_dtype).reshape(
+            (len(self.data), self.max_meas_states)
+        )
+        set_device(self, device)
+
+        initial_elements = self.make_associative_filtering_elements()
+        As, bs, Cs, Js, etas = jax.lax.associative_scan(
+            self._kf.filtering_assoc_operator, initial_elements
+        )
+        return bs, Cs
 
 
 def set_device(model, device):

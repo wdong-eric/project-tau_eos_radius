@@ -17,11 +17,11 @@
 - `timkf/core/models/two_component/phase_dm/phase_dm.py`
   - orchestrates dynamics + observation construction
 - `timkf/core/kalman/kalman.py`
-  - filter implementation with model-driven and matrix-driven entrypoints
+  - filter implementation with model-driven and matrix-driven entry points
 - `timkf/core/sampling/*`
   - posterior adapter + optional NUTS runner
 - `timkf/pipeline/analysis_core.py`
-  - explicit-logdensity NUTS runner + prior utilities
+  - explicit log-density NUTS runner + prior utilities
 
 ## Entry Points
 - Model-driven:

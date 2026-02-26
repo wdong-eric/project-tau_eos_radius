@@ -27,8 +27,6 @@ class TwoComponentPhaseModelWithDM:
         # Observation construction is backend-agnostic and kept in NumPy.
         self.config = model_config
         self.numeric_impl = model_config.numeric_impl
-        if model_config.numeric_impl == "auto":
-            self.numeric_impl = "numpy" if isinstance(times[0], np.ndarray) else "jax"
 
         if self.numeric_impl == "numpy":
             self.impl = NumpyTwoComponentPhaseWithDM(model_config)

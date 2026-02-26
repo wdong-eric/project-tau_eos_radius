@@ -70,7 +70,7 @@ class PipelineCLI:
         common.add_argument(
             "--numeric_impl",
             default="numpy",
-            choices=["mpmath", "numpy", "jax"],
+            choices=["numpy", "jax"],
             help="Numerical implementation to use",
         )
         common.add_argument(

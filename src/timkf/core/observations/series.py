@@ -31,6 +31,7 @@ class ObservationSeries:
             H = np.asarray(ep.H)
             R = np.asarray(ep.R)
 
+            # Validate shapes: y, 1D array; H, 2D matrix; R, 2D matrix
             if y.ndim != 1:
                 raise ValueError(f"Epoch {idx}: y must be 1D, got shape {y.shape}")
             if H.ndim != 2:
@@ -38,6 +39,7 @@ class ObservationSeries:
             if R.ndim != 2:
                 raise ValueError(f"Epoch {idx}: R must be 2D, got shape {R.shape}")
 
+            # Validate dimensions
             m = y.shape[0]
             if H.shape[0] != m:
                 raise ValueError(f"Epoch {idx}: H rows {H.shape[0]} != y dim {m}")
@@ -53,6 +55,12 @@ class ObservationSeries:
 
     @classmethod
     def from_dense(cls, y, H, R) -> "ObservationSeries":
+        """
+        Construct an ObservationSeries from dense arrays, where each epoch's data is stacked along the first dimension.
+        y: (N, m) array of observations for N epochs, each with m channels
+        H: (N, m, n_state) array of measurement matrices for N epochs
+        R: (N, m, m) array of measurement covariance matrices for N epochs
+        """
         y_arr = np.asarray(y)
         H_arr = np.asarray(H)
         R_arr = np.asarray(R)
@@ -69,8 +77,7 @@ class ObservationSeries:
             raise ValueError("y, H, R must have matching epoch dimension")
 
         epochs = tuple(
-            EpochObservation(y=y_arr[t], H=H_arr[t], R=R_arr[t])
-            for t in range(n_obs)
+            EpochObservation(y=y_arr[t], H=H_arr[t], R=R_arr[t]) for t in range(n_obs)
         )
         return cls(epochs=epochs)
 
