@@ -7,7 +7,7 @@ built in ``timkf.core.observations.builders``.
 
 import jax
 from jax.numpy import finfo, float64, array, asarray
-from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros
+from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, where
 from ....base import ModelConfig
 
 jax.config.update("jax_enable_x64", True)
@@ -84,11 +84,12 @@ class JaxTwoComponentPhaseWithDM:
         # jnp.expm1 does not support dtype specification, make sure the input is already in dtype
         self.decay_m1 = expm1(-self.dts_tau)
         self.decay = self.decay_m1 + 1
-        assert (-self.decay_m1 >= 0).all(), (
-            "1 - exp_neg_dts_over_tau cannot be negative"
-        )
+        # Avoid Python-side asserts in JAX-traced paths (e.g., NUTS/JIT); this
+        # check is kept in numpy implementation for strict runtime validation.
+        # assert (-self.decay_m1 >= 0).all(), (
+        #     "1 - exp_neg_dts_over_tau cannot be negative"
+        # )
         self.small_mask = abs(self.dts_tau) < self.TAYLOR_THRESHOLD
-        self.small_dts_tau = self.dts_tau[self.small_mask]
 
         F = self._construct_2C_transit_F(tauc, taus)
         Q = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
@@ -176,22 +177,25 @@ class JaxTwoComponentPhaseWithDM:
         another_leading_2nd_order_decay = decay_m1 + dts_tau * decay
 
         small_mask = self.small_mask
-        small_dts_tau = self.small_dts_tau
         ## Sig matrices scaled, e.g. by tau^3
         Sig_AA = Qaa * (leading_2nd_order_decay - (1 / 2) * decay_m1_sq)
         # # manual Taylor expansion for small dts/tau - Sig_AA
         TE_COEF = [0, 0, 0, 1 / 3, -1 / 4]
         TE_COEF.reverse()
-        Sig_AA = Sig_AA.at[small_mask].set(
-            Qaa * polyval(array(TE_COEF, dtype=self.dtype), small_dts_tau)
+        Sig_AA = where(
+            small_mask,
+            Qaa * polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_AA,
         )
         Sig_BB = Qbb * dts_tau**3 / 3
         Sig_AB = Qab * (another_leading_2nd_order_decay + dts_tau**2 / 2)
         # # manual Taylor expansion for small dts/tau - Sig_AB
         TE_COEF = [0, 0, 0, 1 / 3, -1 / 8]
         TE_COEF.reverse()
-        Sig_AB = Sig_AB.at[small_mask].set(
-            Qab * polyval(array(TE_COEF, dtype=self.dtype), small_dts_tau)
+        Sig_AB = where(
+            small_mask,
+            Qab * polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_AB,
         )
 
         ## Sig matrices scaled, e.g. by tau^2
@@ -200,15 +204,19 @@ class JaxTwoComponentPhaseWithDM:
         # # manual Taylor expansion for small dts/tau - Sig_Ba
         TE_COEF = [0, 0, -1 / 2, 1 / 3]
         TE_COEF.reverse()
-        Sig_Ba = Sig_Ba.at[small_mask].set(
-            -Qab * polyval(array(TE_COEF, dtype=self.dtype), small_dts_tau)
+        Sig_Ba = where(
+            small_mask,
+            -Qab * polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_Ba,
         )
         Sig_Ab = Qab * leading_2nd_order_decay
         # # manual Taylor expansion for small dts/tau - Sig_Ab
         TE_COEF = [0, 0, 1 / 2, -1 / 6]
         TE_COEF.reverse()
-        Sig_Ab = Sig_Ab.at[small_mask].set(
-            Qab * polyval(array(TE_COEF, dtype=self.dtype), small_dts_tau)
+        Sig_Ab = where(
+            small_mask,
+            Qab * polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_Ab,
         )
         Sig_Bb = Qbb * dts_tau**2 / 2
 
@@ -263,19 +271,17 @@ class JaxTwoComponentPhaseWithDM:
         # the 2nd order onward decay term for exp(-dts/tau)
         leading_2nd_order_decay = decay_m1 + dts_tau
         small_mask = self.small_mask
-        small_dts_tau = self.small_dts_tau
         # # manual Taylor expansion for small dts/tau -- exp(-dts/tau)-1+dts/tau
         TE_COEF = [0, 0, 1 / 2, -1 / 6]
         TE_COEF.reverse()
         TE_COEF = array(TE_COEF, dtype=self.dtype)
-        # different syntax for jnp array as they are immutable
-        leading_2nd_order_decay = leading_2nd_order_decay.at[small_mask].set(
-            polyval(TE_COEF, small_dts_tau)
+        leading_2nd_order_decay = where(
+            small_mask, polyval(TE_COEF, dts_tau), leading_2nd_order_decay
         )
-        # leading_2nd_order_decay[small_mask] = polyval(small_dts_tau, TE_COEF)
-        assert (leading_2nd_order_decay >= 0).all(), (
-            f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
-        )
+        # Keep tracer-safe: no Python boolean/assert on JAX arrays.
+        # assert (leading_2nd_order_decay >= 0).all(), (
+        #     f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
+        # )
 
         # Initialize F with direct assignments
         F = empty((len(dts_tau), 4, 4), dtype=self.dtype)
@@ -318,15 +324,17 @@ class JaxTwoComponentPhaseWithDM:
         leading_2nd_order_decay = decay_m1 + dts_tau
         # # manual Taylor expansion for small dts/tau -- exp(-dts/tau)-1+dts/tau
         small_mask = self.small_mask
-        small_dts_tau = self.small_dts_tau
         TE_COEF = [0, 0, 1 / 2, -1 / 6]
         TE_COEF.reverse()
-        leading_2nd_order_decay = leading_2nd_order_decay.at[small_mask].set(
-            polyval(array(TE_COEF, dtype=self.dtype), small_dts_tau)
+        leading_2nd_order_decay = where(
+            small_mask,
+            polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            leading_2nd_order_decay,
         )
-        assert (leading_2nd_order_decay >= 0).all(), (
-            f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
-        )
+        # Keep tracer-safe: no Python boolean/assert on JAX arrays.
+        # assert (leading_2nd_order_decay >= 0).all(), (
+        #     f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
+        # )
         Na_tauSq_ = Na * tau**2 * leading_2nd_order_decay
 
         B = zeros((len(dts_tau), 4))

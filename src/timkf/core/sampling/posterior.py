@@ -66,6 +66,5 @@ class KFPosterior:
 
     def log_posterior(self, theta, *, use_jax_scan: bool | None = None) -> Array:
         lp = self.log_prior(theta)
-        if not jnp.isfinite(lp):
-            return jnp.array(-jnp.inf)
-        return lp + self.log_likelihood(theta, use_jax_scan=use_jax_scan)
+        ll = self.log_likelihood(theta, use_jax_scan=use_jax_scan)
+        return jnp.where(jnp.isfinite(lp), lp + ll, jnp.array(-jnp.inf))
