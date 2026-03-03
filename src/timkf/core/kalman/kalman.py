@@ -111,6 +111,21 @@ class KalmanFilterStandard:
         self.model._prepare_KF_essentials(params)
 
         obs_series = getattr(self.model, "observation_series", None)
+        obs_dense = getattr(self.model, "observation_dense", None)
+        if obs_dense is not None:
+            self._setup(
+                n_states=getattr(self.model, "n_states", self.model.F.shape[-1]),
+                F_transit=self.model.F,
+                B_control=self.model.B,
+                Q_proccov=self.model.Q,
+                x0=self.model.x0,
+                P0=self.model.P0,
+                observations=None,
+                dense_observations=obs_dense,
+                numeric_impl=getattr(self.model, "numeric_impl", self.numeric_impl),
+            )
+            return
+
         if obs_series is None:
             obs_series = ObservationSeries.from_dense(
                 self.model.data,
@@ -126,6 +141,7 @@ class KalmanFilterStandard:
             x0=self.model.x0,
             P0=self.model.P0,
             observations=obs_series,
+            dense_observations=None,
             numeric_impl=getattr(self.model, "numeric_impl", self.numeric_impl),
         )
 
@@ -152,6 +168,7 @@ class KalmanFilterStandard:
             x0=x0,
             P0=P0,
             observations=observations,
+            dense_observations=None,
             numeric_impl=numeric_impl,
         )
 
@@ -164,7 +181,8 @@ class KalmanFilterStandard:
         Q_proccov,
         x0,
         P0,
-        observations: ObservationSeries,
+        observations: ObservationSeries | None,
+        dense_observations: dict[str, Any] | None,
         numeric_impl: str,
     ):
         """Finalize numeric backend and freeze tensors for one KF run context."""
@@ -174,17 +192,38 @@ class KalmanFilterStandard:
                 f"Available options are: {self.AVAILABLE_NUMERIC_IMPLS}"
             )
 
-        if len(observations.epochs) < 2:
-            raise ValueError("Need at least 2 epochs (initial + one update)")
+        if observations is None and dense_observations is None:
+            raise ValueError("Either observations or dense_observations must be provided")
 
         self.numeric_impl = numeric_impl
         self.n_states = int(n_states)
-        self.n_obs = len(observations.epochs)
-        self.observations = observations
-        self._is_ragged = observations.is_ragged
-        self.max_meas_states = observations.max_obs_dim
 
         self.op_dtype = NP_LONGDOUBLE_TYPE
+        self._is_dense_observations = dense_observations is not None
+        if self._is_dense_observations:
+            y_dense = dense_observations["y"]
+            H_dense = dense_observations["H"]
+            R_dense = dense_observations["R"]
+            if y_dense.ndim != 2:
+                raise ValueError(f"dense y must be (n_obs, m), got {y_dense.shape}")
+            if H_dense.ndim != 3:
+                raise ValueError(f"dense H must be (n_obs, m, n_states), got {H_dense.shape}")
+            if R_dense.ndim != 3:
+                raise ValueError(f"dense R must be (n_obs, m, m), got {R_dense.shape}")
+            self.n_obs = int(y_dense.shape[0])
+            if self.n_obs < 2:
+                raise ValueError("Need at least 2 epochs (initial + one update)")
+            self.observations = None
+            self._is_ragged = False
+            self.max_meas_states = int(y_dense.shape[1])
+        else:
+            if len(observations.epochs) < 2:
+                raise ValueError("Need at least 2 epochs (initial + one update)")
+            self.n_obs = len(observations.epochs)
+            self.observations = observations
+            self._is_ragged = observations.is_ragged
+            self.max_meas_states = observations.max_obs_dim
+
         self._set_backend()
 
         self.F = self._cast_array(F_transit).reshape(
@@ -197,16 +236,31 @@ class KalmanFilterStandard:
         self.x0 = self._cast_array(x0).reshape((self.n_states,))
         self.P0 = self._cast_array(P0).reshape((self.n_states, self.n_states))
 
-        # The first epoch is treated as initial condition; filtering updates start at epoch 1.
-        self._obs_updates: list[EpochObservation] = []
-        for epoch in observations.epochs[1:]:
-            self._obs_updates.append(
-                EpochObservation(
-                    y=self._cast_array(epoch.y),
-                    H=self._cast_array(epoch.H),
-                    R=self._cast_array(epoch.R),
-                )
+        if self._is_dense_observations:
+            self._y_dense = self._cast_array(dense_observations["y"]).reshape(
+                (self.n_obs, self.max_meas_states)
             )
+            self._H_dense = self._cast_array(dense_observations["H"]).reshape(
+                (self.n_obs, self.max_meas_states, self.n_states)
+            )
+            self._R_dense = self._cast_array(dense_observations["R"]).reshape(
+                (self.n_obs, self.max_meas_states, self.max_meas_states)
+            )
+            self._obs_updates = None
+        else:
+            self._y_dense = None
+            self._H_dense = None
+            self._R_dense = None
+            # The first epoch is treated as initial condition; filtering updates start at epoch 1.
+            self._obs_updates: list[EpochObservation] = []
+            for epoch in observations.epochs[1:]:
+                self._obs_updates.append(
+                    EpochObservation(
+                        y=self._cast_array(epoch.y),
+                        H=self._cast_array(epoch.H),
+                        R=self._cast_array(epoch.R),
+                    )
+                )
 
         self._configured = True
 
@@ -246,9 +300,11 @@ class KalmanFilterStandard:
         loglikelihood_burn: int = 0,
     ):
         self._ensure_ready(params)
-        # For JAX-backed models, use the scan path to avoid Python scalar
+        # For JAX-backed fixed-shape observations, use the scan path to avoid Python scalar
         # conversions during autodiff/JIT (e.g. NUTS log-density evaluation).
-        if self.numeric_impl == "jax" and not self._is_ragged:
+        if self.numeric_impl == "jax" and (
+            (not self._is_ragged) or self._is_dense_observations
+        ):
             lls, *_ = self.run_jaxscan()
             return jnp.sum(lls[loglikelihood_burn:])
 
@@ -271,7 +327,7 @@ class KalmanFilterStandard:
         self._ensure_ready(params)
         if self.numeric_impl != "jax":
             raise RuntimeError("get_likelihood_jaxscan requires numeric_impl='jax'")
-        if self._is_ragged:
+        if self._is_ragged and not self._is_dense_observations:
             raise NotImplementedError(
                 "get_likelihood_jaxscan does not support ragged observations yet"
             )
@@ -302,19 +358,37 @@ class KalmanFilterStandard:
         Ss: list[np.ndarray] = []
         Ks: list[np.ndarray] = []
 
-        for t, obs_t in enumerate(self._obs_updates):
-            xp, Pp = self.predict(x, P, self.F[t], self.B[t], self.Q[t])
-            x, P, ll, (res, S, K) = self.update(xp, Pp, obs_t.y, obs_t.H, obs_t.R)
+        if self._is_dense_observations:
+            for t in range(n_steps):
+                xp, Pp = self.predict(x, P, self.F[t], self.B[t], self.Q[t])
+                y_t = self._y_dense[t + 1]
+                H_t = self._H_dense[t + 1]
+                R_t = self._R_dense[t + 1]
+                x, P, ll, (res, S, K) = self.update(xp, Pp, y_t, H_t, R_t)
 
-            lls[t] = np.asarray(ll, dtype=self.store_dtype)
-            x_f[t] = np.asarray(x).reshape(n_states)
-            P_f[t] = np.asarray(P).reshape((n_states, n_states))
-            x_p[t] = np.asarray(xp).reshape(n_states)
-            P_p[t] = np.asarray(Pp).reshape((n_states, n_states))
+                lls[t] = np.asarray(ll, dtype=self.store_dtype)
+                x_f[t] = np.asarray(x).reshape(n_states)
+                P_f[t] = np.asarray(P).reshape((n_states, n_states))
+                x_p[t] = np.asarray(xp).reshape(n_states)
+                P_p[t] = np.asarray(Pp).reshape((n_states, n_states))
 
-            residuals.append(np.asarray(res))
-            Ss.append(np.asarray(S))
-            Ks.append(np.asarray(K))
+                residuals.append(np.asarray(res))
+                Ss.append(np.asarray(S))
+                Ks.append(np.asarray(K))
+        else:
+            for t, obs_t in enumerate(self._obs_updates):
+                xp, Pp = self.predict(x, P, self.F[t], self.B[t], self.Q[t])
+                x, P, ll, (res, S, K) = self.update(xp, Pp, obs_t.y, obs_t.H, obs_t.R)
+
+                lls[t] = np.asarray(ll, dtype=self.store_dtype)
+                x_f[t] = np.asarray(x).reshape(n_states)
+                P_f[t] = np.asarray(P).reshape((n_states, n_states))
+                x_p[t] = np.asarray(xp).reshape(n_states)
+                P_p[t] = np.asarray(Pp).reshape((n_states, n_states))
+
+                residuals.append(np.asarray(res))
+                Ss.append(np.asarray(S))
+                Ks.append(np.asarray(K))
 
         return KFResult(
             loglike=lls,
@@ -328,17 +402,22 @@ class KalmanFilterStandard:
         )
 
     def run_jaxscan(self):
-        if self._is_ragged:
+        if self._is_ragged and not self._is_dense_observations:
             raise NotImplementedError(
                 "run_jaxscan currently requires fixed observation dimension"
             )
         if self.numeric_impl != "jax":
             raise RuntimeError("run_jaxscan requires numeric_impl='jax'")
 
-        # Reconstruct dense tensors for scan from per-epoch observations.
-        y_dense = jnp.stack([obs.y for obs in self.observations.epochs], axis=0)
-        H_dense = jnp.stack([obs.H for obs in self.observations.epochs], axis=0)
-        R_dense = jnp.stack([obs.R for obs in self.observations.epochs], axis=0)
+        if self._is_dense_observations:
+            y_dense = self._y_dense
+            H_dense = self._H_dense
+            R_dense = self._R_dense
+        else:
+            # Reconstruct dense tensors for scan from per-epoch observations.
+            y_dense = jnp.stack([obs.y for obs in self.observations.epochs], axis=0)
+            H_dense = jnp.stack([obs.H for obs in self.observations.epochs], axis=0)
+            R_dense = jnp.stack([obs.R for obs in self.observations.epochs], axis=0)
 
         def step(carry, inputs):
             x, P = carry

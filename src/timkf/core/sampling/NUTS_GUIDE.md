@@ -5,6 +5,9 @@
 - `run_numpyro_nuts(...)` in `timkf.core.sampling.nuts`
 - `run_nuts(..., backend='blackjax'|'numpyro')` unified entrypoint
 - `KFPosterior` helper in `timkf.core.sampling.posterior`
+- Functional sampler utilities in `timkf.core.observations.builders`:
+  - `make_phase_dm_static_pack(...)`
+  - `build_dense_R(...)`
 
 ## Key requirement
 NUTS needs gradients of log density. Provide a JAX-differentiable
@@ -13,6 +16,11 @@ NUTS needs gradients of log density. Provide a JAX-differentiable
 ## Minimal workflow
 1. Build a JAX-differentiable `logdensity_fn(theta)` for your parameterization.
 2. Run `run_nuts(logdensity_fn, initial_position, backend=..., ...)`.
+
+For higher-throughput sampling, prefer the functional path:
+1. Precompute a static pack (`make_phase_dm_static_pack`).
+2. Build your own `logdensity_fn(theta)` (parameterization-specific).
+3. Sample with `run_nuts`.
 
 `KFPosterior` can still be used as a bookkeeping helper, but full end-to-end
 autodiff through all model assembly paths is not guaranteed yet.

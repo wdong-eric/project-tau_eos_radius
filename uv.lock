@@ -2015,12 +2015,6 @@ dependencies = [
     { name = "pytest" },
 ]
 
-[package.optional-dependencies]
-inference = [
-    { name = "blackjax" },
-    { name = "numpyro" },
-]
-
 [package.dev-dependencies]
 dev = [
     { name = "ipykernel" },
@@ -2029,17 +2023,14 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "blackjax", specifier = ">=1.3" },
-    { name = "blackjax", marker = "extra == 'inference'", specifier = ">=1.2.0" },
     { name = "jax", specifier = ">=0.9.0.1" },
     { name = "marimo", specifier = ">=0.20.2" },
     { name = "matplotlib", specifier = ">=3.10.8" },
     { name = "numpy", specifier = ">=2.4.2" },
     { name = "numpyro", specifier = ">=0.20.0" },
-    { name = "numpyro", marker = "extra == 'inference'", specifier = ">=0.15.3" },
     { name = "pydantic", specifier = ">=2.7.0" },
     { name = "pytest", specifier = ">=9.0.2" },
 ]
-provides-extras = ["inference"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "ipykernel", specifier = ">=7.2.0" }]

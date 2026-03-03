@@ -7,15 +7,22 @@
    - `H_t` shape `(m_t, n_state)`
    - `R_t` shape `(m_t, m_t)`
    where `m_t` can vary by epoch.
-3. `KalmanFilterStandard` consumes `ObservationSeries` and runs predict/update per epoch.
+3. Hybrid observation execution:
+   - ragged path: `ObservationSeries` (debug/flexible path),
+   - dense sampler path: fixed-shape padded `(y, H, R)` tensors from a cached template.
+4. `KalmanFilterStandard` consumes either representation and runs predict/update.
 
 ## Key Modules
 - `timkf/core/observations/series.py`
   - `EpochObservation`, `ObservationSeries`
 - `timkf/core/observations/builders.py`
-  - `build_phase_dm_observation_series(...)`
+  - `prepare_phase_dm_observation_template(...)`
+  - `materialize_phase_dm_observation_series(...)`
+  - `materialize_phase_dm_observation_dense(...)`
+  - `build_phase_dm_observation_series(...)` (compatibility helper)
 - `timkf/core/models/two_component/phase_dm/phase_dm.py`
   - orchestrates dynamics + observation construction
+  - supports `obs_mode in {'auto','dense_sampler','ragged'}`
 - `timkf/core/kalman/kalman.py`
   - filter implementation with model-driven and matrix-driven entry points
 - `timkf/core/sampling/*`
@@ -31,8 +38,9 @@
   - `kf = KalmanFilterStandard(y, n_states, F, B, Q, R, H, x0, P0)`
 
 ## Notes
-- `run_jaxscan` currently supports fixed measurement dimension only.
-- NUTS support is exposed via `run_blackjax_nuts`; it requires a differentiable
-  JAX log-density path (see `sampling/NUTS_GUIDE.md`).
+- `run_jaxscan` supports fixed-shape observations. For ragged inputs, use the
+  dense sampler path (template + padded arrays) when running NUTS.
+- NUTS support is exposed via `run_nuts` with backend `blackjax` or `numpyro`;
+  it requires a differentiable JAX log-density path (see `sampling/NUTS_GUIDE.md`).
 - Some backward-compatible aliases still exist in `phase_dm/numerics/*`; the
   primary path is `initialise_KFmatricesFQB` + observation builders.
