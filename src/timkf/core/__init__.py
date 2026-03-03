@@ -4,13 +4,11 @@ from .observations import EpochObservation, ObservationSeries, build_phase_dm_ob
 try:
     from .models import (
         ModelConfig,
-        MyBaseModel,
         TwoComponentPhaseModel,
         TwoComponentPhaseModelWithDM,
     )
 except Exception:  # optional at import time for lightweight environments
     ModelConfig = None
-    MyBaseModel = None
     TwoComponentPhaseModel = None
     TwoComponentPhaseModelWithDM = None
 
@@ -25,7 +23,6 @@ except Exception:
 __all__ = [
     "KalmanFilterStandard",
     "ModelConfig",
-    "MyBaseModel",
     "TwoComponentPhaseModel",
     "TwoComponentPhaseModelWithDM",
     "EpochObservation",

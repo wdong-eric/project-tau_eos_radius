@@ -8,10 +8,10 @@ built in ``timkf.core.observations.builders``.
 import numpy as np
 from numpy.polynomial.polynomial import polyval
 from timkf import NP_LONGDOUBLE_TYPE
-from ....base import ModelConfig, MyBaseModel
+from ....base import ModelConfig
 
 
-class NumpyTwoComponentPhaseWithDM(MyBaseModel):
+class NumpyTwoComponentPhaseWithDM:
     def __init__(self, model_config: ModelConfig):
         self.dtype = NP_LONGDOUBLE_TYPE
         self.highest_leading_order: int = 3
