@@ -246,6 +246,12 @@ class KalmanFilterStandard:
         loglikelihood_burn: int = 0,
     ):
         self._ensure_ready(params)
+        # For JAX-backed models, use the scan path to avoid Python scalar
+        # conversions during autodiff/JIT (e.g. NUTS log-density evaluation).
+        if self.numeric_impl == "jax" and not self._is_ragged:
+            lls, *_ = self.run_jaxscan()
+            return jnp.sum(lls[loglikelihood_burn:])
+
         results = self.run()
         ll_sum = np.sum(np.asarray(results.loglike)[loglikelihood_burn:])
         return self.op_dtype(ll_sum)
@@ -300,7 +306,7 @@ class KalmanFilterStandard:
             xp, Pp = self.predict(x, P, self.F[t], self.B[t], self.Q[t])
             x, P, ll, (res, S, K) = self.update(xp, Pp, obs_t.y, obs_t.H, obs_t.R)
 
-            lls[t] = float(np.asarray(ll))
+            lls[t] = np.asarray(ll, dtype=self.store_dtype)
             x_f[t] = np.asarray(x).reshape(n_states)
             P_f[t] = np.asarray(P).reshape((n_states, n_states))
             x_p[t] = np.asarray(xp).reshape(n_states)

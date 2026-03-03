@@ -14,7 +14,7 @@ def test_build_phase_dm_observation_series_ragged():
         omega_ref=100.0,
         efac=1.0,
         equad=0.0,
-        nu_ep=nu,
+        nu_ep_MHz=nu,
     )
 
     assert obs.n_obs == 3

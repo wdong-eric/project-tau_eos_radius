@@ -6,7 +6,7 @@ from typing import Callable, Literal
 import jax.numpy as jnp
 import numpy as np
 
-from ..core.sampling import run_blackjax_nuts
+from ..core.sampling import run_nuts
 from .prior_handling import create_prior_specs, make_log_prior_fn, sample_initial_position
 
 
@@ -84,18 +84,22 @@ class AnalysisRunner:
         *,
         initial_position,
         logdensity_fn: Callable,
+        backend: Literal["blackjax", "numpyro"] = "blackjax",
         num_warmup: int = 1000,
         num_samples: int = 1000,
+        num_chains: int = 1,
         seed: int = 0,
     ):
-        """Run NUTS via BlackJAX.
+        """Run NUTS via selected backend.
 
         `logdensity_fn(theta)` must be JAX-differentiable.
         """
-        return run_blackjax_nuts(
+        return run_nuts(
             logdensity_fn=logdensity_fn,
             initial_position=initial_position,
+            backend=backend,
             num_warmup=num_warmup,
             num_samples=num_samples,
+            num_chains=num_chains,
             seed=seed,
         )

@@ -5,6 +5,7 @@ from typing import Sequence
 import numpy as np
 
 from .series import ObservationSeries
+from timkf.constants import K_DM
 
 
 def _as_epoch_vectors(values) -> list[np.ndarray]:
@@ -56,7 +57,6 @@ def build_phase_dm_observation_series(
     n_states: int = 5,
     phase_state_index: int = 0,
     dm_state_index: int = 4,
-    k_dm: float = 4.148808e3,
 ) -> ObservationSeries:
     """Build epoch-local multiband observations for joint phase+DM filtering.
 
@@ -80,11 +80,11 @@ def build_phase_dm_observation_series(
         if jitter is not None:
             # Within-epoch jitter term (added across all channels):
             #   R_i -> R_i + JITTER^2
-            R_i = R_i + float(jitter) * np.ones((m_i, m_i), dtype=np.float64)
+            R_i = R_i + np.float64(jitter) * np.ones((m_i, m_i), dtype=np.float64)
 
         # Phase + phase delay caused by DM (first-order in spin frequency):
         #   y = phi_c + (Omega_ref * K_DM / nu^2) * DM + other noises
-        beta = float(omega_ref) * float(k_dm) / (nu_i**2)
+        beta = np.float64(omega_ref) * np.float64(K_DM) / (nu_i**2)
         H_i = np.zeros((m_i, n_states), dtype=np.float64)
         H_i[:, phase_state_index] = 1.0
         H_i[:, dm_state_index] = beta

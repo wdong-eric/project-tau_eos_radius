@@ -1,4 +1,5 @@
 import numpy as np
+import jax.numpy as jnp
 
 from ...base import ModelConfig
 from ....observations import build_phase_dm_observation_series
@@ -21,7 +22,7 @@ class TwoComponentPhaseModelWithDM:
         data,
         measurement_cov_diag,
         *,
-        nu_ep=None,
+        nu_ep_MHz=None,
     ):
         # Model numerics (numpy/jax) controls dynamics evaluation only.
         # Observation construction is backend-agnostic and kept in NumPy.
@@ -38,7 +39,7 @@ class TwoComponentPhaseModelWithDM:
         self.times = np.asarray(times, dtype=np.float64)
         self.data = data
         self.R_orig = measurement_cov_diag
-        self.nu_ep = nu_ep
+        self.nu_ep_MHz = nu_ep_MHz
 
         self.dts = np.diff(self.times)
         self.T_obs = self.times[-1] - self.times[0]
@@ -69,26 +70,26 @@ class TwoComponentPhaseModelWithDM:
         efac = params.get("EFAC", 1.0)
         equad = params.get("EQUAD", 0.0)
         jitter = params.get("jitter", None)
-        nu_ep = params.get("nu_ep", self.nu_ep)
+        nu_ep_MHz = params.get("nu_ep_MHz", self.nu_ep_MHz)
         if self.config.Omega_ref is None:
             raise ValueError("Omega_ref must be provided for DM measurement mapping")
 
         self.observation_series = build_phase_dm_observation_series(
             self.data,
             self.R_orig,
-            omega_ref=float(self.config.Omega_ref),
-            efac=float(efac),
-            equad=float(equad),
-            nu_ep=nu_ep,
+            omega_ref=self.config.Omega_ref,
+            efac=efac,
+            equad=equad,
+            nu_ep_MHz=nu_ep_MHz,
             jitter=jitter,
             n_states=self.n_states,
         )
 
         first_obs = self.observation_series.epochs[0].y
         if params.get("phic_0", None) is None:
-            params["phic_0"] = float(first_obs[0])
+            params["phic_0"] = first_obs[0]
         if params.get("phis_0", None) is None:
-            params["phis_0"] = float(first_obs[0])
+            params["phis_0"] = first_obs[0]
 
         # Keep dense compatibility fields for callers that still inspect model.H/R/data.
         self.data = [ep.y for ep in self.observation_series.epochs]
@@ -107,15 +108,30 @@ class TwoComponentPhaseModelWithDM:
         - Q_dm = Qdm * dt
         """
         n_steps = len(self.dts)
-        dtype = np.float64
 
+        if self.numeric_impl == "jax":
+            dtype = jnp.float64
+            F = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
+            F = F.at[:, :4, :4].set(jnp.asarray(F_2c, dtype=dtype))
+            F = F.at[:, 4, 4].set(1.0)
+
+            Q = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
+            Q = Q.at[:, :4, :4].set(jnp.asarray(Q_2c, dtype=dtype))
+            qdm = jnp.asarray(params.get("Qdm", 0.0), dtype=dtype)
+            Q = Q.at[:, 4, 4].set(qdm * jnp.maximum(jnp.asarray(self.dts, dtype=dtype), 0.0))
+
+            B = jnp.zeros((n_steps, self.n_states), dtype=dtype)
+            B = B.at[:, :4].set(jnp.asarray(B_2c, dtype=dtype))
+            return F, Q, B
+
+        dtype = np.float64
         F = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
         F[:, :4, :4] = np.asarray(F_2c, dtype=dtype)
         F[:, 4, 4] = 1.0
 
         Q = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
         Q[:, :4, :4] = np.asarray(Q_2c, dtype=dtype)
-        qdm = float(params.get("Qdm", 0.0))
+        qdm = np.asarray(params.get("Qdm", 0.0), dtype=dtype)
         Q[:, 4, 4] = qdm * np.maximum(self.dts, 0.0)
 
         B = np.zeros((n_steps, self.n_states), dtype=dtype)
@@ -149,9 +165,9 @@ class TwoComponentPhaseModelWithDM:
         else:
             self.R_orig = np.asarray(self.R_orig, dtype=np.float64)
 
-        if self.nu_ep is None:
+        if self.nu_ep_MHz is None:
             return
-        if isinstance(self.nu_ep, (list, tuple)):
-            self.nu_ep = [np.asarray(v, dtype=np.float64) for v in self.nu_ep]
+        if isinstance(self.nu_ep_MHz, (list, tuple)):
+            self.nu_ep_MHz = [np.asarray(v, dtype=np.float64) for v in self.nu_ep_MHz]
         else:
-            self.nu_ep = np.asarray(self.nu_ep, dtype=np.float64)
+            self.nu_ep_MHz = np.asarray(self.nu_ep_MHz, dtype=np.float64)

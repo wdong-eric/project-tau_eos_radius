@@ -1,4 +1,5 @@
 import numpy as np
+import jax
 
 from timkf.core.kalman import KalmanFilterStandard
 from timkf.core.observations import ObservationSeries, build_phase_dm_observation_series
@@ -33,7 +34,7 @@ def test_kf_model_driven_with_ragged_observations():
         omega_ref=100.0,
         efac=1.0,
         equad=0.0,
-        nu_ep=nu,
+        nu_ep_MHz=nu,
     )
     kf = KalmanFilterStandard(_StubModel(obs))
     ll = kf.get_likelihood({})
@@ -72,3 +73,28 @@ def test_observation_series_from_dense_is_not_ragged():
 
     obs = ObservationSeries.from_dense(y, H, R)
     assert not obs.is_ragged
+
+
+def test_kf_get_likelihood_jax_traceable_dense():
+    n_obs = 4
+    n_states = 2
+    m = 1
+
+    y = np.zeros((n_obs, m))
+    H = np.zeros((n_obs, m, n_states))
+    H[:, :, 0] = 1.0
+    R = np.repeat(np.eye(m)[None, :, :], n_obs, axis=0)
+
+    F = np.repeat(np.eye(n_states)[None, :, :], n_obs - 1, axis=0)
+    Q = np.repeat(np.eye(n_states)[None, :, :], n_obs - 1, axis=0) * 1e-6
+    B = np.zeros((n_obs - 1, n_states))
+    x0 = np.zeros(n_states)
+    P0 = np.eye(n_states)
+
+    kf = KalmanFilterStandard(y, n_states, F, B, Q, R, H, x0, P0, numeric_impl="jax")
+
+    def scaled_ll(alpha):
+        return alpha * kf.get_likelihood()
+
+    g = jax.grad(scaled_ll)(1.0)
+    assert np.isfinite(float(g))

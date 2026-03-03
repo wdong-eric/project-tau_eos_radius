@@ -39,17 +39,15 @@ class JaxKalmanFilterBasics:
         H: jnp.array,
         R: jnp.array,
     ):
-        # nonzero indices of H
-        nz_idx = jnp.flatnonzero(H)
-        # sub-H with nonzero values
-        h = H[0][nz_idx]
-        P_HT = Pp[:, nz_idx] * h  # save intermediate step
-        res = y - xp[nz_idx] * h  # res is a scalar or (1,)
-        S = h @ P_HT[nz_idx] + R  # H @ P_HT + R; S is a scalar or (1, 1)
+        # Dense 1-row update (no dynamic indexing), so it remains valid under
+        # JAX tracing/JIT used by gradient-based samplers.
+        P_HT = Pp @ H.T
+        res = y - H @ xp
+        S = H @ P_HT + R
         # for some reason / S is more numerically stable than * _inv_np(S)
         K = P_HT / S
 
-        x_est = xp + K @ res
+        x_est = xp + (K @ res).reshape(-1)
         I_minus_KH = self._I_np - K @ H
         # stabilised covariance update: ensure symmetry & numerical stable
         P_est = I_minus_KH @ Pp @ I_minus_KH.T + K @ K.T * R

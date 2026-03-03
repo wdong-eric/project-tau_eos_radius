@@ -2,6 +2,8 @@
 
 ## What is available now
 - `run_blackjax_nuts(...)` in `timkf.core.sampling.nuts`
+- `run_numpyro_nuts(...)` in `timkf.core.sampling.nuts`
+- `run_nuts(..., backend='blackjax'|'numpyro')` unified entrypoint
 - `KFPosterior` helper in `timkf.core.sampling.posterior`
 
 ## Key requirement
@@ -10,17 +12,24 @@ NUTS needs gradients of log density. Provide a JAX-differentiable
 
 ## Minimal workflow
 1. Build a JAX-differentiable `logdensity_fn(theta)` for your parameterization.
-2. Run `run_blackjax_nuts(logdensity_fn, initial_position, ...)`.
+2. Run `run_nuts(logdensity_fn, initial_position, backend=..., ...)`.
 
 `KFPosterior` can still be used as a bookkeeping helper, but full end-to-end
 autodiff through all model assembly paths is not guaranteed yet.
 
+## Backend choice
+- `blackjax`: lightweight and fast for custom JAX logdensity functions; best default.
+- `numpyro`: mature diagnostics and multi-chain workflows through `MCMC`.
+- Both require the same core condition: logdensity must be JAX-differentiable.
+- If your model path uses Python/NumPy-only assembly inside `logdensity_fn`,
+  move that assembly outside the traced function or keep those parameters fixed.
+
 ## Installation
-`blackjax` is listed under the `inference` optional dependency group in
+`blackjax` and `numpyro` are listed under the `inference` optional dependency group in
 `pyproject.toml`.
 
 Install when needed:
 
 ```bash
-pip install blackjax
+pip install blackjax numpyro
 ```

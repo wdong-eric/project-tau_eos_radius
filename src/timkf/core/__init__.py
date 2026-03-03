@@ -15,10 +15,12 @@ except Exception:  # optional at import time for lightweight environments
     TwoComponentPhaseModelWithDM = None
 
 try:
-    from .sampling import KFPosterior, run_blackjax_nuts
+    from .sampling import KFPosterior, run_blackjax_nuts, run_numpyro_nuts, run_nuts
 except Exception:
     KFPosterior = None
     run_blackjax_nuts = None
+    run_numpyro_nuts = None
+    run_nuts = None
 
 __all__ = [
     "KalmanFilterStandard",
@@ -31,4 +33,6 @@ __all__ = [
     "build_phase_dm_observation_series",
     "KFPosterior",
     "run_blackjax_nuts",
+    "run_numpyro_nuts",
+    "run_nuts",
 ]

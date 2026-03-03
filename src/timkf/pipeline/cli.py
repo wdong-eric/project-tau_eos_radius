@@ -13,8 +13,10 @@ class PipelineCLI:
     SRC_CONFIG.read(CORE_CFG_PATH)
     # Map CLI argument names to (section, key, type_fn)
     CONFIG_MAPPABLES = {
+        "nuts_backend": ("sampler_config", "nuts_backend"),
         "num_warmup": ("sampler_config", "num_warmup"),
         "num_samples": ("sampler_config", "num_samples"),
+        "num_chains": ("sampler_config", "num_chains"),
         "seed": ("sampler_config", "seed"),
     }
 
