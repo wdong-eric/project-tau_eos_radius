@@ -344,6 +344,3 @@ class JaxTwoComponentPhaseWithDM:
         B = B.at[:, 2].set(taus * Na_tau_1m_dts_over_tau_decay + Nb_dts)
         B = B.at[:, 3].set(-tauc * Na_tau_1m_dts_over_tau_decay + Nb_dts)
         return B
-
-    def _construct_2C_meascov_R(self, R_orig, EFAC, EQUAD):
-        return R_orig * EFAC**2 + EQUAD**2

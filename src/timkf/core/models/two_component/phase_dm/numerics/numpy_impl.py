@@ -263,6 +263,3 @@ class NumpyTwoComponentPhaseWithDM:
         B[:, 2] = taus * Na_tau_1m_dts_over_tau_decay + Nb_dts
         B[:, 3] = -tauc * Na_tau_1m_dts_over_tau_decay + Nb_dts
         return B
-
-    def _construct_meascov_R(self, R_orig, EFAC, EQUAD):
-        return R_orig * EFAC + EQUAD
