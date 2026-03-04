@@ -16,6 +16,7 @@ dependencies = [
     "numpyro>=0.20.0",
     "pydantic>=2.7.0",
     "pytest>=9.0.2",
+    "tqdm>=4.67.3",
 ]
 
 [tool.uv]
