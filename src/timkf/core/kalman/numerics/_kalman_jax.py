@@ -78,9 +78,8 @@ class JaxKalmanFilterBasics:
 
         res = y - H @ xp
         S = H @ P_HT + R
-        K = P_HT @ jnp.linalg.inv(S)  # float128/longdouble is unsupported in linalg
-        # for some reason / S is more numerically stable than * _inv_np(S)
-        # K = P_HT / S
+        # direct inverse for computing K = P@H.T @ S^-1 is less precise than solving for K
+        K = jsp.linalg.solve(S, P_HT.T, assume_a="pos").T  # assume S symmetric
 
         x_est = xp + K @ res
         I_minus_KH = self._I_np - K @ H
@@ -97,8 +96,9 @@ class JaxKalmanFilterBasics:
 
     def log_likelihood_numpyType(self, res, S, dim_y):
         log_like = -0.5 * (
-            jnp.log(jnp.linalg.det(S))
-            + res.T @ jnp.linalg.inv(S) @ res
+            # log determinant is more stable than log of determinant
+            jnp.linalg.slogdet(S)[1]
+            + res.T @ jnp.linalg.solve(S, res)
             + dim_y * jnp.log(2 * jnp.pi)
         )
         return log_like
