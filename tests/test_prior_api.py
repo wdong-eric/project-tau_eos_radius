@@ -3,6 +3,7 @@ import jax.numpy as jnp
 
 from timkf.pipeline.prior_handling import (
     create_prior_specs,
+    get_sampled_param_names,
     make_log_prior_fn,
     sample_initial_position,
 )
@@ -20,8 +21,9 @@ def test_create_prior_specs_and_log_prior():
     assert specs["tau"].kind == "uniform"
     assert specs["Qc"].kind == "loguniform"
     assert specs["EFAC"].kind == "delta"
+    assert get_sampled_param_names(specs) == ("tau", "Qc")
 
-    logp = make_log_prior_fn(specs, ("tau", "Qc"))
+    logp = make_log_prior_fn(specs)
     inside = logp(jnp.array([5.0, 1e-10]))
     outside = logp(jnp.array([20.0, 1e-10]))
 
@@ -36,7 +38,7 @@ def test_sample_initial_position():
             "Qc": ("logu", 1e-12, 1e-8),
         }
     )
-    x0 = sample_initial_position(specs, ("tau", "Qc"), rng=np.random.default_rng(1))
+    x0 = sample_initial_position(specs, rng=np.random.default_rng(1))
     assert x0.shape == (2,)
     assert 1.0 <= x0[0] <= 2.0
     assert 1e-12 <= x0[1] <= 1e-8

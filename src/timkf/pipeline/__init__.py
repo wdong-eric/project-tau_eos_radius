@@ -1,4 +1,10 @@
-from .prior_handling import create_prior_specs, make_log_prior_fn, sample_initial_position
+from .prior_handling import (
+    create_prior_specs,
+    get_sampled_param_names,
+    make_log_prior_fn,
+    make_logdensity_fn,
+    sample_initial_position,
+)
 from .cli import PipelineCLI
 from .analysis_core import AnalysisRunner
 
@@ -17,7 +23,9 @@ except Exception:
 
 __all__ = [
     "create_prior_specs",
+    "get_sampled_param_names",
     "make_log_prior_fn",
+    "make_logdensity_fn",
     "sample_initial_position",
     "PulsarDataLoader",
     "PipelineCLI",

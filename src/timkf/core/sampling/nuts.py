@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable, Literal, Mapping, Any
 
 import jax
 import jax.numpy as jnp
@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 @dataclass(frozen=True)
 class NUTSResult:
-    samples: jnp.ndarray
+    samples: Any
     logdensity: jnp.ndarray
     acceptance_rate: jnp.ndarray
     backend: str = "blackjax"
@@ -125,17 +125,24 @@ def run_numpyro_nuts(
 
 
 def run_nuts(
-    logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray],
-    initial_position,
     *,
-    backend: Literal["blackjax", "numpyro"] = "blackjax",
+    logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray] | None = None,
+    initial_position=None,
+    backend: Literal["blackjax", "numpyro", "numpyro_model"] = "blackjax",
     num_warmup: int = 1000,
     num_samples: int = 1000,
     num_chains: int = 1,
     seed: int = 0,
+    model_fn: Callable[..., Any] | None = None,
+    model_args: tuple[Any, ...] = (),
+    model_kwargs: Mapping[str, Any] | None = None,
+    init_values: Mapping[str, Any] | None = None,
+    progress_bar: bool = True,
 ) -> NUTSResult:
     """Unified NUTS entrypoint with pluggable backend."""
     if backend == "blackjax":
+        if logdensity_fn is None:
+            raise ValueError("logdensity_fn is required for backend='blackjax'")
         return run_blackjax_nuts(
             logdensity_fn=logdensity_fn,
             initial_position=initial_position,
@@ -144,6 +151,8 @@ def run_nuts(
             seed=seed,
         )
     if backend == "numpyro":
+        if logdensity_fn is None:
+            raise ValueError("logdensity_fn is required for backend='numpyro'")
         return run_numpyro_nuts(
             logdensity_fn=logdensity_fn,
             initial_position=initial_position,
@@ -152,6 +161,95 @@ def run_nuts(
             num_chains=num_chains,
             seed=seed,
         )
+    if backend == "numpyro_model":
+        if model_fn is None:
+            raise ValueError("model_fn is required for backend='numpyro_model'")
+        return run_numpyro_model_nuts(
+            model_fn=model_fn,
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+            init_values=init_values,
+            num_warmup=num_warmup,
+            num_samples=num_samples,
+            num_chains=num_chains,
+            seed=seed,
+            progress_bar=progress_bar,
+        )
     raise ValueError(
-        f"Unsupported NUTS backend '{backend}' (expected blackjax|numpyro)"
+        f"Unsupported NUTS backend '{backend}' (expected blackjax|numpyro|numpyro_model)"
+    )
+
+
+def run_numpyro_model_nuts(
+    model_fn: Callable[..., Any],
+    *,
+    model_args: tuple[Any, ...] = (),
+    model_kwargs: Mapping[str, Any] | None = None,
+    init_values: Mapping[str, Any] | None = None,
+    num_warmup: int = 1000,
+    num_samples: int = 1000,
+    num_chains: int = 1,
+    seed: int = 0,
+    progress_bar: bool = True,
+) -> NUTSResult:
+    """Run NUTS with a declarative NumPyro model.
+
+    Notes:
+    - ``model_fn`` should define priors via ``numpyro.sample`` and inject custom
+      likelihood terms via ``numpyro.factor`` when needed.
+    - ``init_values`` should be provided in sampled-space variable names.
+    """
+    try:
+        import numpyro
+        from numpyro.infer import MCMC, NUTS
+        from numpyro.infer.initialization import init_to_value
+    except Exception as exc:
+        raise ImportError(
+            "numpyro is required for run_numpyro_model_nuts. Install it with: pip install numpyro"
+        ) from exc
+
+    numpyro.enable_x64()
+    if model_kwargs is None:
+        model_kwargs = {}
+
+    kernel_kwargs = {}
+    if init_values is not None:
+        # Keep init values in JAX float64 where possible for consistency with
+        # KF log-likelihood numerics.
+        init_vals = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in init_values.items()}
+        kernel_kwargs["init_strategy"] = init_to_value(values=init_vals)
+
+    kernel = NUTS(model_fn, **kernel_kwargs)
+    mcmc = MCMC(
+        kernel,
+        num_warmup=num_warmup,
+        num_samples=num_samples,
+        num_chains=num_chains,
+        progress_bar=progress_bar,
+    )
+    rng = jax.random.PRNGKey(seed)
+    mcmc.run(rng, *model_args, **model_kwargs)
+
+    samples = mcmc.get_samples(group_by_chain=False)
+    samples = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in samples.items()}
+
+    extra = mcmc.get_extra_fields(group_by_chain=False)
+    n_draw = next(iter(samples.values())).shape[0] if samples else num_samples
+    accept_prob = extra.get("accept_prob", None)
+    if accept_prob is None:
+        acceptance_rate = jnp.full((n_draw,), jnp.nan, dtype=jnp.float64)
+    else:
+        acceptance_rate = jnp.asarray(accept_prob, dtype=jnp.float64).reshape(-1)
+
+    potential_energy = extra.get("potential_energy", None)
+    if potential_energy is None:
+        logdensity = jnp.full((n_draw,), jnp.nan, dtype=jnp.float64)
+    else:
+        logdensity = -jnp.asarray(potential_energy, dtype=jnp.float64).reshape(-1)
+
+    return NUTSResult(
+        samples=samples,
+        logdensity=logdensity,
+        acceptance_rate=acceptance_rate,
+        backend="numpyro_model",
     )

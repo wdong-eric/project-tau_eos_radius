@@ -7,7 +7,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..core.sampling import run_nuts
-from .prior_handling import create_prior_specs, make_log_prior_fn, sample_initial_position
+from .prior_handling import (
+    create_prior_specs,
+    get_sampled_param_names,
+    make_log_prior_fn,
+    make_logdensity_fn,
+    sample_initial_position,
+)
 
 
 class AnalysisRunner:
@@ -17,7 +23,9 @@ class AnalysisRunner:
     """
 
     def __init__(self, src_config: ConfigParser):
-        self.sampler_config = src_config["sampler_config"] if "sampler_config" in src_config else {}
+        self.sampler_config = (
+            src_config["sampler_config"] if "sampler_config" in src_config else {}
+        )
         self.prior_specs = None
 
     def setup_priors(
@@ -63,27 +71,47 @@ class AnalysisRunner:
         self.prior_specs = create_prior_specs(prior_dict_input, fixed_params)
         return self.prior_specs
 
-    def build_log_prior(self, sampled_param_names: list[str]) -> Callable[[jnp.ndarray], jnp.ndarray]:
-        """Create a vectorized JAX log-prior for the sampled parameters."""
-        if self.prior_specs is None:
-            raise RuntimeError("Priors not configured. Call setup_priors first.")
-        return make_log_prior_fn(self.prior_specs, tuple(sampled_param_names))
-
     def draw_initial_position(
         self,
-        sampled_param_names: list[str],
         rng: np.random.Generator | None = None,
     ) -> np.ndarray:
-        """Sample one NUTS initial position from prior support."""
+        """Sample one NUTS initial position from non-delta priors."""
         if self.prior_specs is None:
             raise RuntimeError("Priors not configured. Call setup_priors first.")
-        return sample_initial_position(self.prior_specs, tuple(sampled_param_names), rng=rng)
+        return sample_initial_position(self.prior_specs, rng=rng)
+
+    def get_sampled_param_names(self) -> tuple[str, ...]:
+        """Return sampled parameter names in theta-vector order."""
+        if self.prior_specs is None:
+            raise RuntimeError("Priors not configured. Call setup_priors first.")
+        return get_sampled_param_names(self.prior_specs)
+
+    def build_logdensity(
+        self,
+        *,
+        loglike_fn: Callable[[dict], jnp.ndarray],
+        transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]]
+        | None = None,
+        prior_regularizer_fn: Callable[
+            [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
+        ]
+        | None = None,
+    ) -> Callable[[jnp.ndarray], jnp.ndarray]:
+        """Build logdensity(theta) from configured priors + user likelihood callback."""
+        if self.prior_specs is None:
+            raise RuntimeError("Priors not configured. Call setup_priors first.")
+        return make_logdensity_fn(
+            prior_specs=self.prior_specs,
+            loglike_fn=loglike_fn,
+            transform_fn=transform_fn,
+            prior_regularizer_fn=prior_regularizer_fn,
+        )
 
     def run_nuts(
         self,
         *,
-        initial_position,
-        logdensity_fn: Callable,
+        initial_position=None,
+        logdensity_fn: Callable | None = None,
         backend: Literal["blackjax", "numpyro"] = "blackjax",
         num_warmup: int = 1000,
         num_samples: int = 1000,

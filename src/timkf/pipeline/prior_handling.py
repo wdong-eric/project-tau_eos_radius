@@ -20,18 +20,37 @@ class PriorSpec:
     value: float | None = None
 
 
+def _split_prior_specs(
+    prior_specs: dict[str, PriorSpec],
+) -> tuple[tuple[str, ...], dict[str, float]]:
+    """Split prior specs into sampled names (non-delta) and fixed values (delta)."""
+    sampled = tuple(name for name, spec in prior_specs.items() if spec.kind != "delta")
+    fixed = {
+        name: float(spec.value)
+        for name, spec in prior_specs.items()
+        if spec.kind == "delta"
+    }
+    return sampled, fixed
+
+
+def get_sampled_param_names(prior_specs: dict[str, PriorSpec]) -> tuple[str, ...]:
+    """Return sampled parameter names in the vector order used by logdensity."""
+    sampled, _ = _split_prior_specs(prior_specs)
+    return sampled
+
+
 def create_prior_specs(
     prior_dists: dict[str, tuple], fixed_params: dict[str, float] | None = None
 ) -> dict[str, PriorSpec]:
     """Create backend-agnostic prior specs.
 
     Input distribution aliases:
-    - delta: ["delta", "diracdelta", "del"]
+    - delta: ["delta", "diracdelta", "del", "fixed"]
     - uniform: ["uniform", "unif", "u"]
     - loguniform: ["loguniform", "logunif", "logu"]
     """
     allowed = {
-        "delta": {"delta", "diracdelta", "del"},
+        "delta": {"delta", "diracdelta", "del", "fixed"},
         "uniform": {"uniform", "unif", "u"},
         "loguniform": {"loguniform", "logunif", "logu"},
     }
@@ -61,9 +80,9 @@ def create_prior_specs(
 
 def make_log_prior_fn(
     prior_specs: dict[str, PriorSpec],
-    sampled_param_names: tuple[str, ...],
 ) -> Callable[[jnp.ndarray], jnp.ndarray]:
     """Build a JAX-friendly log-prior over a sampled parameter vector."""
+    sampled_param_names = get_sampled_param_names(prior_specs)
     sampled_specs = [prior_specs[name] for name in sampled_param_names]
 
     kinds = [s.kind for s in sampled_specs]
@@ -97,9 +116,6 @@ def make_log_prior_fn(
                 inside = (xi >= lo) & (xi <= hi) & (xi > 0)
                 finite = finite & inside
                 lp = lp - jnp.log(xi) - jnp.log(jnp.log(hi / lo))
-            elif kind == "delta":
-                # Delta parameters should generally not be sampled.
-                finite = finite & jnp.isfinite(xi)
             else:
                 raise ValueError(f"Unknown prior kind: {kind}")
 
@@ -110,10 +126,10 @@ def make_log_prior_fn(
 
 def sample_initial_position(
     prior_specs: dict[str, PriorSpec],
-    sampled_param_names: tuple[str, ...],
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
     """Draw one initial position vector from prior supports."""
+    sampled_param_names = get_sampled_param_names(prior_specs)
     if rng is None:
         rng = np.random.default_rng()
 
@@ -124,9 +140,44 @@ def sample_initial_position(
             x0.append(rng.uniform(spec.low, spec.high))
         elif spec.kind == "loguniform":
             x0.append(np.exp(rng.uniform(np.log(spec.low), np.log(spec.high))))
-        elif spec.kind == "delta":
-            x0.append(spec.value)
         else:
             raise ValueError(f"Unknown prior kind: {spec.kind}")
 
     return np.asarray(x0, dtype=np.float64)
+
+
+def make_logdensity_fn(
+    *,
+    prior_specs: dict[str, PriorSpec],
+    loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
+    transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]] | None = None,
+    prior_regularizer_fn: Callable[
+        [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
+    ]
+    | None = None,
+):
+    """Build a JAX logdensity(theta) from prior specs + user loglike callback.
+
+    ``loglike_fn`` receives a parameter dictionary and should return scalar log-likelihood.
+    Non-delta priors are sampled and delta priors are fixed automatically.
+    ``transform_fn`` optionally maps sampled-space dict -> physical-space dict.
+    ``prior_regularizer_fn`` optionally adds extra prior terms and receives:
+    - sampled-space dict
+    - transformed/final parameter dict passed to ``loglike_fn``
+    """
+    sampled_param_names, fixed = _split_prior_specs(prior_specs)
+    log_prior = make_log_prior_fn(prior_specs)
+
+    def _logdensity(theta: jnp.ndarray) -> jnp.ndarray:
+        x = jnp.asarray(theta, dtype=jnp.float64)
+        sampled = {name: x[i] for i, name in enumerate(sampled_param_names)}
+        params = sampled if transform_fn is None else transform_fn(sampled)
+        if fixed:
+            params.update({k: jnp.asarray(v, dtype=jnp.float64) for k, v in fixed.items()})
+        lp = log_prior(x)
+        if prior_regularizer_fn is not None:
+            lp = lp + jnp.asarray(prior_regularizer_fn(sampled, params), dtype=jnp.float64)
+        ll = jnp.asarray(loglike_fn(params), dtype=jnp.float64)
+        return jnp.where(jnp.isfinite(lp), lp + ll, jnp.array(-jnp.inf, dtype=jnp.float64))
+
+    return _logdensity
