@@ -10,7 +10,6 @@ from ..sampling import run_nuts
 from .prior_handling import (
     create_prior_specs,
     get_sampled_param_names,
-    make_log_prior_fn,
     make_logdensity_fn,
     sample_initial_position,
 )
@@ -35,40 +34,76 @@ class AnalysisRunner:
         omgc_0_ref,
         omgc_dot_ref,
         fixed_params: dict[str, float] | None = None,
+        *,
+        spin_prior_space: Literal["scaled", "raw"] = "scaled",
+        omgc0_scale: float = 1e-9,
+        omgc_dot_scale: float = 1e-15,
+        omgc0_scaled_name: str = "z_delta_omgc0",
+        omgc_dot_scaled_name: str = "z_delta_omgc_dot",
     ) -> dict:
-        """Configure native prior specs while auto-filling key spin parameters."""
-        if fixed_params is None:
-            fixed_params = {}
+        """Configure native prior specs while auto-filling spin and white-noise defaults.
 
-        assert (set(prior_dict_input.keys()) & set(fixed_params.keys())) == set(), (
+        Spin prior auto-fill supports two spaces:
+        - ``spin_prior_space="scaled"`` (default):
+          auto-build priors for ``omgc0_scaled_name`` and ``omgc_dot_scaled_name``.
+          The implied transform is typically:
+          ``omgc_0 = omgc_0_ref + omgc0_scale * z_delta_omgc0``
+          ``omgc_dot = omgc_dot_ref + omgc_dot_scale * z_delta_omgc_dot``
+        - ``spin_prior_space="raw"``:
+          auto-build priors directly for ``omgc_0`` and ``omgc_dot``.
+        """
+        prior_dict = dict(prior_dict_input)
+        fixed = {} if fixed_params is None else dict(fixed_params)
+
+        assert (set(prior_dict.keys()) & set(fixed.keys())) == set(), (
             "Priors and fixed parameters have overlapping keys. Please check the input."
         )
 
         std_factor = 1e3
-        defined = set(prior_dict_input.keys()) | set(fixed_params.keys())
+        defined = set(prior_dict.keys()) | set(fixed.keys())
+        omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
+        omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
 
-        if "omgc_0" not in defined:
-            omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
-            prior_dict_input["omgc_0"] = (
-                "u",
-                np.float64(omgc_0_ref - omgc0_err),
-                np.float64(omgc_0_ref + omgc0_err),
-            )
+        if spin_prior_space == "raw":
+            if "omgc_0" not in defined:
+                prior_dict["omgc_0"] = (
+                    "u",
+                    np.float64(omgc_0_ref - omgc0_err),
+                    np.float64(omgc_0_ref + omgc0_err),
+                )
+            if "omgc_dot" not in defined:
+                prior_dict["omgc_dot"] = (
+                    "u",
+                    np.float64(omgc_dot_ref - omgc_dot_err),
+                    np.float64(omgc_dot_ref + omgc_dot_err),
+                )
+        elif spin_prior_space == "scaled":
+            if omgc0_scale <= 0 or omgc_dot_scale <= 0:
+                raise ValueError("omgc0_scale and omgc_dot_scale must be positive.")
+            if omgc0_scaled_name not in defined and "omgc_0" not in defined:
+                z0_half_width = np.float64(omgc0_err / omgc0_scale)
+                prior_dict[omgc0_scaled_name] = (
+                    "u",
+                    -z0_half_width,
+                    z0_half_width,
+                )
+            if omgc_dot_scaled_name not in defined and "omgc_dot" not in defined:
+                z1_half_width = np.float64(omgc_dot_err / omgc_dot_scale)
+                prior_dict[omgc_dot_scaled_name] = (
+                    "u",
+                    -z1_half_width,
+                    z1_half_width,
+                )
+        else:
+            raise ValueError("spin_prior_space must be either 'scaled' or 'raw'.")
 
-        if "omgc_dot" not in defined:
-            omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
-            prior_dict_input["omgc_dot"] = (
-                "u",
-                np.float64(omgc_dot_ref - omgc_dot_err),
-                np.float64(omgc_dot_ref + omgc_dot_err),
-            )
-
+        defined = set(prior_dict.keys()) | set(fixed.keys())
         if "EFAC" not in defined:
-            fixed_params["EFAC"] = 1.0
+            fixed["EFAC"] = 1.0
         if "EQUAD" not in defined:
-            fixed_params["EQUAD"] = 0.0
+            fixed["EQUAD"] = 0.0
 
-        self.prior_specs = create_prior_specs(prior_dict_input, fixed_params)
+        self.prior_specs = create_prior_specs(prior_dict, fixed)
         return self.prior_specs
 
     def draw_initial_position(
