@@ -17,7 +17,7 @@ class PipelineCLI:
         "parfile": ("data_spec", "parfile", str),
         "timfile": ("data_spec", "timfile", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
-        "tempo_residuals": ("data_spec", "tempo_residuals", bool),
+        "tempo_residual": ("data_spec", "tempo_residual", bool),
         "run_glitch_psr": ("data_spec", "run_glitch_psr", bool),
         "nuts_backend": ("sampler_config", "nuts_backend", str),
         "num_warmup": ("sampler_config", "num_warmup", int),
@@ -98,7 +98,7 @@ class PipelineCLI:
             help="Numerical implementation to use",
         )
         common.add_argument(
-            "--tempo_residuals",
+            "--tempo_residual",
             "-tres",
             default=None,
             action="store_true",
