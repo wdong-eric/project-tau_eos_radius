@@ -2,7 +2,7 @@
 
 This class intentionally owns only process dynamics terms (F/Q/B) and initial-state
 guessing. Observation terms (y/H/R, including multiband/ragged handling) are now
-built in ``timkf.core.observations.builders``.
+built in ``timkf.observations.builders``.
 """
 
 import jax

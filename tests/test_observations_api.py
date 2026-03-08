@@ -1,6 +1,6 @@
 import numpy as np
 
-from timkf.core.observations import (
+from timkf.observations import (
     build_phase_dm_observation_series,
     prepare_phase_dm_observation_template,
     materialize_phase_dm_observation_dense,

@@ -2,7 +2,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from timkf.core.sampling import run_numpyro_model_nuts, run_nuts
+from timkf.sampling import run_numpyro_model_nuts, run_nuts
 
 
 def test_run_numpyro_model_nuts_smoke():

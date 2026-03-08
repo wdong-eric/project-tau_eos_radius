@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from timkf import NP_LONGDOUBLE_TYPE
-from timkf.core.observations import EpochObservation, ObservationSeries
+from timkf.observations import EpochObservation, ObservationSeries
 
 from .numerics._kalman_jax import JaxKalmanFilterBasics
 from .numerics._kalman_numpy import NumpyKalmanFilterBasics

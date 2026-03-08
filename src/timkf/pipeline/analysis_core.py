@@ -6,7 +6,7 @@ from typing import Callable, Literal
 import jax.numpy as jnp
 import numpy as np
 
-from ..core.sampling import run_nuts
+from ..sampling import run_nuts
 from .prior_handling import (
     create_prior_specs,
     get_sampled_param_names,

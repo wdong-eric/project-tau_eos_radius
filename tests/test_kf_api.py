@@ -1,8 +1,8 @@
 import jax
 import numpy as np
 
-from timkf.core.kalman import KalmanFilterStandard
-from timkf.core.observations import (
+from timkf.kalman import KalmanFilterStandard
+from timkf.observations import (
     ObservationSeries,
     build_phase_dm_observation_series,
     prepare_phase_dm_observation_template,

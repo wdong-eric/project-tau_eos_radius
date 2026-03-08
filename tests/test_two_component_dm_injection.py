@@ -1,7 +1,7 @@
 import numpy as np
 
-from timkf.core.kalman import KalmanFilterStandard
-from timkf.core.models import ModelConfig, TwoComponentPhaseModelWithDM
+from timkf.kalman import KalmanFilterStandard
+from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
 from timkf.simulation import simulate_two_component_dm_epochs
 
 

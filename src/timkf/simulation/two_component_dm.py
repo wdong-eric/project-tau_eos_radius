@@ -4,7 +4,7 @@ from typing import Any
 
 import numpy as np
 
-from ..core.models import ModelConfig, TwoComponentPhaseModelWithDM
+from ..models import ModelConfig, TwoComponentPhaseModelWithDM
 
 
 def _sample_gaussian_psd(rng: np.random.Generator, cov: np.ndarray) -> np.ndarray:

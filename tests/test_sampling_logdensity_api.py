@@ -1,6 +1,6 @@
 import numpy as np
 
-from timkf.core.sampling import (
+from timkf.sampling import (
     make_phase_dm_static_pack,
 )
 

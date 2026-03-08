@@ -11,15 +11,15 @@ That made variable channel count per epoch hard to reason about.
 
 ## Current split
 - Dynamics (backend-specific):
-  - `timkf/core/models/two_component/phase_dm/numerics/numpy_impl.py`
-  - `timkf/core/models/two_component/phase_dm/numerics/jax_impl.py`
+  - `timkf/models/two_component/phase_dm/numerics/numpy_impl.py`
+  - `timkf/models/two_component/phase_dm/numerics/jax_impl.py`
 - Epoch-local observations (backend-agnostic):
-  - `timkf/core/observations/builders.py`
-  - `timkf/core/observations/series.py`
+  - `timkf/observations/builders.py`
+  - `timkf/observations/series.py`
 - Orchestration (model contract used by KF):
-  - `timkf/core/models/two_component/phase_dm/phase_dm.py`
+  - `timkf/models/two_component/phase_dm/phase_dm.py`
 - Filtering engine:
-  - `timkf/core/kalman/kalman.py`
+  - `timkf/kalman/kalman.py`
 
 ## Important behavior
 - Observation dimension can vary by epoch (`m_t` is ragged).
@@ -33,17 +33,18 @@ That made variable channel count per epoch hard to reason about.
   for gradient samplers.
 
 ## Sampling hooks
-- `timkf/core/sampling/posterior.py`: `KFPosterior` adapter for vector->dict params.
-- `timkf/core/sampling/nuts.py`: `run_blackjax_nuts` (optional dependency).
-- `timkf/core/sampling/NUTS_GUIDE.md`: setup notes and limitations.
+- `timkf/sampling/posterior.py`: `KFPosterior` adapter for vector->dict params.
+- `timkf/sampling/nuts.py`: `run_nuts` + backend-specific helpers.
+- `timkf/sampling/NUTS_GUIDE.md`: setup notes and limitations.
 - `timkf/pipeline/analysis_core.py`: `run_nuts(...)` now takes an explicit
-  differentiable `logdensity_fn` and runs BlackJAX NUTS.
+  differentiable `logdensity_fn` and runs backend `blackjax|numpyro`.
 - Bilby integration has been removed; pipeline priors are now native specs in
-  `timkf/pipeline/prior_handling.py`.
+  `timkf/pipeline/prior_handling.py` (`prior_specs` is the only prior source).
 
 ## Legacy paths removed/retired
 - Removed old duplicate DM observation constructors inside numeric classes.
 - Numeric classes are now dynamics-focused to reduce ambiguity.
+- Old `timkf.core.*` namespace has been removed; use top-level `timkf.*` modules.
 
 ## Primary call path
 1. Create model `TwoComponentPhaseModelWithDM(...)`.

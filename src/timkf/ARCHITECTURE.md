@@ -1,4 +1,4 @@
-# Core Architecture (Current)
+# Package Architecture (Current)
 
 ## Data Flow
 1. Model builds **dynamics only**: `F_t`, `Q_t`, `B_t`.
@@ -13,22 +13,24 @@
 4. `KalmanFilterStandard` consumes either representation and runs predict/update.
 
 ## Key Modules
-- `timkf/core/observations/series.py`
+- `timkf/observations/series.py`
   - `EpochObservation`, `ObservationSeries`
-- `timkf/core/observations/builders.py`
+- `timkf/observations/builders.py`
   - `prepare_phase_dm_observation_template(...)`
   - `materialize_phase_dm_observation_series(...)`
   - `materialize_phase_dm_observation_dense(...)`
   - `build_phase_dm_observation_series(...)` (compatibility helper)
-- `timkf/core/models/two_component/phase_dm/phase_dm.py`
+- `timkf/models/two_component/phase_dm/phase_dm.py`
   - orchestrates dynamics + observation construction
   - supports `obs_mode in {'auto','dense_sampler','ragged'}`
-- `timkf/core/kalman/kalman.py`
+- `timkf/kalman/kalman.py`
   - filter implementation with model-driven and matrix-driven entry points
-- `timkf/core/sampling/*`
+- `timkf/sampling/*`
   - posterior adapter + optional NUTS runner
 - `timkf/pipeline/analysis_core.py`
-  - explicit log-density NUTS runner + prior utilities
+  - log-density workflow runner (pipeline-level NUTS wrapper)
+- `timkf/pipeline/prior_handling.py`
+  - native prior specs + logdensity builder (`prior_specs` is source of truth)
 
 ## Entry Points
 - Model-driven:
@@ -40,7 +42,11 @@
 ## Notes
 - `run_jaxscan` supports fixed-shape observations. For ragged inputs, use the
   dense sampler path (template + padded arrays) when running NUTS.
-- NUTS support is exposed via `run_nuts` with backend `blackjax` or `numpyro`;
-  it requires a differentiable JAX log-density path (see `sampling/NUTS_GUIDE.md`).
-- Some backward-compatible aliases still exist in `phase_dm/numerics/*`; the
-  primary path is `initialise_KFmatricesFQB` + observation builders.
+- Top-level NUTS support (`timkf/sampling/nuts.py`) exposes:
+  - `backend='blackjax'|'numpyro'` for `logdensity_fn(theta)`,
+  - `backend='numpyro_model'` via `model_fn`.
+- Pipeline `AnalysisRunner.run_nuts(...)` currently wraps `blackjax|numpyro`
+  with explicit `logdensity_fn`.
+- Prior handling is prior-spec driven:
+  - `delta/fixed` priors are treated as fixed parameters,
+  - non-delta priors are sampled automatically.
