@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import configparser
+from pathlib import Path
+
+import pytest
+
+from timkf.pipeline.cli import PipelineCLI
+
+
+def _touch(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+
+
+def _read_cfg(path: Path) -> configparser.ConfigParser:
+    cfg = configparser.ConfigParser()
+    cfg.read(path)
+    return cfg
+
+
+def test_cli_first_run_requires_par_tim_if_not_in_any_config(tmp_path: Path):
+    with pytest.raises(ValueError, match="parfile/timfile"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetA",
+            ]
+        )
+
+
+def test_cli_reuse_flow_reads_existing_tag_cfg(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    tag = "targetA"
+    par = tmp_path / "a.par"
+    tim = tmp_path / "a.tim"
+    _touch(par)
+    _touch(tim)
+
+    # First run writes tag config snapshot.
+    cli1 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--seed",
+            "11",
+        ]
+    )
+    assert Path(cli1.local_cfg_path).exists()
+
+    cfg1 = _read_cfg(Path(cli1.local_cfg_path))
+    assert cfg1.get("data_spec", "parfile") == str(par)
+    assert cfg1.get("data_spec", "timfile") == str(tim)
+    assert cfg1.getint("sampler_config", "seed") == 11
+
+    # Second run omits par/tim but reuses local tag config.
+    cli2 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+        ]
+    )
+    assert cli2.args.parfile == str(par)
+    assert cli2.args.timfile == str(tim)
+    assert cli2.args.seed == 11
+
+
+def test_cli_override_precedence_cli_over_tag_cfg(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    tag = "targetB"
+    par1 = tmp_path / "b1.par"
+    tim1 = tmp_path / "b1.tim"
+    par2 = tmp_path / "b2.par"
+    _touch(par1)
+    _touch(tim1)
+    _touch(par2)
+
+    PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+            "--parfile",
+            str(par1),
+            "--timfile",
+            str(tim1),
+        ]
+    )
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+            "--parfile",
+            str(par2),
+        ]
+    )
+    assert cli.args.parfile == str(par2)
+    assert cli.args.timfile == str(tim1)
+
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("data_spec", "parfile") == str(par2)
+    assert cfg.get("data_spec", "timfile") == str(tim1)
+
+
+def test_cli_src_config_order_last_wins(tmp_path: Path):
+    par = tmp_path / "c.par"
+    tim = tmp_path / "c.tim"
+    _touch(par)
+    _touch(tim)
+
+    cfg1 = tmp_path / "cfg1.ini"
+    cfg1.write_text(
+        f"[data_spec]\nparfile = {par}\ntimfile = {tim}\n[sampler_config]\nseed = 1\n",
+        encoding="utf-8",
+    )
+    cfg2 = tmp_path / "cfg2.ini"
+    cfg2.write_text(
+        "[sampler_config]\nseed = 9\n",
+        encoding="utf-8",
+    )
+
+    cli = PipelineCLI(
+        argv=[
+            "-c",
+            str(cfg1),
+            "-c",
+            str(cfg2),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetC",
+        ]
+    )
+    assert cli.args.seed == 9
+
+
+def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
+    par = tmp_path / "d.par"
+    tim = tmp_path / "d.tim"
+    _touch(par)
+    _touch(tim)
+
+    sparse = tmp_path / "sparse.ini"
+    sparse.write_text(
+        f"[data_spec]\nparfile = {par}\ntimfile = {tim}\n",
+        encoding="utf-8",
+    )
+
+    cli = PipelineCLI(
+        argv=[
+            "-c",
+            str(sparse),
+            "--num_samples",
+            "77",
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetD",
+        ]
+    )
+    assert cli.args.num_samples == 77
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.getint("sampler_config", "num_samples") == 77

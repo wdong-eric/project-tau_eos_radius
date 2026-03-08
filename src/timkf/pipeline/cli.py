@@ -1,60 +1,76 @@
+from __future__ import annotations
+
 import argparse
 import configparser
 from pathlib import Path
+from typing import Any
 
-CORE_CFG_PATH = Path(__file__).parents[1] / "config.ini"
+
+DEFAULT_CFG_PATH = Path(__file__).with_name("default.ini")
 
 
 class PipelineCLI:
-    # set the interpolation to ExtendedInterpolation to allow referencing variables in different sections
-    SRC_CONFIG = configparser.ConfigParser(
-        interpolation=configparser.ExtendedInterpolation(), allow_no_value=True
-    )
-    SRC_CONFIG.read(CORE_CFG_PATH)
-    # Map CLI argument names to (section, key, type_fn)
-    CONFIG_MAPPABLES = {
-        "nuts_backend": ("sampler_config", "nuts_backend"),
-        "num_warmup": ("sampler_config", "num_warmup"),
-        "num_samples": ("sampler_config", "num_samples"),
-        "num_chains": ("sampler_config", "num_chains"),
-        "seed": ("sampler_config", "seed"),
+    """Command line interface for the per-pulsar analysis pipeline."""
+
+    # Map CLI argument names to (section, key, cast_type)
+    CONFIG_MAPPABLES: dict[str, tuple[str, str, type]] = {
+        "parfile": ("data_spec", "parfile", str),
+        "timfile": ("data_spec", "timfile", str),
+        "numeric_impl": ("data_spec", "numeric_impl", str),
+        "tempo_residuals": ("data_spec", "tempo_residuals", bool),
+        "run_glitch_psr": ("data_spec", "run_glitch_psr", bool),
+        "nuts_backend": ("sampler_config", "nuts_backend", str),
+        "num_warmup": ("sampler_config", "num_warmup", int),
+        "num_samples": ("sampler_config", "num_samples", int),
+        "num_chains": ("sampler_config", "num_chains", int),
+        "seed": ("sampler_config", "seed", int),
     }
 
-    def __init__(self):
+    def __init__(self, argv: list[str] | None = None):
         """
         Command line interface for the per-pulsar analysis pipeline.
         This class handles the command line arguments and validates them.
         """
         self.parser = argparse.ArgumentParser(
-            description="Per-pulsar Analysis pipeline",
+            description="Per-pulsar Analysis pipeline"
         )
         self._add_inicfg_args()
         self._add_common_args()
         self._add_output_args()
-        self._add_mappable_args()
+        self._add_sampler_args()
 
-        self.args = self.parser.parse_args()
-        self._validate_args(self.args)
-        local_cfg_path = Path(self.args.out_directory) / f"{self.args.tag}_cfg.ini"
-        # automatically read the local config file; invalid paths will be silently ignored
-        self.load_config(local_cfg_path)
+        self.args = self.parser.parse_args(argv)
+        # set the interpolation to ExtendedInterpolation to allow referencing variables in different sections
+        self.src_config = configparser.ConfigParser(
+            interpolation=configparser.ExtendedInterpolation(), allow_no_value=True
+        )
+
+        self.local_cfg_path = (
+            Path(self.args.out_directory).expanduser() / f"{self.args.tag}_cfg.ini"
+        )
+
+        # Precedence: default.ini < local tag_cfg.ini < --src_config overlays < CLI
+        self.load_config(DEFAULT_CFG_PATH)
+        self.load_config(self.local_cfg_path)
         if self.args.src_config:
-            cfgs = [
-                cfg for sub_cfg_list in self.args.src_config for cfg in sub_cfg_list
-            ]
-            # Load the configuration files (note that the last one takes precedence)
+            cfgs = [cfg for sub in self.args.src_config for cfg in sub]
             self.load_config(cfgs)
-        # Override the parameters defined in the CONFIG_MAPPABLES with CLI arguments
+
+        self._bootstrap_sections()
         self._merge_cli_overrides()
-        # Snapshot the current configuration to a local file
-        self.write_config(local_cfg_path)
+        self._resolve_effective_args_from_config()
+        self._validate_args(self.args)
+        self.write_config(self.local_cfg_path)
 
     def _add_inicfg_args(self):
         inicfg = self.parser.add_argument_group("Configuration File")
         inicfg.add_argument(
             "--src_config",
             "-c",
-            help="Path to the src config.ini file; Default=None, which leads to using the default config. If provided, it will override the conflicting keys in the default config. Multiple config files (e.g. -c config1.ini config2.ini or -c config1.ini -c config2.ini) can be provided, with the last one taking precedence (see the configparser documentation); this is useful for overriding existing config files with new ones for multiple objects.",
+            help=(
+                "Path(s) to config .ini file(s). Multiple files can be supplied; "
+                "later files override earlier ones (see the configparser documentation)."
+            ),
             default=[],
             nargs="*",
             action="append",
@@ -64,77 +80,122 @@ class PipelineCLI:
     def _add_common_args(self):
         common = self.parser.add_argument_group("Data Specification")
         common.add_argument(
-            "--parfile", type=str, required=True, help="Path to the parameter par file"
+            "--parfile",
+            type=str,
+            default=None,
+            help="Path to the parameter par file (required on first run per target).",
         )
         common.add_argument(
-            "--timfile", type=str, required=True, help="Path to the TOAs tim file"
+            "--timfile",
+            type=str,
+            default=None,
+            help="Path to the TOAs tim file (required on first run per target).",
         )
         common.add_argument(
             "--numeric_impl",
-            default="numpy",
+            default=None,
             choices=["numpy", "jax"],
             help="Numerical implementation to use",
         )
         common.add_argument(
             "--tempo_residuals",
             "-tres",
-            default=False,
+            default=None,
             action="store_true",
-            help="use tempo phase residuals instead of manually calculated ones",
+            help="Use tempo phase residuals instead of pulse-number phase.",
         )
         common.add_argument(
             "--run_glitch_psr",
             "-rgpsr",
-            default=False,
+            default=None,
             action="store_true",
-            help="run the analysis on a glitching pulsar",
+            help="Allow to run analysis on a glitching pulsar.",
         )
 
     def _add_output_args(self):
-        sampling = self.parser.add_argument_group("Output Configuration")
-        sampling.add_argument(
-            "--out_directory", help="output directory", default="./outdir/", type=str
+        output = self.parser.add_argument_group("Output Configuration")
+        output.add_argument(
+            "--out_directory", help="Output directory", default="./outdir/", type=str
         )
-        sampling.add_argument(
-            "--tag", help="tag to include in saving information", default="real"
+        output.add_argument(
+            "--tag",
+            help="Tag used in saved outputs/config snapshot",
+            default="default_tag",
+            type=str,
         )
 
-    def _validate_args(self, args):
-        if not Path(args.parfile).exists():
-            raise FileNotFoundError(f"Par file not found: {args.parfile}")
-        if not Path(args.timfile).exists():
-            raise FileNotFoundError(f"Tim file not found: {args.timfile}")
+    def _add_sampler_args(self):
+        sampler = self.parser.add_argument_group("Sampler Configuration")
+        sampler.add_argument(
+            "--nuts_backend", default=None, help="NUTS backend (blackjax or numpyro)"
+        )
+        sampler.add_argument(
+            "--num_warmup", type=int, default=None, help="Number of warmup steps"
+        )
+        sampler.add_argument(
+            "--num_samples", type=int, default=None, help="Number of posterior samples"
+        )
+        sampler.add_argument(
+            "--num_chains", type=int, default=None, help="Number of chains"
+        )
+        sampler.add_argument("--seed", type=int, default=None, help="Random seed")
 
-    @classmethod
-    def load_config(cls, config_path):
-        """
-        Load the configuration from a src_config file.
-        """
-        cls.SRC_CONFIG.read(config_path)
+    def _bootstrap_sections(self):
+        """Ensure all mappable sections exist in the config"""
+        for section, _, _ in self.CONFIG_MAPPABLES.values():
+            if not self.src_config.has_section(section):
+                self.src_config.add_section(section)
 
-    @classmethod
-    def write_config(cls, output_path):
-        """
-        Write the current configuration to a file.
-        """
-        with open(output_path, "w") as configfile:
-            cls.SRC_CONFIG.write(configfile)
+    def _set_config_value(self, section: str, key: str, value: Any):
+        if isinstance(value, bool):
+            self.src_config.set(section, key, "true" if value else "false")
+        else:
+            self.src_config.set(section, key, str(value))
 
-    def _add_mappable_args(self):
-        """Add arguments based on config mappables"""
-        for arg_name, (section, key) in self.CONFIG_MAPPABLES.items():
-            self.parser.add_argument(
-                f"--{arg_name.replace('_', '-')}",
-                help=f"Override {section}.{key} from config",
-            )
+    def _read_config_value(self, section: str, key: str, cast: type):
+        if not self.src_config.has_option(section, key):
+            return None
+        if cast is bool:
+            return self.src_config.getboolean(section, key)
+        if cast is int:
+            return self.src_config.getint(section, key)
+        return self.src_config.get(section, key)
 
     def _merge_cli_overrides(self):
-        """
-        Merge command line arguments with the configuration file.
-        This allows command line arguments to override the config file settings.
-        """
-
-        for arg_name, (section, key) in self.CONFIG_MAPPABLES.items():
+        """Write explicitly provided CLI values into the merged config."""
+        for arg_name, (section, key, _cast) in self.CONFIG_MAPPABLES.items():
             cli_value = getattr(self.args, arg_name, None)
             if cli_value is not None:
-                self.SRC_CONFIG.set(section, key, str(cli_value))
+                self._set_config_value(section, key, cli_value)
+
+    def _resolve_effective_args_from_config(self):
+        """Fill missing CLI fields from merged config so args reflect effective run state."""
+        for arg_name, (section, key, cast) in self.CONFIG_MAPPABLES.items():
+            if getattr(self.args, arg_name, None) is not None:
+                continue
+            cfg_value = self._read_config_value(section, key, cast)
+            if cfg_value is not None:
+                setattr(self.args, arg_name, cfg_value)
+
+    def _validate_args(self, args):
+        if args.parfile is None or args.timfile is None:
+            raise ValueError(
+                "Missing required data files: parfile/timfile must be provided either "
+                "via CLI (--parfile/--timfile), --src_config, or an existing tag_cfg.ini."
+            )
+
+        if not Path(args.parfile).expanduser().exists():
+            raise FileNotFoundError(f"Par file not found: {args.parfile}")
+        if not Path(args.timfile).expanduser().exists():
+            raise FileNotFoundError(f"Tim file not found: {args.timfile}")
+
+    def load_config(self, config_path):
+        """Load config from one file path or a list of file paths."""
+        self.src_config.read(config_path)
+
+    def write_config(self, output_path: str | Path):
+        """Persist effective merged config to output path."""
+        path = Path(output_path).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as configfile:
+            self.src_config.write(configfile)
