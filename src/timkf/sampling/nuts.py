@@ -80,6 +80,8 @@ def run_numpyro_nuts(
     num_warmup: int = 1000,
     num_samples: int = 1000,
     num_chains: int = 1,
+    chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
+    group_by_chain: bool = True,
     seed: int = 0,
 ) -> NUTSResult:
     """Run NUTS via NumPyro using a potential function.
@@ -95,8 +97,23 @@ def run_numpyro_nuts(
             "numpyro is required for run_numpyro_nuts. Install it with: pip install numpyro"
         ) from exc
 
+    if num_chains <= 0:
+        raise ValueError("num_chains must be positive")
+    if num_warmup < 0:
+        raise ValueError("num_warmup must be non-negative")
+    if num_samples <= 0:
+        raise ValueError("num_samples must be positive")
+
     numpyro.enable_x64()
+    numpyro.set_host_device_count(int(num_chains))
     init_pos = jnp.asarray(initial_position, dtype=jnp.float64)
+    if init_pos.ndim == 1 and num_chains > 1:
+        init_pos = jnp.tile(init_pos[None, :], (num_chains, 1))
+    elif init_pos.ndim == 2 and init_pos.shape[0] != num_chains:
+        raise ValueError(
+            f"init_position has shape {init_pos.shape}; expected first dimension "
+            f"to match num_chains={num_chains}"
+        )
     rng = jax.random.PRNGKey(seed)
 
     kernel = NUTS(potential_fn=lambda theta: -logdensity_fn(theta))
@@ -105,21 +122,36 @@ def run_numpyro_nuts(
         num_warmup=num_warmup,
         num_samples=num_samples,
         num_chains=num_chains,
+        chain_method=chain_method,
         progress_bar=True,
     )
     mcmc.run(rng, init_params=init_pos)
 
-    samples = mcmc.get_samples(group_by_chain=False)
+    samples = mcmc.get_samples(group_by_chain=group_by_chain)
     if isinstance(samples, dict):
         # Defensive handling for future API shape changes.
         samples = samples.get("theta", next(iter(samples.values())))
     samples = jnp.asarray(samples, dtype=jnp.float64)
-    logdensity = jax.vmap(logdensity_fn)(samples)
+    if samples.ndim == 2:
+        logdensity = jax.vmap(logdensity_fn)(samples)
+    elif samples.ndim == 3:
+        logdensity = jax.vmap(jax.vmap(logdensity_fn))(samples)
+    else:
+        raise ValueError(
+            f"Unexpected sample shape {samples.shape}; expected 2D or 3D array"
+        )
+
+    extra = mcmc.get_extra_fields(group_by_chain=group_by_chain)
+    accept_prob = extra.get("accept_prob", None)
+    if accept_prob is None:
+        acceptance_rate = jnp.full_like(logdensity, jnp.nan, dtype=jnp.float64)
+    else:
+        acceptance_rate = jnp.asarray(accept_prob, dtype=jnp.float64)
 
     return NUTSResult(
         samples=samples,
         logdensity=logdensity,
-        acceptance_rate=jnp.full((samples.shape[0],), jnp.nan, dtype=jnp.float64),
+        acceptance_rate=acceptance_rate,
         backend="numpyro",
     )
 
@@ -132,6 +164,8 @@ def run_nuts(
     num_warmup: int = 1000,
     num_samples: int = 1000,
     num_chains: int = 1,
+    chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
+    group_by_chain: bool = True,
     seed: int = 0,
     model_fn: Callable[..., Any] | None = None,
     model_args: tuple[Any, ...] = (),
@@ -139,7 +173,11 @@ def run_nuts(
     init_values: Mapping[str, Any] | None = None,
     progress_bar: bool = True,
 ) -> NUTSResult:
-    """Unified NUTS entrypoint with pluggable backend."""
+    """Unified NUTS entrypoint with pluggable backend.
+
+    For backend='numpyro', ``chain_method`` and ``group_by_chain`` control
+    multi-chain execution and output shape.
+    """
     if backend == "blackjax":
         if logdensity_fn is None:
             raise ValueError("logdensity_fn is required for backend='blackjax'")
@@ -159,6 +197,8 @@ def run_nuts(
             num_warmup=num_warmup,
             num_samples=num_samples,
             num_chains=num_chains,
+            chain_method=chain_method,
+            group_by_chain=group_by_chain,
             seed=seed,
         )
     if backend == "numpyro_model":
