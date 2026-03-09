@@ -8,18 +8,44 @@ logging.basicConfig(
 src_logger = logging.getLogger(__name__)
 src_logger.setLevel(logging.INFO)
 
-# Check if the numpy version is compatible with longdouble
-if hasattr(np, "longdouble"):
-    print("Numpy version is compatible with longdouble.")
-    print("np.finfo(np.longdouble).eps", np.finfo(np.longdouble).eps)
-    NP_LONGDOUBLE_TYPE = np.longdouble
-    if np.finfo(np.longdouble).eps == np.finfo(np.float64).eps:
-        print("np.longdouble is equivalent to np.float64.")
-        print("Downcasting to np.float64.")
-        NP_LONGDOUBLE_TYPE = np.float64
-else:
-    print("Numpy version is not compatible with longdouble.")
-    print("Using np.float64 as fallback.")
-    print("np.finfo(np.float64).eps", np.finfo(np.float64).eps)
-    NP_LONGDOUBLE_TYPE = np.float64
-print(f"Using NP_LONGDOUBLE_TYPE: {NP_LONGDOUBLE_TYPE}")
+def _linalg_supports_dtype(dtype) -> bool:
+    """Return whether key numpy.linalg ops accept this dtype on this platform."""
+    try:
+        A = np.eye(1, dtype=dtype)
+        b = np.ones(1, dtype=dtype)
+        np.linalg.solve(A, b)
+        np.linalg.slogdet(A)
+    except Exception:
+        return False
+    return True
+
+
+def _select_np_longdouble_type():
+    """Choose longdouble only when it provides extra precision and linalg support."""
+    if not hasattr(np, "longdouble"):
+        src_logger.info("np.longdouble unavailable; using np.float64.")
+        return np.float64
+
+    longdouble = np.longdouble
+    try:
+        longdouble_eps = np.finfo(longdouble).eps
+        float64_eps = np.finfo(np.float64).eps
+    except Exception:
+        src_logger.info("np.finfo(np.longdouble) unavailable; using np.float64.")
+        return np.float64
+
+    if longdouble_eps == float64_eps:
+        src_logger.info("np.longdouble has float64 precision on this platform; downcasting to np.float64.")
+        return np.float64
+
+    if not _linalg_supports_dtype(longdouble):
+        src_logger.warning(
+            "np.longdouble is unsupported by numpy.linalg on this platform; using np.float64."
+        )
+        return np.float64
+
+    return longdouble
+
+
+NP_LONGDOUBLE_TYPE = _select_np_longdouble_type()
+src_logger.info("Using NP_LONGDOUBLE_TYPE: %s", NP_LONGDOUBLE_TYPE)

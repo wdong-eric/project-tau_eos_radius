@@ -19,6 +19,23 @@ def _read_cfg(path: Path) -> configparser.ConfigParser:
     return cfg
 
 
+def _required_runtime_args(*, seed: int = 0, num_samples: int = 20) -> list[str]:
+    return [
+        "--numeric_impl",
+        "jax",
+        "--nuts_backend",
+        "numpyro",
+        "--num_warmup",
+        "10",
+        "--num_samples",
+        str(num_samples),
+        "--num_chains",
+        "1",
+        "--seed",
+        str(seed),
+    ]
+
+
 def test_cli_first_run_requires_par_tim_if_not_in_any_config(tmp_path: Path):
     with pytest.raises(ValueError, match="parfile/timfile"):
         PipelineCLI(
@@ -27,6 +44,7 @@ def test_cli_first_run_requires_par_tim_if_not_in_any_config(tmp_path: Path):
                 str(tmp_path / "out"),
                 "--tag",
                 "targetA",
+                *_required_runtime_args(),
             ]
         )
 
@@ -50,8 +68,7 @@ def test_cli_reuse_flow_reads_existing_tag_cfg(tmp_path: Path):
             str(par),
             "--timfile",
             str(tim),
-            "--seed",
-            "11",
+            *_required_runtime_args(seed=11),
         ]
     )
     assert Path(cli1.local_cfg_path).exists()
@@ -95,6 +112,7 @@ def test_cli_override_precedence_cli_over_tag_cfg(tmp_path: Path):
             str(par1),
             "--timfile",
             str(tim1),
+            *_required_runtime_args(seed=3),
         ]
     )
     cli = PipelineCLI(
@@ -123,7 +141,15 @@ def test_cli_src_config_order_last_wins(tmp_path: Path):
 
     cfg1 = tmp_path / "cfg1.ini"
     cfg1.write_text(
-        f"[data_spec]\nparfile = {par}\ntimfile = {tim}\n[sampler_config]\nseed = 1\n",
+        (
+            f"[data_spec]\nparfile = {par}\ntimfile = {tim}\nnumeric_impl = jax\n"
+            "[sampler_config]\n"
+            "nuts_backend = numpyro\n"
+            "num_warmup = 10\n"
+            "num_samples = 20\n"
+            "num_chains = 1\n"
+            "seed = 1\n"
+        ),
         encoding="utf-8",
     )
     cfg2 = tmp_path / "cfg2.ini"
@@ -165,6 +191,16 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
             str(sparse),
             "--num_samples",
             "77",
+            "--numeric_impl",
+            "jax",
+            "--nuts_backend",
+            "numpyro",
+            "--num_warmup",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
             "--out_directory",
             str(tmp_path / "out"),
             "--tag",

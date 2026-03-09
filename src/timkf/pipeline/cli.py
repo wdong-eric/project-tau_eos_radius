@@ -5,10 +5,6 @@ import configparser
 from pathlib import Path
 from typing import Any
 
-
-DEFAULT_CFG_PATH = Path(__file__).with_name("default.ini")
-
-
 class PipelineCLI:
     """Command line interface for the per-pulsar analysis pipeline."""
 
@@ -49,8 +45,7 @@ class PipelineCLI:
             Path(self.args.out_directory).expanduser() / f"{self.args.tag}_cfg.ini"
         )
 
-        # Precedence: default.ini < local tag_cfg.ini < --src_config overlays < CLI
-        self.load_config(DEFAULT_CFG_PATH)
+        # Precedence: local tag_cfg.ini < --src_config overlays < CLI
         self.load_config(self.local_cfg_path)
         if self.args.src_config:
             cfgs = [cfg for sub in self.args.src_config for cfg in sub]
@@ -127,7 +122,10 @@ class PipelineCLI:
     def _add_sampler_args(self):
         sampler = self.parser.add_argument_group("Sampler Configuration")
         sampler.add_argument(
-            "--nuts_backend", default=None, help="NUTS backend (blackjax or numpyro)"
+            "--nuts_backend",
+            default=None,
+            choices=["blackjax", "numpyro"],
+            help="NUTS backend (blackjax or numpyro)",
         )
         sampler.add_argument(
             "--num_warmup", type=int, default=None, help="Number of warmup steps"
@@ -182,6 +180,22 @@ class PipelineCLI:
             raise ValueError(
                 "Missing required data files: parfile/timfile must be provided either "
                 "via CLI (--parfile/--timfile), --src_config, or an existing tag_cfg.ini."
+            )
+
+        required_runtime = {
+            "numeric_impl": args.numeric_impl,
+            "nuts_backend": args.nuts_backend,
+            "num_warmup": args.num_warmup,
+            "num_samples": args.num_samples,
+            "num_chains": args.num_chains,
+            "seed": args.seed,
+        }
+        missing_runtime = [k for k, v in required_runtime.items() if v is None]
+        if missing_runtime:
+            raise ValueError(
+                "Missing required runtime options: "
+                + ", ".join(missing_runtime)
+                + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
 
         if not Path(args.parfile).expanduser().exists():
