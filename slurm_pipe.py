@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+import argparse
+import configparser
+import shlex
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from timkf.pipeline.slurm import SbatchResult, sbatch_temp_job_on_ozstar
+
+
+def _flatten_cfg_args(nested: list[list[str]]) -> list[str]:
+    return [item for sub in nested for item in sub]
+
+
+def _cfg_get(
+    cfg: configparser.ConfigParser,
+    keys: list[tuple[str, str]],
+    cast: type = str,
+) -> Any:
+    for section, key in keys:
+        if cfg.has_option(section, key):
+            if cast is bool:
+                return cfg.getboolean(section, key)
+            if cast is int:
+                return cfg.getint(section, key)
+            return cfg.get(section, key)
+    return None
+
+
+def _coalesce(cli_value: Any, cfg_value: Any) -> Any:
+    return cli_value if cli_value is not None else cfg_value
+
+
+@dataclass
+class SubmitConfig:
+    parfile: str
+    timfile: str
+    out_directory: str
+    tag: str
+    run_time: str
+    cpus_per_task: int
+    mem: str | None
+    mem_per_cpu: str | None
+    num_chains: int
+    num_warmup: int
+    num_samples: int
+    seed: int
+    python_script: str
+    python_bin: str
+    activate_venv_path: str | None
+    numeric_impl: str | None
+    tempo_residual: bool
+    src_configs: list[str]
+    dry_run: bool
+    mail_user: str | None
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Submit a single-target NumPyro run to OzStar via sbatch"
+    )
+    parser.add_argument(
+        "--src_config",
+        "-c",
+        nargs="*",
+        action="append",
+        default=[],
+        help="Optional ini overlays. CLI values always override config values.",
+    )
+    parser.add_argument("--parfile", type=str, default=None)
+    parser.add_argument("--timfile", type=str, default=None)
+    parser.add_argument("--out_directory", type=str, default=None)
+    parser.add_argument("--tag", type=str, default=None)
+
+    parser.add_argument("--time", dest="run_time", type=str, default=None)
+    parser.add_argument("--cpus_per_task", type=int, default=None)
+    parser.add_argument("--mem", type=str, default=None)
+    parser.add_argument("--mem_per_cpu", type=str, default=None)
+    parser.add_argument(
+        "--allow_chain_mismatch",
+        action="store_true",
+        help="Allow num_chains != cpus_per_task.",
+    )
+
+    parser.add_argument("--num_chains", type=int, default=None)
+    parser.add_argument("--num_warmup", type=int, default=None)
+    parser.add_argument("--num_samples", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+
+    parser.add_argument("--python_script", type=str, default=None)
+    parser.add_argument("--python_bin", type=str, default=None)
+    parser.add_argument("--activate_venv_path", type=str, default=None)
+    parser.add_argument("--mail_user", type=str, default=None)
+    parser.add_argument("--numeric_impl", choices=["jax", "numpy"], default=None)
+    parser.add_argument(
+        "--tempo_residual",
+        action="store_true",
+        default=None,
+        help="Pass --tempo_residual to analysis script.",
+    )
+    parser.add_argument(
+        "--no_tempo_residual",
+        action="store_false",
+        dest="tempo_residual",
+        default=None,
+        help="Do not pass --tempo_residual to analysis script.",
+    )
+    parser.add_argument("--dry_run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
+    cfg = configparser.ConfigParser(
+        interpolation=configparser.ExtendedInterpolation(),
+        allow_no_value=True,
+    )
+    cfg_paths = _flatten_cfg_args(args.src_config)
+    if cfg_paths:
+        cfg.read(cfg_paths)
+
+    parfile = _coalesce(
+        args.parfile, _cfg_get(cfg, [("data_spec", "parfile"), ("run", "parfile")])
+    )
+    timfile = _coalesce(
+        args.timfile, _cfg_get(cfg, [("data_spec", "timfile"), ("run", "timfile")])
+    )
+    out_directory = _coalesce(
+        args.out_directory,
+        _cfg_get(cfg, [("run_config", "out_directory"), ("run", "out_directory")]),
+    )
+    tag = _coalesce(args.tag, _cfg_get(cfg, [("run_config", "tag"), ("run", "tag")]))
+
+    run_time = _coalesce(
+        args.run_time, _cfg_get(cfg, [("slurm", "time"), ("slurm", "script_runtime")])
+    )
+    cpus_per_task = _coalesce(
+        args.cpus_per_task, _cfg_get(cfg, [("slurm", "cpus_per_task")], int)
+    )
+    mem = _coalesce(args.mem, _cfg_get(cfg, [("slurm", "mem"), ("slurm", "total_mem")]))
+    mem_per_cpu = _coalesce(args.mem_per_cpu, _cfg_get(cfg, [("slurm", "mem_per_cpu")]))
+
+    num_warmup = _coalesce(
+        args.num_warmup, _cfg_get(cfg, [("sampler_config", "num_warmup")], int)
+    )
+    num_samples = _coalesce(
+        args.num_samples, _cfg_get(cfg, [("sampler_config", "num_samples")], int)
+    )
+    seed = _coalesce(args.seed, _cfg_get(cfg, [("sampler_config", "seed")], int))
+    num_chains = _coalesce(
+        args.num_chains, _cfg_get(cfg, [("sampler_config", "num_chains")], int)
+    )
+
+    python_script = (
+        _coalesce(args.python_script, _cfg_get(cfg, [("slurm", "python_script")]))
+        or "mwe.py"
+    )
+    python_bin = (
+        _coalesce(args.python_bin, _cfg_get(cfg, [("slurm", "python_bin")])) or "python"
+    )
+    activate_venv_path = _coalesce(
+        args.activate_venv_path, _cfg_get(cfg, [("slurm", "activate_venv_path")])
+    )
+    mail_user = _coalesce(args.mail_user, _cfg_get(cfg, [("slurm", "mail_user")]))
+    numeric_impl = _coalesce(
+        args.numeric_impl, _cfg_get(cfg, [("data_spec", "numeric_impl")])
+    )
+    tempo_residual = (
+        args.tempo_residual
+        if args.tempo_residual is not None
+        else bool(_cfg_get(cfg, [("data_spec", "tempo_residual")], bool) or False)
+    )
+
+    required = {
+        "parfile": parfile,
+        "timfile": timfile,
+        "out_directory": out_directory,
+        "tag": tag,
+        "time": run_time,
+        "cpus_per_task": cpus_per_task,
+        "numeric_impl": numeric_impl,
+        "num_warmup": num_warmup,
+        "num_samples": num_samples,
+        "seed": seed,
+    }
+    missing = [k for k, v in required.items() if v is None]
+    if missing:
+        raise ValueError(f"Missing required submit options: {', '.join(missing)}")
+
+    if (mem is None) == (mem_per_cpu is None):
+        raise ValueError("Specify exactly one of --mem or --mem_per_cpu")
+
+    if num_chains is None:
+        num_chains = int(cpus_per_task)
+    if int(num_chains) <= 0:
+        raise ValueError("num_chains must be positive")
+    if int(cpus_per_task) <= 0:
+        raise ValueError("cpus_per_task must be positive")
+    if int(num_warmup) < 0:
+        raise ValueError("num_warmup must be non-negative")
+    if int(num_samples) <= 0:
+        raise ValueError("num_samples must be positive")
+
+    if (int(num_chains) != int(cpus_per_task)) and (not args.allow_chain_mismatch):
+        raise ValueError(
+            f"num_chains ({num_chains}) must equal cpus_per_task ({cpus_per_task}) "
+            "for v1 single-target parallel chains. Use --allow_chain_mismatch to bypass."
+        )
+
+    if not Path(parfile).expanduser().exists():
+        raise FileNotFoundError(f"Par file not found: {parfile}")
+    if not Path(timfile).expanduser().exists():
+        raise FileNotFoundError(f"Tim file not found: {timfile}")
+    if not Path(python_script).expanduser().exists():
+        raise FileNotFoundError(f"Python analysis script not found: {python_script}")
+
+    return SubmitConfig(
+        parfile=str(parfile),
+        timfile=str(timfile),
+        out_directory=str(out_directory),
+        tag=str(tag),
+        run_time=str(run_time),
+        cpus_per_task=int(cpus_per_task),
+        mem=None if mem is None else str(mem),
+        mem_per_cpu=None if mem_per_cpu is None else str(mem_per_cpu),
+        num_chains=int(num_chains),
+        num_warmup=int(num_warmup),
+        num_samples=int(num_samples),
+        seed=int(seed),
+        python_script=str(python_script),
+        python_bin=str(python_bin),
+        activate_venv_path=activate_venv_path,
+        numeric_impl=numeric_impl,
+        tempo_residual=bool(tempo_residual),
+        src_configs=list(cfg_paths),
+        dry_run=bool(args.dry_run),
+        mail_user=mail_user,
+    )
+
+
+def build_analysis_command(cfg: SubmitConfig) -> str:
+    parts = [
+        cfg.python_bin,
+        shlex.quote(cfg.python_script),
+        "--parfile",
+        shlex.quote(cfg.parfile),
+        "--timfile",
+        shlex.quote(cfg.timfile),
+        "--out_directory",
+        shlex.quote(cfg.out_directory),
+        "--tag",
+        shlex.quote(cfg.tag),
+        "--nuts_backend",
+        "numpyro",
+        "--num_warmup",
+        str(cfg.num_warmup),
+        "--num_samples",
+        str(cfg.num_samples),
+        "--num_chains",
+        str(cfg.num_chains),
+        "--seed",
+        str(cfg.seed),
+    ]
+    if cfg.numeric_impl:
+        parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])
+    if cfg.tempo_residual:
+        parts.append("--tempo_residual")
+    for cpath in cfg.src_configs:
+        parts.extend(["-c", shlex.quote(cpath)])
+    return " ".join(parts)
+
+
+def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
+    out_dir = Path(cfg.out_directory).expanduser()
+    log_dir = out_dir / "slurm_logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    out_file = str(log_dir / f"{cfg.tag}_%j.out")
+    err_file = str(log_dir / f"{cfg.tag}_%j.err")
+
+    cmd = build_analysis_command(cfg)
+    result = sbatch_temp_job_on_ozstar(
+        python_cmd=cmd,
+        job_name=cfg.tag,
+        output_file_path=out_file,
+        error_file_path=err_file,
+        run_time=cfg.run_time,
+        cpus_per_task=cfg.cpus_per_task,
+        total_mem=cfg.mem,
+        mem_per_cpu=cfg.mem_per_cpu,
+        activate_venv_path=cfg.activate_venv_path,
+        mail_user=cfg.mail_user,
+        dry_run=cfg.dry_run,
+    )
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    cfg = resolve_submit_config(args)
+    result = submit_single_target(cfg)
+
+    if result.submitted:
+        print(f"Submitted OzStar job for tag='{cfg.tag}' with job_id={result.job_id}")
+    else:
+        print("Dry run only. Generated sbatch script:\n")
+        print(result.script)
+        print("Composed analysis command:\n")
+        print(build_analysis_command(cfg))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
