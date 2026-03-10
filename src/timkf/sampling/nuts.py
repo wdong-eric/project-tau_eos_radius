@@ -161,6 +161,7 @@ def run_numpyro_nuts(
         init_params=init_pos,
         extra_fields=("potential_energy", "accept_prob"),
     )
+    mcmc.print_summary()
 
     samples = mcmc.get_samples(group_by_chain=group_by_chain)
     if isinstance(samples, dict):
@@ -308,6 +309,7 @@ def run_numpyro_model_nuts(
         extra_fields=("potential_energy", "accept_prob"),
         **model_kwargs,
     )
+    mcmc.print_summary()
 
     samples = mcmc.get_samples(group_by_chain=False)
     samples = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in samples.items()}

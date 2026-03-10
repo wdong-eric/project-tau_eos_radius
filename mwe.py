@@ -74,7 +74,7 @@ def diagnostic_summary(
         samples=samples,
         sampled_names=sampled_names,
         out_path=corner_path,
-        prior_support=prior_support,
+        prior_support=None,
     )
 
     phase_path = f"{out_directory}/phase_omgc_dm_diagnostics.png"
@@ -177,7 +177,26 @@ def main():
         loglike_fn=loglike_fn, transform_fn=transform_fn
     )
     sampled_names = runner.get_sampled_param_names()
-    x0 = runner.draw_initial_position(np.random.default_rng(0))
+    num_warmup = cfg.getint("sampler_config", "num_warmup")
+    num_samples = cfg.getint("sampler_config", "num_samples")
+    num_chains = cfg.getint("sampler_config", "num_chains")
+    seed = cfg.getint("sampler_config", "seed")
+    nuts_backend = cfg.get("sampler_config", "nuts_backend")
+    chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
+    group_by_chain = cfg.getboolean(
+        "sampler_config",
+        "group_by_chain",
+        fallback=(nuts_backend == "numpyro"),
+    )
+
+    rng = np.random.default_rng(seed)
+    if nuts_backend == "numpyro" and num_chains > 1:
+        x0 = np.stack(
+            [runner.draw_initial_position(rng) for _ in range(num_chains)],
+            axis=0,
+        )
+    else:
+        x0 = runner.draw_initial_position(rng)
 
     print("Sampled parameters:", sampled_names)
     print("Prior bounds:")
@@ -212,18 +231,6 @@ def main():
     # ------------------------------------------------------------------
     # 4) Run NUTS
     # ------------------------------------------------------------------
-    num_warmup = cfg.getint("sampler_config", "num_warmup")
-    num_samples = cfg.getint("sampler_config", "num_samples")
-    num_chains = cfg.getint("sampler_config", "num_chains")
-    seed = cfg.getint("sampler_config", "seed")
-    nuts_backend = cfg.get("sampler_config", "nuts_backend")
-    chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
-    group_by_chain = cfg.getboolean(
-        "sampler_config",
-        "group_by_chain",
-        fallback=(nuts_backend == "numpyro"),
-    )
-
     result = runner.run_nuts(
         logdensity_fn=logdensity_fn,
         initial_position=x0,
