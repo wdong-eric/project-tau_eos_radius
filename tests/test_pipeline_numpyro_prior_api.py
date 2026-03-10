@@ -66,3 +66,29 @@ def test_make_logdensity_fn_auto_excludes_delta_and_injects_fixed():
 
     inside = logdensity(jnp.array([2.0], dtype=jnp.float64))
     assert jnp.isfinite(inside)
+
+
+def test_make_logdensity_fn_does_not_override_transformed_values_with_fixed():
+    specs = create_prior_specs(
+        {
+            "log10EQUAD": ("u", -5.0, 0.0),
+            "EQUAD": ("fixed", 0.0),
+        },
+    )
+
+    def transform_fn(sampled):
+        return {"EQUAD": 10 ** sampled["log10EQUAD"]}
+
+    def ll_fn(params):
+        # Should depend on transformed EQUAD, not fixed EQUAD.
+        return -(params["EQUAD"] - 0.1) ** 2
+
+    logdensity = make_logdensity_fn(
+        prior_specs=specs,
+        loglike_fn=ll_fn,
+        transform_fn=transform_fn,
+    )
+
+    at_bad = logdensity(jnp.array([-2.0], dtype=jnp.float64))  # EQUAD = 1e-2
+    at_good = logdensity(jnp.array([-1.0], dtype=jnp.float64))  # EQUAD = 1e-1
+    assert at_good > at_bad

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from typing import Callable
 
@@ -18,6 +19,13 @@ class PriorSpec:
     low: float | None = None
     high: float | None = None
     value: float | None = None
+
+
+_PRIOR_ALIASES = {
+    "delta": {"delta", "diracdelta", "del", "fixed"},
+    "uniform": {"uniform", "unif", "u"},
+    "loguniform": {"loguniform", "logunif", "logu"},
+}
 
 
 def _split_prior_specs(
@@ -39,8 +47,14 @@ def get_sampled_param_names(prior_specs: dict[str, PriorSpec]) -> tuple[str, ...
     return sampled
 
 
+def get_fixed_param_values(prior_specs: dict[str, PriorSpec]) -> dict[str, float]:
+    """Return fixed parameter values from delta priors."""
+    _, fixed = _split_prior_specs(prior_specs)
+    return fixed
+
+
 def create_prior_specs(
-    prior_dists: dict[str, tuple], fixed_params: dict[str, float] | None = None
+    prior_dists: dict[str, tuple],
 ) -> dict[str, PriorSpec]:
     """Create backend-agnostic prior specs.
 
@@ -49,25 +63,15 @@ def create_prior_specs(
     - uniform: ["uniform", "unif", "u"]
     - loguniform: ["loguniform", "logunif", "logu"]
     """
-    allowed = {
-        "delta": {"delta", "diracdelta", "del", "fixed"},
-        "uniform": {"uniform", "unif", "u"},
-        "loguniform": {"loguniform", "logunif", "logu"},
-    }
-
     specs: dict[str, PriorSpec] = {}
-
-    if fixed_params is not None:
-        for name, value in fixed_params.items():
-            specs[name] = PriorSpec(kind="delta", value=float(value))
 
     for name, tup in prior_dists.items():
         dist = str(tup[0]).lower()
-        if dist in allowed["delta"]:
+        if dist in _PRIOR_ALIASES["delta"]:
             specs[name] = PriorSpec(kind="delta", value=float(tup[1]))
-        elif dist in allowed["uniform"]:
+        elif dist in _PRIOR_ALIASES["uniform"]:
             specs[name] = PriorSpec(kind="uniform", low=float(tup[1]), high=float(tup[2]))
-        elif dist in allowed["loguniform"]:
+        elif dist in _PRIOR_ALIASES["loguniform"]:
             specs[name] = PriorSpec(kind="loguniform", low=float(tup[1]), high=float(tup[2]))
         else:
             raise ValueError(
@@ -76,6 +80,49 @@ def create_prior_specs(
             )
 
     return specs
+
+
+def parse_prior_section(
+    config,
+    *,
+    section: str = "priors",
+    name_map: dict[str, str] | None = None,
+) -> dict[str, tuple]:
+    """Parse `[priors]` into `create_prior_specs` input tuples."""
+    if not config.has_section(section):
+        return {}
+
+    # Optional compact mode:
+    # [priors]
+    # spec = {"x": ("u", -1, 1), "y": ("fixed", 0.0)}
+    if config.has_option(section, "spec"):
+        literal = ast.literal_eval(config.get(section, "spec"))
+        out = {
+            (name_map.get(k.lower(), k) if name_map is not None else k): tuple(v)
+            for k, v in dict(literal).items()
+        }
+        return out
+
+    parsed: dict[str, tuple] = {}
+    for raw_name, raw_value in config.items(section):
+        if raw_name.lower() == "spec":
+            continue
+        name_key = raw_name.strip()
+        if not name_key:
+            continue
+        name = (
+            name_map.get(name_key.lower(), name_key)
+            if name_map is not None
+            else name_key
+        )
+        parts = [p.strip() for p in str(raw_value).split(",") if p.strip()]
+        if not parts:
+            continue
+        kind = parts[0]
+        vals = [ast.literal_eval(v) for v in parts[1:]]
+        parsed[name] = (kind, *vals)
+
+    return parsed
 
 
 def make_log_prior_fn(
@@ -160,7 +207,9 @@ def make_logdensity_fn(
 
     ``loglike_fn`` receives a parameter dictionary and should return scalar log-likelihood.
     Non-delta priors are sampled and delta priors are fixed automatically.
-    ``transform_fn`` optionally maps sampled-space dict -> physical-space dict.
+    ``transform_fn`` optionally maps latent-space dict -> physical-space dict.
+    The latent-space dict contains both sampled values and delta/fixed values,
+    with sampled values taking precedence on key collisions.
     ``prior_regularizer_fn`` optionally adds extra prior terms and receives:
     - sampled-space dict
     - transformed/final parameter dict passed to ``loglike_fn``
@@ -171,9 +220,9 @@ def make_logdensity_fn(
     def _logdensity(theta: jnp.ndarray) -> jnp.ndarray:
         x = jnp.asarray(theta, dtype=jnp.float64)
         sampled = {name: x[i] for i, name in enumerate(sampled_param_names)}
-        params = sampled if transform_fn is None else transform_fn(sampled)
-        if fixed:
-            params.update({k: jnp.asarray(v, dtype=jnp.float64) for k, v in fixed.items()})
+        latent = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in fixed.items()}
+        latent.update(sampled)
+        params = latent if transform_fn is None else transform_fn(latent)
         lp = log_prior(x)
         if prior_regularizer_fn is not None:
             lp = lp + jnp.asarray(prior_regularizer_fn(sampled, params), dtype=jnp.float64)

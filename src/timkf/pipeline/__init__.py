@@ -1,10 +1,14 @@
 from .prior_handling import (
     create_prior_specs,
+    get_fixed_param_values,
     get_sampled_param_names,
     make_log_prior_fn,
     make_logdensity_fn,
+    parse_prior_section,
     sample_initial_position,
 )
+from .prior_config import load_prior_dict_from_config, persist_priors_to_config
+from .transforms import build_two_component_dm_transform_fn
 from .cli import PipelineCLI
 from .analysis_core import AnalysisRunner
 
@@ -35,9 +39,14 @@ except Exception:
 
 __all__ = [
     "create_prior_specs",
+    "get_fixed_param_values",
     "get_sampled_param_names",
     "make_log_prior_fn",
     "make_logdensity_fn",
+    "parse_prior_section",
+    "load_prior_dict_from_config",
+    "persist_priors_to_config",
+    "build_two_component_dm_transform_fn",
     "sample_initial_position",
     "PulsarDataLoader",
     "RealDataPayload",

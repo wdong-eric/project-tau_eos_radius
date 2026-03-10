@@ -33,7 +33,6 @@ class AnalysisRunner:
         tempo_psr: Literal["libstempo.tempopulsar"],
         omgc_0_ref,
         omgc_dot_ref,
-        fixed_params: dict[str, float] | None = None,
         *,
         spin_prior_space: Literal["scaled", "raw"] = "scaled",
         omgc0_scale: float = 1e-9,
@@ -41,7 +40,7 @@ class AnalysisRunner:
         omgc0_scaled_name: str = "z_delta_omgc0",
         omgc_dot_scaled_name: str = "z_delta_omgc_dot",
     ) -> dict:
-        """Configure native prior specs while auto-filling spin and white-noise defaults.
+        """Configure native prior specs while auto-filling spin priors only.
 
         Spin prior auto-fill supports two spaces:
         - ``spin_prior_space="scaled"`` (default):
@@ -51,16 +50,16 @@ class AnalysisRunner:
           ``omgc_dot = omgc_dot_ref + omgc_dot_scale * z_delta_omgc_dot``
         - ``spin_prior_space="raw"``:
           auto-build priors directly for ``omgc_0`` and ``omgc_dot``.
+
+        Notes:
+        - White-noise parameters (for example ``EFAC``, ``EQUAD``, ``jitter``) are
+          intentionally not auto-injected. Declare them explicitly in priors
+          (sampled or delta/fixed) to avoid silent alias conflicts.
         """
         prior_dict = dict(prior_dict_input)
-        fixed = {} if fixed_params is None else dict(fixed_params)
-
-        assert (set(prior_dict.keys()) & set(fixed.keys())) == set(), (
-            "Priors and fixed parameters have overlapping keys. Please check the input."
-        )
 
         std_factor = 1e3
-        defined = set(prior_dict.keys()) | set(fixed.keys())
+        defined = set(prior_dict.keys())
         omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
         omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
 
@@ -97,13 +96,7 @@ class AnalysisRunner:
         else:
             raise ValueError("spin_prior_space must be either 'scaled' or 'raw'.")
 
-        defined = set(prior_dict.keys()) | set(fixed.keys())
-        if "EFAC" not in defined:
-            fixed["EFAC"] = 1.0
-        if "EQUAD" not in defined:
-            fixed["EQUAD"] = 0.0
-
-        self.prior_specs = create_prior_specs(prior_dict, fixed)
+        self.prior_specs = create_prior_specs(prior_dict)
         return self.prior_specs
 
     def draw_initial_position(
