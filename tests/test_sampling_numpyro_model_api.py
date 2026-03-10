@@ -25,6 +25,7 @@ def test_run_numpyro_model_nuts_smoke():
     theta = np.asarray(out.samples["theta"])
     assert theta.shape == (20,)
     assert np.all(np.isfinite(theta))
+    assert np.all(np.isfinite(np.asarray(out.logdensity)))
     assert out.backend == "numpyro_model"
     assert jnp.asarray(out.acceptance_rate).shape[0] == 20
 

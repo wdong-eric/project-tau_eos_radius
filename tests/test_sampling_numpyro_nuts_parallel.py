@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from timkf.sampling import run_numpyro_nuts
@@ -28,6 +29,7 @@ def test_run_numpyro_nuts_group_by_chain_shape_parallel():
     assert jnp.asarray(out.samples).shape == (2, 8, 2)
     assert jnp.asarray(out.logdensity).shape == (2, 8)
     assert jnp.asarray(out.acceptance_rate).shape == (2, 8)
+    assert np.isfinite(np.asarray(out.logdensity)).all()
 
 
 def test_run_numpyro_nuts_chain_method_sequential():
@@ -57,4 +59,3 @@ def test_run_numpyro_nuts_invalid_num_chains_raises():
             num_chains=0,
             seed=0,
         )
-

@@ -339,6 +339,12 @@ def main():
     num_chains = cfg.getint("sampler_config", "num_chains")
     seed = cfg.getint("sampler_config", "seed")
     nuts_backend = cfg.get("sampler_config", "nuts_backend")
+    chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
+    group_by_chain = cfg.getboolean(
+        "sampler_config",
+        "group_by_chain",
+        fallback=(nuts_backend == "numpyro"),
+    )
 
     result = runner.run_nuts(
         logdensity_fn=logdensity_fn,
@@ -348,9 +354,8 @@ def main():
         num_samples=num_samples,
         num_chains=num_chains,
         seed=seed,
-        # Keep chain dimension for NumPyro diagnostics.
-        group_by_chain=(nuts_backend == "numpyro"),
-        chain_method="parallel",
+        group_by_chain=group_by_chain,
+        chain_method=chain_method,
     )
 
     samples = np.asarray(result.samples, dtype=np.float64)
@@ -412,7 +417,6 @@ def main():
         innovation_cov_updates=states_med.S_hphr,
         x_filt=states_med.x_filt,
         P_filt=states_med.P_filt,
-        omgc_ref=omgc0_ref,
         out_path=phase_resid_plot_path,
     )
     print(f"Saved phase/omgc/dm diagnostic: {phase_resid_plot_path}")

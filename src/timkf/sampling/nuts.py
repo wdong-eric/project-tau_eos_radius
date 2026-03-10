@@ -15,6 +15,35 @@ class NUTSResult:
     backend: str = "blackjax"
 
 
+def _evaluate_logdensity_in_chunks(
+    logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    samples: jnp.ndarray,
+    *,
+    chunk_size: int = 64,
+) -> jnp.ndarray:
+    """Evaluate logdensity with bounded peak memory when bulk vmaps are too expensive."""
+    arr = jnp.asarray(samples, dtype=jnp.float64)
+    if arr.ndim not in (2, 3):
+        raise ValueError(f"Unexpected sample shape {arr.shape}; expected 2D or 3D array")
+
+    if arr.ndim == 3:
+        n_chain, n_draw, n_dim = arr.shape
+        flat = arr.reshape((n_chain * n_draw, n_dim))
+    else:
+        n_chain, n_draw = 1, arr.shape[0]
+        flat = arr
+
+    n_total = int(flat.shape[0])
+    parts: list[jnp.ndarray] = []
+    for i in range(0, n_total, int(chunk_size)):
+        parts.append(jax.vmap(logdensity_fn)(flat[i : i + int(chunk_size)]))
+    out = jnp.concatenate(parts, axis=0) if parts else jnp.empty((0,), dtype=jnp.float64)
+
+    if arr.ndim == 3:
+        return out.reshape((n_chain, n_draw))
+    return out
+
+
 def inference_loop_blackjax(rng_key, kernel, initial_state, num_samples):
     @jax.jit
     def one_step(carry, key):
@@ -125,23 +154,28 @@ def run_numpyro_nuts(
         chain_method=chain_method,
         progress_bar=True,
     )
-    mcmc.run(rng, init_params=init_pos)
+    # Request diagnostics directly from NumPyro to avoid expensive post-hoc
+    # re-evaluation of logdensity over all samples (can OOM on large jobs).
+    mcmc.run(
+        rng,
+        init_params=init_pos,
+        extra_fields=("potential_energy", "accept_prob"),
+    )
 
     samples = mcmc.get_samples(group_by_chain=group_by_chain)
     if isinstance(samples, dict):
         # Defensive handling for future API shape changes.
         samples = samples.get("theta", next(iter(samples.values())))
     samples = jnp.asarray(samples, dtype=jnp.float64)
-    if samples.ndim == 2:
-        logdensity = jax.vmap(logdensity_fn)(samples)
-    elif samples.ndim == 3:
-        logdensity = jax.vmap(jax.vmap(logdensity_fn))(samples)
-    else:
-        raise ValueError(
-            f"Unexpected sample shape {samples.shape}; expected 2D or 3D array"
-        )
 
     extra = mcmc.get_extra_fields(group_by_chain=group_by_chain)
+    potential_energy = extra.get("potential_energy", None)
+    if potential_energy is None:
+        # Compatibility fallback for older NumPyro behavior.
+        logdensity = _evaluate_logdensity_in_chunks(logdensity_fn, samples)
+    else:
+        logdensity = -jnp.asarray(potential_energy, dtype=jnp.float64)
+
     accept_prob = extra.get("accept_prob", None)
     if accept_prob is None:
         acceptance_rate = jnp.full_like(logdensity, jnp.nan, dtype=jnp.float64)
@@ -268,7 +302,12 @@ def run_numpyro_model_nuts(
         progress_bar=progress_bar,
     )
     rng = jax.random.PRNGKey(seed)
-    mcmc.run(rng, *model_args, **model_kwargs)
+    mcmc.run(
+        rng,
+        *model_args,
+        extra_fields=("potential_energy", "accept_prob"),
+        **model_kwargs,
+    )
 
     samples = mcmc.get_samples(group_by_chain=False)
     samples = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in samples.items()}
