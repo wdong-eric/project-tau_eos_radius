@@ -34,6 +34,7 @@ class PipelineCLI:
         self._add_common_args()
         self._add_output_args()
         self._add_sampler_args()
+        self._add_prior_args()
         self._add_diagnostic_args()
 
         self.args = self.parser.parse_args(argv)
@@ -139,6 +140,18 @@ class PipelineCLI:
         )
         sampler.add_argument("--seed", type=int, default=None, help="Random seed")
 
+    def _add_prior_args(self):
+        prior = self.parser.add_argument_group("Prior Configuration")
+        prior.add_argument(
+            "--prior",
+            action="append",
+            default=[],
+            help=(
+                "Prior override as 'name=kind,...'. "
+                "Repeatable, e.g. --prior EFAC=u,0,4 --prior EQUAD=fixed,0.0"
+            ),
+        )
+
     def _add_diagnostic_args(self):
         diag = self.parser.add_argument_group("Diagnostics")
         diag.add_argument(
@@ -190,6 +203,28 @@ class PipelineCLI:
             cli_value = getattr(self.args, arg_name, None)
             if cli_value is not None:
                 self._set_config_value(section, key, cli_value)
+
+        if self.args.prior:
+            if not self.src_config.has_section("priors"):
+                self.src_config.add_section("priors")
+            for entry in self.args.prior:
+                name, value = self._parse_prior_override(entry)
+                self.src_config.set("priors", name, value)
+
+    @staticmethod
+    def _parse_prior_override(entry: str) -> tuple[str, str]:
+        if "=" not in entry:
+            raise ValueError(
+                f"Invalid --prior '{entry}'. Expected format: name=kind,..."
+            )
+        name, value = entry.split("=", 1)
+        name = name.strip()
+        value = value.strip()
+        if not name or not value:
+            raise ValueError(
+                f"Invalid --prior '{entry}'. Expected format: name=kind,..."
+            )
+        return name, value
 
     def _resolve_effective_args_from_config(self):
         """Fill missing CLI fields from merged config so args reflect effective run state."""

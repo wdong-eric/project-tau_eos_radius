@@ -234,3 +234,83 @@ def test_cli_diagnostics_only_does_not_require_sampler_args(tmp_path: Path):
         ]
     )
     assert cli.args.diagnostics_only is True
+
+
+def test_cli_prior_overrides_are_persisted(tmp_path: Path):
+    par = tmp_path / "p.par"
+    tim = tmp_path / "p.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetPrior",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            *_required_runtime_args(),
+            "--prior",
+            "EFAC=u,0,4",
+            "--prior",
+            "log10Qdm=u,-20,-10",
+        ]
+    )
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.has_section("priors")
+    assert cfg.get("priors", "efac") == "u,0,4"
+    assert cfg.get("priors", "log10qdm") == "u,-20,-10"
+
+
+def test_cli_prior_override_last_wins(tmp_path: Path):
+    par = tmp_path / "p2.par"
+    tim = tmp_path / "p2.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetPrior2",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            *_required_runtime_args(),
+            "--prior",
+            "EFAC=u,0,4",
+            "--prior",
+            "EFAC=fixed,1.0",
+        ]
+    )
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("priors", "efac") == "fixed,1.0"
+
+
+def test_cli_prior_invalid_format_raises(tmp_path: Path):
+    par = tmp_path / "p3.par"
+    tim = tmp_path / "p3.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="Invalid --prior"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetPrior3",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                *_required_runtime_args(),
+                "--prior",
+                "EFAC,u,0,4",
+            ]
+        )
