@@ -210,3 +210,27 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
     assert cli.args.num_samples == 77
     cfg = _read_cfg(Path(cli.local_cfg_path))
     assert cfg.getint("sampler_config", "num_samples") == 77
+
+
+def test_cli_diagnostics_only_does_not_require_sampler_args(tmp_path: Path):
+    par = tmp_path / "diag.par"
+    tim = tmp_path / "diag.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetDiag",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--numeric_impl",
+            "jax",
+            "--diagnostics_only",
+        ]
+    )
+    assert cli.args.diagnostics_only is True

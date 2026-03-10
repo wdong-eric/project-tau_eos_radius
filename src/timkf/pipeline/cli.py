@@ -34,6 +34,7 @@ class PipelineCLI:
         self._add_common_args()
         self._add_output_args()
         self._add_sampler_args()
+        self._add_diagnostic_args()
 
         self.args = self.parser.parse_args(argv)
         # set the interpolation to ExtendedInterpolation to allow referencing variables in different sections
@@ -138,6 +139,30 @@ class PipelineCLI:
         )
         sampler.add_argument("--seed", type=int, default=None, help="Random seed")
 
+    def _add_diagnostic_args(self):
+        diag = self.parser.add_argument_group("Diagnostics")
+        diag.add_argument(
+            "--diagnostics_only",
+            action="store_true",
+            help="Skip NUTS and regenerate diagnostics from saved samples.",
+        )
+        diag.add_argument(
+            "--samples_path",
+            type=str,
+            default=None,
+            help=(
+                "Path to saved samples .npz for diagnostics-only runs. "
+                "Default: <out_directory>/samples.npz"
+            ),
+        )
+        diag.add_argument(
+            "--diagnostic_point",
+            type=str,
+            default="median",
+            choices=["median", "mean"],
+            help="Posterior point estimator for state diagnostics.",
+        )
+
     def _bootstrap_sections(self):
         """Ensure all mappable sections exist in the config"""
         for section, _, _ in self.CONFIG_MAPPABLES.values():
@@ -182,19 +207,14 @@ class PipelineCLI:
                 "via CLI (--parfile/--timfile), --src_config, or an existing tag_cfg.ini."
             )
 
-        required_runtime = {
+        required_always = {
             "numeric_impl": args.numeric_impl,
-            "nuts_backend": args.nuts_backend,
-            "num_warmup": args.num_warmup,
-            "num_samples": args.num_samples,
-            "num_chains": args.num_chains,
-            "seed": args.seed,
         }
-        missing_runtime = [k for k, v in required_runtime.items() if v is None]
-        if missing_runtime:
+        missing_always = [k for k, v in required_always.items() if v is None]
+        if missing_always:
             raise ValueError(
                 "Missing required runtime options: "
-                + ", ".join(missing_runtime)
+                + ", ".join(missing_always)
                 + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
 
@@ -202,6 +222,24 @@ class PipelineCLI:
             raise FileNotFoundError(f"Par file not found: {args.parfile}")
         if not Path(args.timfile).expanduser().exists():
             raise FileNotFoundError(f"Tim file not found: {args.timfile}")
+
+        if args.diagnostics_only:
+            return
+
+        required_sampler = {
+            "nuts_backend": args.nuts_backend,
+            "num_warmup": args.num_warmup,
+            "num_samples": args.num_samples,
+            "num_chains": args.num_chains,
+            "seed": args.seed,
+        }
+        missing_runtime = [k for k, v in required_sampler.items() if v is None]
+        if missing_runtime:
+            raise ValueError(
+                "Missing required runtime options: "
+                + ", ".join(missing_runtime)
+                + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
+            )
 
     def load_config(self, config_path):
         """Load config from one file path or a list of file paths."""

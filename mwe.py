@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import configparser
+from pathlib import Path
 import numpy as np
 import jax.numpy as jnp
 
@@ -9,215 +10,88 @@ from timkf.pipeline.cli import PipelineCLI
 from timkf.pipeline import PulsarDataLoader, AnalysisRunner
 from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
 from timkf.kalman import KalmanFilterStandard
-
-import corner
-import matplotlib.pyplot as plt
-from matplotlib.gridspec import GridSpec
-
-
-def _samples_to_2d(samples: np.ndarray) -> np.ndarray:
-    """Normalize sampler outputs to (n_draw, n_dim) for summaries/plots."""
-    arr = np.asarray(samples, dtype=np.float64)
-    if arr.ndim == 2:
-        return arr
-    if arr.ndim == 3:
-        n_chain, n_draw, n_dim = arr.shape
-        return arr.reshape(n_chain * n_draw, n_dim)
-    raise ValueError(f"Unsupported sample shape {arr.shape}; expected 2D or 3D")
+from timkf.diagnostics import (
+    make_cornerplot,
+    make_state_diagnostic_plot,
+    samples_to_2d,
+)
 
 
-def plot_phase_omgc_dm_diagnostics(
+def diagnostic_summary(
     *,
+    out_directory: str,
+    kf,
+    model,
     times_epoch_sec,
-    obs_by_epoch,
-    residual_updates,
-    innovation_cov_updates,
-    x_filt,
-    P_filt,
-    out_path: str,
-):
-    """Create a 4-panel diagnostic figure using GridSpec.
+    samples,
+    sampled_names: list[str],
+    transform_fn,
+    fixed_params: dict[str, float],
+    point: str = "median",
+) -> tuple[str, str]:
+    """Create posterior corner plot + KF state diagnostics for a run."""
+    corner_path = f"{out_directory}/corner_plot.png"
+    make_cornerplot(
+        samples=samples,
+        sampled_names=sampled_names,
+        out_path=corner_path,
+    )
 
-    Panels:
-    1) KF fit with 1-sigma band (plus observed phase)
-    2) Residuals (obs - KF fit)
-    3) Omega_c tracking from filtered state (index 2)
-    4) DM tracking from filtered state (index 4)
-    """
-    times_epoch_sec = np.asarray(times_epoch_sec, dtype=np.float64).reshape(-1)
-    obs = [np.asarray(v, dtype=np.float64).reshape(-1) for v in obs_by_epoch]
-    residual_updates = [
-        np.asarray(v, dtype=np.float64).reshape(-1) for v in residual_updates
-    ]
-    innovation_cov_updates = [
-        np.asarray(v, dtype=np.float64) for v in innovation_cov_updates
-    ]
-    x_filt = np.asarray(x_filt, dtype=np.float64)
-    P_filt = np.asarray(P_filt, dtype=np.float64)
+    phase_path = f"{out_directory}/phase_omgc_dm_diagnostics.png"
+    make_state_diagnostic_plot(
+        kf=kf,
+        model=model,
+        times_epoch_sec=times_epoch_sec,
+        samples=samples,
+        sampled_names=sampled_names,
+        transform_fn=transform_fn,
+        fixed_params=fixed_params,
+        out_path=phase_path,
+        point=point,
+    )
+    return corner_path, phase_path
 
-    n_epoch = len(obs)
-    if n_epoch < 2:
-        raise ValueError("Need at least 2 epochs to plot post-fit residuals.")
 
-    t_obs_days: list[np.ndarray] = []
-    obs_all: list[np.ndarray] = []
-    fit_all: list[np.ndarray] = []
-    resid_all: list[np.ndarray] = []
-    fit_sig_all: list[np.ndarray] = []
-    epoch_fit_mean = np.full(n_epoch - 1, np.nan, dtype=np.float64)
-    epoch_obs_mean = np.full(n_epoch - 1, np.nan, dtype=np.float64)
-    epoch_fit_sig = np.full(n_epoch - 1, np.nan, dtype=np.float64)
-    epoch_res_mean = np.full(n_epoch - 1, np.nan, dtype=np.float64)
-
-    for e in range(1, n_epoch):
-        y_e = obs[e]
-        r_e = residual_updates[e - 1][: y_e.size]
-        fit_e = y_e - r_e
-        S_e = innovation_cov_updates[e - 1]
-        sig_e = np.sqrt(np.clip(np.diag(S_e), 0.0, None))[: y_e.size]
-
-        t_e = np.full(y_e.size, times_epoch_sec[e] / 86400.0, dtype=np.float64)
-        t_obs_days.append(t_e)
-        obs_all.append(y_e)
-        fit_all.append(fit_e)
-        resid_all.append(r_e)
-        fit_sig_all.append(sig_e)
-
-        w = np.where(np.isfinite(sig_e) & (sig_e > 0), 1.0 / (sig_e**2), 0.0)
-        if np.sum(w) > 0:
-            epoch_fit_mean[e - 1] = np.sum(w * fit_e) / np.sum(w)
-            epoch_obs_mean[e - 1] = np.sum(w * y_e) / np.sum(w)
-            epoch_res_mean[e - 1] = np.sum(w * r_e) / np.sum(w)
-            epoch_fit_sig[e - 1] = np.sqrt(1.0 / np.sum(w))
-        else:
-            epoch_fit_mean[e - 1] = np.mean(fit_e)
-            epoch_obs_mean[e - 1] = np.mean(y_e)
-            epoch_res_mean[e - 1] = np.mean(r_e)
-
-    t_update_days = times_epoch_sec[1:] / 86400.0
-    omgc_track = x_filt[:, 2]
-    dm_track = x_filt[:, 4]
-    omgc_sig = np.sqrt(np.clip(P_filt[:, 2, 2], 0.0, None))
-    dm_sig = np.sqrt(np.clip(P_filt[:, 4, 4], 0.0, None))
-
-    fig = plt.figure(figsize=(12, 12))
-    gs = GridSpec(4, 1, figure=fig, height_ratios=[2.1, 1.3, 1.0, 1.0], hspace=0.22)
-
-    ax_fit = fig.add_subplot(gs[0])
-    ax_res = fig.add_subplot(gs[1], sharex=ax_fit)
-    ax_omgc = fig.add_subplot(gs[2], sharex=ax_fit)
-    ax_dm = fig.add_subplot(gs[3], sharex=ax_fit)
-
-    if t_obs_days:
-        t_flat = np.concatenate(t_obs_days)
-        obs_flat = np.concatenate(obs_all)
-        fit_flat = np.concatenate(fit_all)
-        resid_flat = np.concatenate(resid_all)
-        fit_sig_flat = np.concatenate(fit_sig_all)
-        ax_fit.scatter(
-            t_flat,
-            obs_flat,
-            s=8,
-            alpha=0.35,
-            color="tab:blue",
-            label="Observed phase (all channels)",
-        )
-        ax_fit.scatter(
-            t_flat,
-            fit_flat,
-            s=8,
-            alpha=0.35,
-            color="tab:green",
-            label="KF fit (all channels)",
-        )
-        ax_fit.scatter(
-            t_flat, fit_flat + fit_sig_flat, s=2, alpha=0.08, color="tab:green"
-        )
-        ax_fit.scatter(
-            t_flat, fit_flat - fit_sig_flat, s=2, alpha=0.08, color="tab:green"
-        )
-        ax_res.scatter(
-            t_flat,
-            resid_flat,
-            s=8,
-            alpha=0.5,
-            color="tab:red",
-            label="Residuals (all channels)",
+def load_saved_samples(
+    *,
+    out_directory: str,
+    samples_path: str | None,
+    expected_names: list[str] | None = None,
+) -> np.ndarray:
+    """Load saved posterior samples from disk and validate parameter names."""
+    resolved = (
+        Path(samples_path) if samples_path else Path(out_directory) / "samples.npz"
+    )
+    if not resolved.exists():
+        raise FileNotFoundError(
+            f"Saved samples file not found: {resolved}. "
+            "Run sampling first or pass --samples_path."
         )
 
-    ax_fit.plot(
-        t_update_days,
-        epoch_fit_mean,
-        color="tab:green",
-        lw=1.8,
-        label="KF fit (epoch weighted mean)",
-    )
-    ax_fit.fill_between(
-        t_update_days,
-        epoch_fit_mean - epoch_fit_sig,
-        epoch_fit_mean + epoch_fit_sig,
-        color="tab:green",
-        alpha=0.2,
-        linewidth=0.0,
-        label="KF fit 1-sigma",
-    )
-    ax_fit.plot(
-        t_update_days,
-        epoch_obs_mean,
-        color="tab:blue",
-        lw=1.2,
-        alpha=0.95,
-        label="Observed (epoch weighted mean)",
-    )
-    ax_fit.set_ylabel("Phase [rad]")
-    ax_fit.set_title("KF fit with 1-sigma band")
-    ax_fit.legend(loc="best", ncol=2, fontsize=9)
+    with np.load(resolved, allow_pickle=True) as payload:
+        if "samples" not in payload:
+            raise ValueError(
+                f"Invalid samples file: missing 'samples' array in {resolved}"
+            )
+        samples = np.asarray(payload["samples"], dtype=np.float64)
+        if expected_names is not None and "names" in payload:
+            loaded_names = [str(v) for v in payload["names"].tolist()]
+            if loaded_names != list(expected_names):
+                raise ValueError(
+                    "Saved sample parameter names do not match current run setup.\n"
+                    f"Saved:   {loaded_names}\n"
+                    f"Current: {list(expected_names)}"
+                )
+    return samples
 
-    ax_res.plot(
-        t_update_days,
-        epoch_res_mean,
-        color="tab:red",
-        lw=1.4,
-        label="Residual (epoch weighted mean)",
-    )
-    ax_res.axhline(0.0, color="tab:red", lw=1.0, ls="--", alpha=0.7)
-    ax_res.set_ylabel("Residual [rad]")
-    ax_res.set_title("Observed - KF fit residuals")
-    ax_res.legend(loc="best")
 
-    ax_omgc.plot(
-        t_update_days, omgc_track, color="tab:purple", lw=1.4, label="Filtered omgc"
-    )
-    ax_omgc.fill_between(
-        t_update_days,
-        omgc_track - omgc_sig,
-        omgc_track + omgc_sig,
-        color="tab:purple",
-        alpha=0.2,
-        linewidth=0.0,
-        label="1-sigma",
-    )
-    ax_omgc.axhline(0.0, color="tab:red", lw=1.0, ls="--", alpha=0.7)
-    ax_omgc.set_ylabel("omgc [rad s^-1]")
-    ax_omgc.legend(loc="best")
-
-    ax_dm.plot(t_update_days, dm_track, color="tab:brown", lw=1.4, label="Filtered DM")
-    ax_dm.fill_between(
-        t_update_days,
-        dm_track - dm_sig,
-        dm_track + dm_sig,
-        color="tab:brown",
-        alpha=0.2,
-        linewidth=0.0,
-        label="1-sigma",
-    )
-    ax_dm.set_ylabel("DM state")
-    ax_dm.set_xlabel("Time since first TOA [days]")
-    ax_dm.legend(loc="best")
-
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
-    plt.close(fig)
+def fixed_params_from_prior_specs(prior_specs) -> dict[str, float]:
+    """Collect delta-prior values for diagnostics/state reconstruction."""
+    fixed: dict[str, float] = {}
+    for name, spec in prior_specs.items():
+        if spec.kind == "delta" and spec.value is not None:
+            fixed[name] = float(spec.value)
+    return fixed
 
 
 def main():
@@ -268,7 +142,8 @@ def main():
     # ------------------------------------------------------------------
     # 3) Prior setup + logdensity
     # ------------------------------------------------------------------
-    # Keep first MWE stable: sample core dynamics/noise, fix EFAC/EQUAD/jitter.
+    # Single source of truth: prior_dict controls sampled vs fixed parameters.
+    # Use ("delta", value) to fix a parameter without touching any other code.
     prior_dict = {
         "log10tau": ("u", 3, 7),
         "lag": ("u", -1e-2, 1e-2),
@@ -276,11 +151,12 @@ def main():
         "log10Qc": ("u", -30, -18),
         "log10Qs": ("u", -30, -18),
         "log10Qdm": ("u", -14, -10),
-    }
-    fixed_params = {
-        "EFAC": 1.0,
-        "EQUAD": 0.0,
-        "jitter": 0.0,
+        "EFAC": ("u", 0, 4),
+        "log10EQUAD": ("u", -10, -1),
+        "log10jitter": ("u", -10, -1),
+        # "EFAC": ("fixed", 1.0),
+        # "EQUAD": ("fixed", 0.0),
+        # "jitter": ("fixed", 0.0),
     }
 
     OMGC0_SCALE = 1e-9
@@ -291,10 +167,10 @@ def main():
         tempo_psr=payload.psr,
         omgc_0_ref=omgc0_ref,
         omgc_dot_ref=omgc_dot_ref,
-        fixed_params=fixed_params,
         omgc0_scale=OMGC0_SCALE,
         omgc_dot_scale=OMGC_DOT_SCALE,
     )
+    fixed_params = fixed_params_from_prior_specs(runner.prior_specs)
 
     def transform_fn(sampled: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
         p = dict(sampled)
@@ -314,6 +190,19 @@ def main():
         p["Qs"] = 10**log10Qs
         log10Qdm = p.pop("log10Qdm")
         p["Qdm"] = 10**log10Qdm
+        if "log10EQUAD" in p:
+            log10equad = p.pop("log10EQUAD")
+            p["EQUAD"] = 10**log10equad
+        elif "EQUAD" in p:
+            p["EQUAD"] = jnp.asarray(p["EQUAD"], dtype=jnp.float64)
+
+        if "log10jitter" in p:
+            log10jitter = p.pop("log10jitter")
+            p["jitter"] = 10**log10jitter
+        elif "jitter" in p:
+            p["jitter"] = jnp.asarray(p["jitter"], dtype=jnp.float64)
+        else:
+            p["jitter"] = jnp.array(0.0, dtype=jnp.float64)
         return p
 
     def loglike_fn(params: dict):
@@ -330,6 +219,30 @@ def main():
     for name, spec in runner.prior_specs.items():
         print(f"  {name:10s} : {spec}")
     print("Initial theta:", x0)
+
+    # Diagnostics-only mode: load samples from disk, skip NUTS, and go straight to diagnostics.
+    if pcli.args.diagnostics_only:
+        samples = load_saved_samples(
+            out_directory=pcli.args.out_directory,
+            samples_path=pcli.args.samples_path,
+            expected_names=sampled_names,
+        )
+        print("Diagnostics-only mode: skipping NUTS.")
+        print("Loaded saved samples shape:", samples.shape)
+        corner_path, phase_resid_plot_path = diagnostic_summary(
+            out_directory=pcli.args.out_directory,
+            kf=kf,
+            model=model,
+            times_epoch_sec=times,
+            samples=samples,
+            sampled_names=sampled_names,
+            transform_fn=transform_fn,
+            fixed_params=fixed_params,
+            point=pcli.args.diagnostic_point,
+        )
+        print(f"Saved corner plot: {corner_path}")
+        print(f"Saved phase/omgc/dm diagnostic: {phase_resid_plot_path}")
+        return
 
     # ------------------------------------------------------------------
     # 4) Run NUTS
@@ -359,7 +272,7 @@ def main():
     )
 
     samples = np.asarray(result.samples, dtype=np.float64)
-    samples_2d = _samples_to_2d(samples)
+    samples_2d = samples_to_2d(samples)
     print("NUTS backend:", result.backend)
     print("Raw samples shape:", samples.shape)
     print("Flattened samples shape:", samples_2d.shape)
@@ -377,61 +290,20 @@ def main():
     for i, name in enumerate(sampled_names):
         print(f"  {name:10s} = {samples_2d[:, i].mean():.6g}")
 
-    # corner plot
-    sel = np.arange(len(sampled_names))
-    nbins = [
-        len(np.histogram_bin_edges(samples_2d[:, i], bins="auto")) - 1 for i in sel
-    ]
-    corner.corner(
-        samples_2d,
-        labels=[sampled_names[i] for i in sel],
-        bins=nbins,
-        show_titles=True,
-        title_fmt=".2e",
-    )
-    plt.savefig(f"{pcli.args.out_directory}/corner_plot.png")
-
-    # Convert posterior median sampled params -> physical params and run state filtering
-    sample_med = {
-        name: np.median(samples_2d[:, i]) for i, name in enumerate(sampled_names)
-    }
-    sample_med.update(fixed_params)
-    p_med = transform_fn(sample_med)
-    p_med = {k: v if np.ndim(v) == 0 else v for k, v in p_med.items()}
-    p_med["obs_mode"] = "ragged"
-
-    states_med = kf.get_states(p_med)
-
-    if model.observation_series is None:
-        raise RuntimeError(
-            "Expected ragged observation series for plotting. "
-            "Set params['obs_mode'] = 'ragged' before get_states."
-        )
-
-    obs_by_epoch = [ep.y for ep in model.observation_series.epochs]
-    phase_resid_plot_path = f"{pcli.args.out_directory}/phase_omgc_dm_diagnostics.png"
-    plot_phase_omgc_dm_diagnostics(
+    corner_path, phase_resid_plot_path = diagnostic_summary(
+        out_directory=pcli.args.out_directory,
+        kf=kf,
+        model=model,
         times_epoch_sec=times,
-        obs_by_epoch=obs_by_epoch,
-        residual_updates=states_med.residual,
-        innovation_cov_updates=states_med.S_hphr,
-        x_filt=states_med.x_filt,
-        P_filt=states_med.P_filt,
-        out_path=phase_resid_plot_path,
+        samples=samples,
+        sampled_names=sampled_names,
+        transform_fn=transform_fn,
+        fixed_params=fixed_params,
+        point=pcli.args.diagnostic_point,
     )
+    print(f"Saved corner plot: {corner_path}")
     print(f"Saved phase/omgc/dm diagnostic: {phase_resid_plot_path}")
 
 
 if __name__ == "__main__":
-    # argv = [
-    #     "--out_directory",
-    #     "./outdir",
-    #     "--tag",
-    #     "J0437",
-    #     "--parfile",
-    #     "data/parkesDR3/J0437-4715/J0437-4715.par",
-    #     "--timfile",
-    #     "data/parkesDR3/J0437-4715/J0437-4715.tim",
-    #     "--tempo_residual",
-    # ]
     main()
