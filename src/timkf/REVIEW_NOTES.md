@@ -37,7 +37,7 @@ That made variable channel count per epoch hard to reason about.
 - `timkf/sampling/nuts.py`: `run_nuts` + backend-specific helpers.
 - `timkf/sampling/NUTS_GUIDE.md`: setup notes and limitations.
 - `timkf/pipeline/analysis_core.py`: `run_nuts(...)` now takes an explicit
-  differentiable `logdensity_fn` and runs backend `blackjax|numpyro`.
+  differentiable `logdensity_fn` and runs NumPyro backends.
 - Bilby integration has been removed; pipeline priors are now native specs in
   `timkf/pipeline/prior_handling.py` (`prior_specs` is the only prior source).
 

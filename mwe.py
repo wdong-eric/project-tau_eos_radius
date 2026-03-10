@@ -17,10 +17,10 @@ from timkf.pipeline import (
 from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
 from timkf.kalman import KalmanFilterStandard
 from timkf.diagnostics import (
-    load_saved_samples,
+    load_saved_idata,
     make_cornerplot,
     make_state_diagnostic_plot,
-    samples_to_2d,
+    idata_theta_to_2d,
 )
 from timkf.pipeline.prior_handling import PriorSpec
 
@@ -57,7 +57,7 @@ def diagnostic_summary(
     kf,
     model,
     times_epoch_sec,
-    samples,
+    idata,
     sampled_names: list[str],
     transform_fn,
     prior_specs: dict[str, PriorSpec],
@@ -71,7 +71,7 @@ def diagnostic_summary(
     }
     corner_path = f"{out_directory}/corner_plot.png"
     make_cornerplot(
-        samples=samples,
+        idata=idata,
         sampled_names=sampled_names,
         out_path=corner_path,
         prior_support=None,
@@ -82,7 +82,7 @@ def diagnostic_summary(
         kf=kf,
         model=model,
         times_epoch_sec=times_epoch_sec,
-        samples=samples,
+        idata=idata,
         sampled_names=sampled_names,
         transform_fn=transform_fn,
         fixed_params=fixed_params,
@@ -206,19 +206,19 @@ def main():
 
     # Diagnostics-only mode: load samples from disk, skip NUTS, and go straight to diagnostics.
     if pcli.args.diagnostics_only:
-        samples = load_saved_samples(
+        idata = load_saved_idata(
             out_directory=pcli.args.out_directory,
             samples_path=pcli.args.samples_path,
             expected_names=sampled_names,
         )
         print("Diagnostics-only mode: skipping NUTS.")
-        print("Loaded saved samples shape:", samples.shape)
+        print("Loaded saved posterior groups:", list(idata.groups()))
         corner_path, phase_resid_plot_path = diagnostic_summary(
             out_directory=pcli.args.out_directory,
             kf=kf,
             model=model,
             times_epoch_sec=times,
-            samples=samples,
+            idata=idata,
             sampled_names=sampled_names,
             transform_fn=transform_fn,
             prior_specs=runner.prior_specs,
@@ -231,7 +231,7 @@ def main():
     # ------------------------------------------------------------------
     # 4) Run NUTS
     # ------------------------------------------------------------------
-    result = runner.run_nuts(
+    idata = runner.run_nuts(
         logdensity_fn=logdensity_fn,
         initial_position=x0,
         backend=nuts_backend,
@@ -241,21 +241,14 @@ def main():
         seed=seed,
         group_by_chain=group_by_chain,
         chain_method=chain_method,
+        sampled_names=sampled_names,
     )
 
-    samples = np.asarray(result.samples, dtype=np.float64)
-    samples_2d = samples_to_2d(samples)
-    print("NUTS backend:", result.backend)
-    print("Raw samples shape:", samples.shape)
+    samples_2d = idata_theta_to_2d(idata, expected_names=list(sampled_names))
+    print("NUTS backend:", idata.attrs.get("backend", nuts_backend))
+    print("Posterior theta shape:", tuple(idata.posterior["theta"].shape))
     print("Flattened samples shape:", samples_2d.shape)
-    np.savez(
-        f"{pcli.args.out_directory}/samples.npz",
-        samples=samples,
-        samples_flat=samples_2d,
-        logdensity=np.asarray(result.logdensity),
-        acceptance_rate=np.asarray(result.acceptance_rate),
-        names=np.array(sampled_names, dtype=object),
-    )
+    idata.to_netcdf(f"{pcli.args.out_directory}/samples.nc")
 
     # quick posterior summary
     print("\nPosterior means:")
@@ -267,7 +260,7 @@ def main():
         kf=kf,
         model=model,
         times_epoch_sec=times,
-        samples=samples,
+        idata=idata,
         sampled_names=sampled_names,
         transform_fn=transform_fn,
         prior_specs=runner.prior_specs,

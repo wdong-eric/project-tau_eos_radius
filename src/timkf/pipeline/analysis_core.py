@@ -3,6 +3,7 @@ from __future__ import annotations
 from configparser import ConfigParser
 from typing import Callable, Literal
 
+import arviz as az
 import jax.numpy as jnp
 import numpy as np
 
@@ -140,14 +141,15 @@ class AnalysisRunner:
         *,
         initial_position=None,
         logdensity_fn: Callable | None = None,
-        backend: Literal["blackjax", "numpyro"] = "blackjax",
+        backend: Literal["numpyro", "numpyro_model"] = "numpyro",
         num_warmup: int = 1000,
         num_samples: int = 1000,
         num_chains: int = 1,
         chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
         group_by_chain: bool = True,
         seed: int = 0,
-    ):
+        sampled_names: list[str] | tuple[str, ...] | None = None,
+    ) -> az.InferenceData:
         """Run NUTS via selected backend.
 
         `logdensity_fn(theta)` must be JAX-differentiable.
@@ -162,4 +164,5 @@ class AnalysisRunner:
             chain_method=chain_method,
             group_by_chain=group_by_chain,
             seed=seed,
+            sampled_names=sampled_names,
         )

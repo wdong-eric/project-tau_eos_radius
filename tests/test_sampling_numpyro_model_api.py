@@ -1,3 +1,4 @@
+import arviz as az
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -21,13 +22,14 @@ def test_run_numpyro_model_nuts_smoke():
         seed=0,
         progress_bar=False,
     )
-    assert "theta" in out.samples
-    theta = np.asarray(out.samples["theta"])
-    assert theta.shape == (20,)
+    assert isinstance(out, az.InferenceData)
+    assert out.attrs.get("backend") == "numpyro_model"
+    assert "theta" in out.posterior
+    theta = np.asarray(out.posterior["theta"])
+    assert theta.shape == (1, 20)
     assert np.all(np.isfinite(theta))
-    assert np.all(np.isfinite(np.asarray(out.logdensity)))
-    assert out.backend == "numpyro_model"
-    assert jnp.asarray(out.acceptance_rate).shape[0] == 20
+    assert np.all(np.isfinite(np.asarray(out.sample_stats["lp"])))
+    assert tuple(jnp.asarray(out.sample_stats["acceptance_rate"]).shape) == (1, 20)
 
     out2 = run_nuts(
         backend="numpyro_model",
@@ -38,4 +40,5 @@ def test_run_numpyro_model_nuts_smoke():
         seed=0,
         progress_bar=False,
     )
-    assert out2.backend == "numpyro_model"
+    assert isinstance(out2, az.InferenceData)
+    assert out2.attrs.get("backend") == "numpyro_model"

@@ -1,10 +1,13 @@
 # NUTS Integration Guide
 
 ## What is available now
-- `run_blackjax_nuts(...)` in `timkf.sampling.nuts`
 - `run_numpyro_nuts(...)` in `timkf.sampling.nuts`
-- `run_nuts(..., backend='blackjax'|'numpyro')` unified entrypoint
+- `run_nuts(..., backend='numpyro'|'numpyro_model')` unified entrypoint
 - `KFPosterior` helper in `timkf.sampling.posterior`
+- All NUTS runners return ArviZ `InferenceData` with:
+  - `posterior` group (`theta` for vector backends),
+  - `sample_stats.lp`,
+  - `sample_stats.acceptance_rate`.
 - Functional sampler utilities in `timkf.observations.builders`:
   - `make_phase_dm_static_pack(...)`
   - `build_dense_R(...)`
@@ -34,18 +37,17 @@ For higher-throughput sampling, prefer the functional path:
 autodiff through all model assembly paths is not guaranteed yet.
 
 ## Backend choice
-- `blackjax`: lightweight and fast for custom JAX logdensity functions; best default.
 - `numpyro`: mature diagnostics and multi-chain workflows through `MCMC`.
-- Both require the same core condition: logdensity must be JAX-differentiable.
+- Requires the core condition: logdensity must be JAX-differentiable.
 - If your model path uses Python/NumPy-only assembly inside `logdensity_fn`,
   move that assembly outside the traced function or keep those parameters fixed.
 
 ## Installation
-`blackjax` and `numpyro` are listed under the `inference` optional dependency group in
+Sampler dependencies (`numpyro`, `arviz`, `xarray`) are listed in
 `pyproject.toml`.
 
 Install when needed:
 
 ```bash
-pip install blackjax numpyro
+pip install numpyro arviz xarray
 ```

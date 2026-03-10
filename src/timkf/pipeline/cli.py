@@ -126,8 +126,8 @@ class PipelineCLI:
         sampler.add_argument(
             "--nuts_backend",
             default=None,
-            choices=["blackjax", "numpyro"],
-            help="NUTS backend (blackjax or numpyro)",
+            choices=["numpyro"],
+            help="NUTS backend (numpyro)",
         )
         sampler.add_argument(
             "--num_warmup", type=int, default=None, help="Number of warmup steps"
@@ -164,8 +164,8 @@ class PipelineCLI:
             type=str,
             default=None,
             help=(
-                "Path to saved samples .npz for diagnostics-only runs. "
-                "Default: <out_directory>/samples.npz"
+                "Path to saved samples .nc (InferenceData NetCDF) for diagnostics-only runs. "
+                "Default: <out_directory>/samples.nc"
             ),
         )
         diag.add_argument(
@@ -259,6 +259,12 @@ class PipelineCLI:
             raise FileNotFoundError(f"Tim file not found: {args.timfile}")
 
         if args.diagnostics_only:
+            if args.samples_path is not None:
+                suffix = Path(args.samples_path).suffix.lower()
+                if suffix != ".nc":
+                    raise ValueError(
+                        "--samples_path must point to a '.nc' NetCDF file in diagnostics-only mode."
+                    )
             return
 
         required_sampler = {

@@ -314,3 +314,29 @@ def test_cli_prior_invalid_format_raises(tmp_path: Path):
                 "EFAC,u,0,4",
             ]
         )
+
+
+def test_cli_diagnostics_only_rejects_non_nc_samples_path(tmp_path: Path):
+    par = tmp_path / "diag2.par"
+    tim = tmp_path / "diag2.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="\\.nc"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetDiag2",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                "--numeric_impl",
+                "jax",
+                "--diagnostics_only",
+                "--samples_path",
+                str(tmp_path / "samples.npz"),
+            ]
+        )

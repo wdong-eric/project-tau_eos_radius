@@ -1,20 +1,42 @@
 from __future__ import annotations
 
+import arviz as az
+from matplotlib import rcParams
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 import corner
 
 
-def samples_to_2d(samples: np.ndarray) -> np.ndarray:
-    """Normalize sampler outputs to (n_draw, n_dim) for summaries/plots."""
-    arr = np.asarray(samples, dtype=np.float64)
-    if arr.ndim == 2:
-        return arr
-    if arr.ndim == 3:
-        n_chain, n_draw, n_dim = arr.shape
-        return arr.reshape(n_chain * n_draw, n_dim)
-    raise ValueError(f"Unsupported sample shape {arr.shape}; expected 2D or 3D")
+def idata_theta_to_2d(
+    idata: az.InferenceData, *, expected_names: list[str] | None = None
+) -> np.ndarray:
+    """Extract posterior.theta to (n_draw_total, n_param)."""
+    if not hasattr(idata, "posterior") or "theta" not in idata.posterior:
+        raise ValueError("Expected posterior.theta in InferenceData.")
+
+    theta = np.asarray(idata.posterior["theta"].values, dtype=np.float64)
+    if theta.ndim != 3:
+        raise ValueError(
+            f"Unsupported posterior.theta shape {theta.shape}; expected 3D (chain, draw, param)."
+        )
+
+    if expected_names is not None:
+        coords = idata.posterior["theta"].coords
+        if "param" not in coords:
+            raise ValueError(
+                "posterior.theta missing 'param' coordinate for name validation."
+            )
+        loaded = [str(v) for v in coords["param"].values.tolist()]
+        if loaded != list(expected_names):
+            raise ValueError(
+                "InferenceData parameter names do not match requested sampled_names.\n"
+                f"Saved:   {loaded}\n"
+                f"Current: {list(expected_names)}"
+            )
+
+    n_chain, n_draw, n_dim = theta.shape
+    return theta.reshape(n_chain * n_draw, n_dim)
 
 
 def plot_phase_omgc_dm_diagnostics(
@@ -91,7 +113,7 @@ def plot_phase_omgc_dm_diagnostics(
     omgc_sig = np.sqrt(np.clip(P_filt[:, 2, 2], 0.0, None))
     dm_sig = np.sqrt(np.clip(P_filt[:, 4, 4], 0.0, None))
 
-    fig = plt.figure(figsize=(12, 12))
+    fig = plt.figure(figsize=(12, 12), constrained_layout=True)
     gs = GridSpec(4, 1, figure=fig, height_ratios=[2.1, 1.3, 1.0, 1.0], hspace=0.22)
 
     ax_fit = fig.add_subplot(gs[0])
@@ -206,34 +228,50 @@ def plot_phase_omgc_dm_diagnostics(
     ax_dm.set_xlabel("Time since first TOA [days]")
     ax_dm.legend(loc="best")
 
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
+    fig.savefig(out_path, dpi=300)
     plt.close(fig)
 
 
 def make_cornerplot(
     *,
-    samples,
+    idata: az.InferenceData,
     sampled_names: list[str],
     out_path: str,
-    title_fmt: str = ".2e",
+    prior_support: dict[str, tuple[float, float]] | None = None,
 ):
     """Create and save a posterior corner plot."""
-    samples_2d = samples_to_2d(np.asarray(samples, dtype=np.float64))
+    samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
     n_dim = len(sampled_names)
     sel = np.arange(n_dim)
     nbins = [
-        max(1, len(np.histogram_bin_edges(samples_2d[:, i], bins="auto")) - 1)
+        len(np.histogram_bin_edges(samples_2d[:, i], bins="auto")) - 1 for i in sel
+    ]
+    print(f"Corner plot bin counts: {nbins}")
+    if prior_support is None:
+        prior_support = {
+            name: (np.min(samples_2d[:, i]), np.max(samples_2d[:, i]))
+            for i, name in enumerate(sampled_names)
+        }
+    corner_range = [
+        (prior_support.get(sampled_names[i])[0], prior_support.get(sampled_names[i])[1])
         for i in sel
     ]
-    fig = corner.corner(
-        samples_2d,
-        labels=[sampled_names[i] for i in sel],
+    default_corner_kwargs = dict(
         bins=nbins,
+        range=corner_range,
+        color="tab:purple",
+        smooth=None,
+        smooth1d=None,
+        levels=[1 - np.exp(-0.5), 1 - np.exp(-2), 1 - np.exp(-9 / 2)],
+        titles=[""] * n_dim,
         show_titles=True,
-        title_fmt=title_fmt,
+        title_fmt=".2e",
+        title_kwargs={"fontsize": rcParams["axes.titlesize"]},
+        quantiles=[0.16, 0.5, 0.84],
+        labels=[sampled_names[i] for i in sel],
     )
-    fig.savefig(out_path, dpi=150)
+    fig = corner.corner(samples_2d, **default_corner_kwargs)
+    fig.savefig(out_path, dpi=300)
     plt.close(fig)
 
 
@@ -242,7 +280,7 @@ def make_state_diagnostic_plot(
     kf,
     model,
     times_epoch_sec,
-    samples,
+    idata: az.InferenceData,
     sampled_names: list[str],
     transform_fn,
     fixed_params: dict[str, float],
@@ -250,20 +288,20 @@ def make_state_diagnostic_plot(
     point: str = "median",
 ):
     """Build state diagnostics from a posterior point estimate and save figure."""
-    samples_2d = samples_to_2d(np.asarray(samples, dtype=np.float64))
+    samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
     if point == "median":
         point_values = np.median(samples_2d, axis=0)
     elif point == "mean":
         point_values = np.mean(samples_2d, axis=0)
     else:
-        raise ValueError(f"Unsupported point estimator '{point}'. Use 'median' or 'mean'.")
+        raise ValueError(
+            f"Unsupported point estimator '{point}'. Use 'median' or 'mean'."
+        )
 
     sample_point = {name: point_values[i] for i, name in enumerate(sampled_names)}
     sample_point.update(fixed_params)
     params_point = transform_fn(sample_point)
-    params_point = {
-        k: v if np.ndim(v) == 0 else v for k, v in params_point.items()
-    }
+    params_point = {k: v if np.ndim(v) == 0 else v for k, v in params_point.items()}
     params_point["obs_mode"] = "ragged"
 
     states_point = kf.get_states(params_point)

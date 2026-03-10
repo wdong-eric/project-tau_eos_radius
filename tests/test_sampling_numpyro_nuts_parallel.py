@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import arviz as az
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -25,11 +26,12 @@ def test_run_numpyro_nuts_group_by_chain_shape_parallel():
         group_by_chain=True,
         seed=0,
     )
-    assert out.backend == "numpyro"
-    assert jnp.asarray(out.samples).shape == (2, 8, 2)
-    assert jnp.asarray(out.logdensity).shape == (2, 8)
-    assert jnp.asarray(out.acceptance_rate).shape == (2, 8)
-    assert np.isfinite(np.asarray(out.logdensity)).all()
+    assert isinstance(out, az.InferenceData)
+    assert out.attrs.get("backend") == "numpyro"
+    assert tuple(out.posterior["theta"].shape) == (2, 8, 2)
+    assert tuple(out.sample_stats["lp"].shape) == (2, 8)
+    assert tuple(out.sample_stats["acceptance_rate"].shape) == (2, 8)
+    assert np.isfinite(np.asarray(out.sample_stats["lp"])).all()
 
 
 def test_run_numpyro_nuts_chain_method_sequential():
@@ -45,7 +47,7 @@ def test_run_numpyro_nuts_chain_method_sequential():
         group_by_chain=True,
         seed=1,
     )
-    assert jnp.asarray(out.samples).shape == (2, 6, 1)
+    assert tuple(out.posterior["theta"].shape) == (2, 6, 1)
 
 
 def test_run_numpyro_nuts_invalid_num_chains_raises():

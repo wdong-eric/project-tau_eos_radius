@@ -1,105 +1,77 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Literal, Mapping, Any
+from typing import Callable, Literal, Mapping, Any, Sequence
 
+import arviz as az
 import jax
 import jax.numpy as jnp
+import numpy as np
+import xarray as xr
 
 
-@dataclass(frozen=True)
-class NUTSResult:
-    samples: Any
-    logdensity: jnp.ndarray
-    acceptance_rate: jnp.ndarray
-    backend: str = "blackjax"
+def _resolve_param_names(
+    sampled_names: Sequence[str] | None, n_dim: int
+) -> list[str]:
+    if sampled_names is None:
+        return [f"theta_{i}" for i in range(int(n_dim))]
+    names = [str(v) for v in sampled_names]
+    if len(names) != int(n_dim):
+        raise ValueError(
+            f"sampled_names length ({len(names)}) does not match theta dimension ({n_dim})"
+        )
+    return names
 
 
-def _evaluate_logdensity_in_chunks(
-    logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray],
-    samples: jnp.ndarray,
-    *,
-    chunk_size: int = 64,
-) -> jnp.ndarray:
-    """Evaluate logdensity with bounded peak memory when bulk vmaps are too expensive."""
-    arr = jnp.asarray(samples, dtype=jnp.float64)
-    if arr.ndim not in (2, 3):
-        raise ValueError(f"Unexpected sample shape {arr.shape}; expected 2D or 3D array")
+def _normalize_numpyro_vector_idata(
+    idata: az.InferenceData, *, sampled_names: Sequence[str] | None = None
+) -> az.InferenceData:
+    if not hasattr(idata, "posterior") or len(idata.posterior.data_vars) == 0:
+        raise ValueError("NumPyro InferenceData is missing posterior samples.")
 
-    if arr.ndim == 3:
-        n_chain, n_draw, n_dim = arr.shape
-        flat = arr.reshape((n_chain * n_draw, n_dim))
-    else:
-        n_chain, n_draw = 1, arr.shape[0]
-        flat = arr
+    posterior_vars = list(idata.posterior.data_vars)
+    source_name = "theta" if "theta" in posterior_vars else posterior_vars[0]
+    source = idata.posterior[source_name]
+    values = np.asarray(source.values, dtype=np.float64)
+    if values.ndim == 2:
+        values = values[:, :, None]
+    elif values.ndim != 3:
+        raise ValueError(
+            f"Unexpected vector posterior shape {values.shape}; expected 2D or 3D."
+        )
 
-    n_total = int(flat.shape[0])
-    parts: list[jnp.ndarray] = []
-    for i in range(0, n_total, int(chunk_size)):
-        parts.append(jax.vmap(logdensity_fn)(flat[i : i + int(chunk_size)]))
-    out = jnp.concatenate(parts, axis=0) if parts else jnp.empty((0,), dtype=jnp.float64)
-
-    if arr.ndim == 3:
-        return out.reshape((n_chain, n_draw))
-    return out
-
-
-def inference_loop_blackjax(rng_key, kernel, initial_state, num_samples):
-    @jax.jit
-    def one_step(carry, key):
-        state, info = kernel(key, carry)
-        info = {
-            "logdensity": state.logdensity,
-            "acceptance_rate": getattr(info, "acceptance_rate", jnp.nan),
+    param_names = _resolve_param_names(sampled_names, int(values.shape[2]))
+    idata.posterior = xr.Dataset(
+        {
+            "theta": xr.DataArray(
+                values,
+                dims=("chain", "draw", "param"),
+                coords={"param": np.asarray(param_names, dtype=object)},
+            )
         }
-        return state, (state.position, info)
-
-    keys = jax.random.split(rng_key, num_samples)
-    _, (positions, infos) = jax.lax.scan(one_step, initial_state, keys)
-    return positions, infos
-
-
-def run_blackjax_nuts(
-    logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray],
-    initial_position,
-    *,
-    num_warmup: int = 1000,
-    num_samples: int = 1000,
-    seed: int = 0,
-) -> NUTSResult:
-    """Run NUTS with BlackJAX.
-
-    Requirements:
-    - ``blackjax`` installed
-    - ``logdensity_fn`` differentiable by JAX
-
-    This helper intentionally keeps a compact API and returns stacked samples.
-    See https://blackjax-devs.github.io/blackjax/examples/quickstart.html for usage examples.
-    """
-    try:
-        import blackjax
-    except Exception as exc:
-        raise ImportError(
-            "blackjax is required for run_blackjax_nuts. Install it with: pip install blackjax"
-        ) from exc
-
-    rng = jax.random.PRNGKey(seed)
-    init_pos = jnp.asarray(initial_position)
-
-    warmup = blackjax.window_adaptation(blackjax.nuts, logdensity_fn)
-    rng, warmup_key, sample_key = jax.random.split(rng, 3)
-    (state, params), _ = warmup.run(warmup_key, init_pos, num_steps=num_warmup)
-
-    kernel = blackjax.nuts(logdensity_fn, **params).step
-
-    positions, infos = inference_loop_blackjax(sample_key, kernel, state, num_samples)
-
-    return NUTSResult(
-        samples=positions,
-        logdensity=infos["logdensity"],
-        acceptance_rate=infos["acceptance_rate"],
-        backend="blackjax",
     )
+    if not hasattr(idata, "sample_stats"):
+        raise ValueError("NumPyro InferenceData is missing sample_stats.")
+    if "lp" not in idata.sample_stats:
+        raise ValueError("NumPyro InferenceData sample_stats is missing 'lp'.")
+    if "acceptance_rate" not in idata.sample_stats:
+        raise ValueError(
+            "NumPyro InferenceData sample_stats is missing 'acceptance_rate'."
+        )
+    idata.attrs["backend"] = "numpyro"
+    return idata
+
+
+def _normalize_numpyro_model_idata(idata: az.InferenceData) -> az.InferenceData:
+    if not hasattr(idata, "sample_stats"):
+        raise ValueError("NumPyro model InferenceData is missing sample_stats.")
+    if "lp" not in idata.sample_stats:
+        raise ValueError("NumPyro model InferenceData sample_stats is missing 'lp'.")
+    if "acceptance_rate" not in idata.sample_stats:
+        raise ValueError(
+            "NumPyro model InferenceData sample_stats is missing 'acceptance_rate'."
+        )
+    idata.attrs["backend"] = "numpyro_model"
+    return idata
 
 
 def run_numpyro_nuts(
@@ -112,7 +84,8 @@ def run_numpyro_nuts(
     chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
     group_by_chain: bool = True,
     seed: int = 0,
-) -> NUTSResult:
+    sampled_names: Sequence[str] | None = None,
+) -> az.InferenceData:
     """Run NUTS via NumPyro using a potential function.
 
     The potential is ``-logdensity_fn(theta)``, where ``theta`` is an unconstrained
@@ -145,7 +118,7 @@ def run_numpyro_nuts(
         )
     rng = jax.random.PRNGKey(seed)
 
-    kernel = NUTS(potential_fn=lambda theta: -logdensity_fn(theta))
+    kernel = NUTS(potential_fn=lambda params: -logdensity_fn(params["theta"]))
     mcmc = MCMC(
         kernel,
         num_warmup=num_warmup,
@@ -158,44 +131,23 @@ def run_numpyro_nuts(
     # re-evaluation of logdensity over all samples (can OOM on large jobs).
     mcmc.run(
         rng,
-        init_params=init_pos,
+        init_params={"theta": init_pos},
         extra_fields=("potential_energy", "accept_prob"),
     )
     mcmc.print_summary()
 
-    samples = mcmc.get_samples(group_by_chain=group_by_chain)
-    if isinstance(samples, dict):
-        # Defensive handling for future API shape changes.
-        samples = samples.get("theta", next(iter(samples.values())))
-    samples = jnp.asarray(samples, dtype=jnp.float64)
-
-    extra = mcmc.get_extra_fields(group_by_chain=group_by_chain)
-    potential_energy = extra.get("potential_energy", None)
-    if potential_energy is None:
-        # Compatibility fallback for older NumPyro behavior.
-        logdensity = _evaluate_logdensity_in_chunks(logdensity_fn, samples)
-    else:
-        logdensity = -jnp.asarray(potential_energy, dtype=jnp.float64)
-
-    accept_prob = extra.get("accept_prob", None)
-    if accept_prob is None:
-        acceptance_rate = jnp.full_like(logdensity, jnp.nan, dtype=jnp.float64)
-    else:
-        acceptance_rate = jnp.asarray(accept_prob, dtype=jnp.float64)
-
-    return NUTSResult(
-        samples=samples,
-        logdensity=logdensity,
-        acceptance_rate=acceptance_rate,
-        backend="numpyro",
+    idata = az.from_numpyro(
+        mcmc,
+        log_likelihood=False,
     )
+    return _normalize_numpyro_vector_idata(idata, sampled_names=sampled_names)
 
 
 def run_nuts(
     *,
     logdensity_fn: Callable[[jnp.ndarray], jnp.ndarray] | None = None,
     initial_position=None,
-    backend: Literal["blackjax", "numpyro", "numpyro_model"] = "blackjax",
+    backend: Literal["numpyro", "numpyro_model"] = "numpyro",
     num_warmup: int = 1000,
     num_samples: int = 1000,
     num_chains: int = 1,
@@ -207,22 +159,13 @@ def run_nuts(
     model_kwargs: Mapping[str, Any] | None = None,
     init_values: Mapping[str, Any] | None = None,
     progress_bar: bool = True,
-) -> NUTSResult:
+    sampled_names: Sequence[str] | None = None,
+) -> az.InferenceData:
     """Unified NUTS entrypoint with pluggable backend.
 
     For backend='numpyro', ``chain_method`` and ``group_by_chain`` control
     multi-chain execution and output shape.
     """
-    if backend == "blackjax":
-        if logdensity_fn is None:
-            raise ValueError("logdensity_fn is required for backend='blackjax'")
-        return run_blackjax_nuts(
-            logdensity_fn=logdensity_fn,
-            initial_position=initial_position,
-            num_warmup=num_warmup,
-            num_samples=num_samples,
-            seed=seed,
-        )
     if backend == "numpyro":
         if logdensity_fn is None:
             raise ValueError("logdensity_fn is required for backend='numpyro'")
@@ -235,6 +178,7 @@ def run_nuts(
             chain_method=chain_method,
             group_by_chain=group_by_chain,
             seed=seed,
+            sampled_names=sampled_names,
         )
     if backend == "numpyro_model":
         if model_fn is None:
@@ -251,7 +195,7 @@ def run_nuts(
             progress_bar=progress_bar,
         )
     raise ValueError(
-        f"Unsupported NUTS backend '{backend}' (expected blackjax|numpyro|numpyro_model)"
+        f"Unsupported NUTS backend '{backend}' (expected numpyro|numpyro_model)"
     )
 
 
@@ -266,7 +210,7 @@ def run_numpyro_model_nuts(
     num_chains: int = 1,
     seed: int = 0,
     progress_bar: bool = True,
-) -> NUTSResult:
+) -> az.InferenceData:
     """Run NUTS with a declarative NumPyro model.
 
     Notes:
@@ -311,26 +255,8 @@ def run_numpyro_model_nuts(
     )
     mcmc.print_summary()
 
-    samples = mcmc.get_samples(group_by_chain=False)
-    samples = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in samples.items()}
-
-    extra = mcmc.get_extra_fields(group_by_chain=False)
-    n_draw = next(iter(samples.values())).shape[0] if samples else num_samples
-    accept_prob = extra.get("accept_prob", None)
-    if accept_prob is None:
-        acceptance_rate = jnp.full((n_draw,), jnp.nan, dtype=jnp.float64)
-    else:
-        acceptance_rate = jnp.asarray(accept_prob, dtype=jnp.float64).reshape(-1)
-
-    potential_energy = extra.get("potential_energy", None)
-    if potential_energy is None:
-        logdensity = jnp.full((n_draw,), jnp.nan, dtype=jnp.float64)
-    else:
-        logdensity = -jnp.asarray(potential_energy, dtype=jnp.float64).reshape(-1)
-
-    return NUTSResult(
-        samples=samples,
-        logdensity=logdensity,
-        acceptance_rate=acceptance_rate,
-        backend="numpyro_model",
+    idata = az.from_numpyro(
+        mcmc,
+        log_likelihood=False,
     )
+    return _normalize_numpyro_model_idata(idata)

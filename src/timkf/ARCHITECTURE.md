@@ -43,10 +43,12 @@
 - `run_jaxscan` supports fixed-shape observations. For ragged inputs, use the
   dense sampler path (template + padded arrays) when running NUTS.
 - Top-level NUTS support (`timkf/sampling/nuts.py`) exposes:
-  - `backend='blackjax'|'numpyro'` for `logdensity_fn(theta)`,
+  - `backend='numpyro'` for `logdensity_fn(theta)`,
   - `backend='numpyro_model'` via `model_fn`.
-- Pipeline `AnalysisRunner.run_nuts(...)` currently wraps `blackjax|numpyro`
+- Pipeline `AnalysisRunner.run_nuts(...)` currently wraps NumPyro backends
   with explicit `logdensity_fn`.
+- Canonical sampler artifact is ArviZ `InferenceData` persisted as NetCDF
+  (`samples.nc`) and loaded via diagnostics IO helpers.
 - Prior handling is prior-spec driven:
   - `delta/fixed` priors are treated as fixed parameters,
   - non-delta priors are sampled automatically.

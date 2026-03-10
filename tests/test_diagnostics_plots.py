@@ -1,37 +1,47 @@
 from __future__ import annotations
 
+import arviz as az
 import numpy as np
 import pytest
 
 from timkf.diagnostics import (
+    idata_theta_to_2d,
     make_cornerplot,
     plot_phase_omgc_dm_diagnostics,
-    samples_to_2d,
 )
 
 
-def test_samples_to_2d_passes_through_2d():
-    x = np.zeros((8, 3), dtype=np.float64)
-    y = samples_to_2d(x)
-    assert y.shape == (8, 3)
+def _idata_with_theta(n_chain: int = 2, n_draw: int = 7, n_dim: int = 4):
+    theta = np.zeros((n_chain, n_draw, n_dim), dtype=np.float64)
+    return az.from_dict(
+        posterior={"theta": theta},
+        coords={"param": [f"p{i}" for i in range(n_dim)]},
+        dims={"theta": ["chain", "draw", "param"]},
+    )
 
 
-def test_samples_to_2d_flattens_3d():
-    x = np.zeros((2, 7, 4), dtype=np.float64)
-    y = samples_to_2d(x)
+def test_idata_theta_to_2d_flattens_chain_and_draw():
+    idata = _idata_with_theta()
+    y = idata_theta_to_2d(idata)
     assert y.shape == (14, 4)
 
 
-def test_samples_to_2d_rejects_other_shapes():
+def test_idata_theta_to_2d_rejects_missing_theta():
+    idata = az.from_dict(posterior={"x": np.zeros((1, 5), dtype=np.float64)})
     with pytest.raises(ValueError):
-        _ = samples_to_2d(np.zeros((2, 3, 4, 5), dtype=np.float64))
+        _ = idata_theta_to_2d(idata)
 
 
 def test_make_cornerplot_smoke(tmp_path):
-    samples = np.random.default_rng(0).normal(size=(128, 3))
+    theta = np.random.default_rng(0).normal(size=(2, 64, 3))
+    idata = az.from_dict(
+        posterior={"theta": theta},
+        coords={"param": ["a", "b", "c"]},
+        dims={"theta": ["chain", "draw", "param"]},
+    )
     out_path = tmp_path / "corner.png"
     make_cornerplot(
-        samples=samples,
+        idata=idata,
         sampled_names=["a", "b", "c"],
         out_path=str(out_path),
     )

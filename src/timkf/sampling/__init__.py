@@ -1,6 +1,5 @@
 from .posterior import KFPosterior
 from .nuts import (
-    run_blackjax_nuts,
     run_numpyro_nuts,
     run_nuts,
     run_numpyro_model_nuts,
@@ -13,7 +12,6 @@ from ..observations import (
 
 __all__ = [
     "KFPosterior",
-    "run_blackjax_nuts",
     "run_numpyro_nuts",
     "run_nuts",
     "run_numpyro_model_nuts",
