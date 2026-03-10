@@ -97,10 +97,6 @@ class JaxTwoComponentPhaseWithDM:
 
         return F, Q, B
 
-    # Backward-compatible alias for older call sites.
-    def build_2C_FQB(self, params, dts):
-        return self.initialise_KFmatricesFQB(params, dts)
-
     def initial_state_guess(self, params: dict, measurement_R, dt_av):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
@@ -134,32 +130,6 @@ class JaxTwoComponentPhaseWithDM:
         )
 
         return X0, P0
-
-    def _construct_transit_F(self, tauc, taus):
-        F_2C = self._construct_2C_transit_F(tauc, taus)
-        F_DM = array([1], dtype=self.dtype)
-        F = zeros((len(self.dts_tau), 5, 5))
-        F = F.at[:, :4, :4].set(F_2C)
-        F = F.at[:, 4, 4].set(F_DM)
-        return F
-
-    def _construct_proccov_Q(self, tauc, taus, Qc, Qs, dts=None, Qdm=0.0):
-        if dts is None:
-            dts = self.dts_tau
-        Q_2C = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
-        Q_DM = array([Qdm * dts**2 / 2], dtype=self.dtype)  # simple random walk for DM
-        Q = zeros((len(self.dts_tau), 5, 5))
-        Q = Q.at[:, :4, :4].set(Q_2C)
-        Q = Q.at[:, 4, 4].set(Q_DM)
-        return Q
-
-    def _construct_control_B(self, tauc, taus, Nc, Ns, dts):
-        B_2C = self._construct_2C_torques_B(tauc, taus, Nc, Ns, dts)
-        B_DM = array([0], dtype=self.dtype)  # no external drives for DM
-        B = zeros((len(self.dts_tau), 5))
-        B = B.at[:, :4].set(B_2C)
-        B = B.at[:, 4].set(B_DM)
-        return B
 
     def _construct_2C_proccov_Q(self, tauc, taus, Qc, Qs):
         tau = 1 / (1 / tauc + 1 / taus)

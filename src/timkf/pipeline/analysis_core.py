@@ -146,7 +146,6 @@ class AnalysisRunner:
         num_samples: int = 1000,
         num_chains: int = 1,
         chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
-        group_by_chain: bool = True,
         seed: int = 0,
         sampled_names: list[str] | tuple[str, ...] | None = None,
     ) -> az.InferenceData:
@@ -162,7 +161,6 @@ class AnalysisRunner:
             num_samples=num_samples,
             num_chains=num_chains,
             chain_method=chain_method,
-            group_by_chain=group_by_chain,
             seed=seed,
             sampled_names=sampled_names,
         )

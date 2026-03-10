@@ -14,7 +14,6 @@ class PipelineCLI:
         "timfile": ("data_spec", "timfile", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
         "tempo_residual": ("data_spec", "tempo_residual", bool),
-        "run_glitch_psr": ("data_spec", "run_glitch_psr", bool),
         "nuts_backend": ("sampler_config", "nuts_backend", str),
         "num_warmup": ("sampler_config", "num_warmup", int),
         "num_samples": ("sampler_config", "num_samples", int),
@@ -100,13 +99,6 @@ class PipelineCLI:
             default=None,
             action="store_true",
             help="Use tempo phase residuals instead of pulse-number phase.",
-        )
-        common.add_argument(
-            "--run_glitch_psr",
-            "-rgpsr",
-            default=None,
-            action="store_true",
-            help="Allow to run analysis on a glitching pulsar.",
         )
 
     def _add_output_args(self):

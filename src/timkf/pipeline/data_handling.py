@@ -301,19 +301,15 @@ class PulsarDataLoader:
 
     def __init__(
         self,
-        dtype: str,
         software: str = "tempo",
         *,
         gap_threshold_sec: float = DEFAULT_GAP_THRESHOLD_SEC,
         system_flag_keys: tuple[str, ...] = DEFAULT_SYSTEM_FLAG_KEYS,
     ):
         self.supported_software = ["tempo"]
-        self.supported_dtypes = ["numpy", "jax"]
 
         self.software = software
         self._validate_software()
-        self.dtype = dtype
-        self._validate_dtype()
         self.gap_threshold_sec = float(gap_threshold_sec)
         self.system_flag_keys = tuple(system_flag_keys)
 
@@ -321,12 +317,6 @@ class PulsarDataLoader:
         if self.software not in self.supported_software:
             raise ValueError(
                 f"Software {self.software} not supported. Currently only supported: {', '.join(self.supported_software)}"
-            )
-
-    def _validate_dtype(self):
-        if self.dtype not in self.supported_dtypes:
-            raise ValueError(
-                f"Data type {self.dtype} not supported. Currently only supported: {', '.join(self.supported_dtypes)}"
             )
 
     def load(self, parfile: str, timfile: str) -> RealDataPayload:

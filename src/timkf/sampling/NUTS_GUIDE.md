@@ -10,7 +10,6 @@
   - `sample_stats.acceptance_rate`.
 - Functional sampler utilities in `timkf.observations.builders`:
   - `make_phase_dm_static_pack(...)`
-  - `build_dense_R(...)`
 
 ## Key requirement
 NUTS needs gradients of log density. Provide a JAX-differentiable
@@ -19,7 +18,6 @@ NUTS needs gradients of log density. Provide a JAX-differentiable
 ## NumPyro multi-core chains (HPC CPU)
 - `run_numpyro_nuts(...)` now supports:
   - `chain_method='parallel'|'sequential'|'vectorized'`
-  - `group_by_chain=True|False`
 - For CPU multi-chain jobs, `run_numpyro_nuts` sets
   `numpyro.set_host_device_count(num_chains)` and can return
   chain-preserving samples with shape `(num_chains, num_samples, ndim)`.

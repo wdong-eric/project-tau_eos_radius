@@ -186,30 +186,6 @@ def make_phase_dm_static_pack(
     )
 
 
-def build_dense_R(
-    *,
-    var_base: jnp.ndarray,
-    mask: jnp.ndarray,
-    efac,
-    equad,
-    jitter,
-    pad_diag: float,
-) -> jnp.ndarray:
-    """Materialize dense R from EFAC/EQUAD/jitter and static mask/variance."""
-    efac_sq = jnp.asarray(efac, dtype=jnp.float64) ** 2
-    equad_sq = jnp.asarray(equad, dtype=jnp.float64) ** 2
-    jitter_sq = jnp.asarray(jitter, dtype=jnp.float64) ** 2
-    r_diag_valid = (var_base + equad_sq) * efac_sq
-    r_diag = r_diag_valid * mask + (1.0 - mask) * jnp.asarray(
-        pad_diag, dtype=jnp.float64
-    )
-    m = r_diag.shape[1]
-    eye_m = jnp.eye(m, dtype=jnp.float64)
-    R = r_diag[:, :, None] * eye_m[None, :, :]
-    R = R + jitter_sq * (mask[:, :, None] * mask[:, None, :])
-    return R
-
-
 def materialize_phase_dm_observation_series(
     template: PhaseDMObservationTemplate,
     *,

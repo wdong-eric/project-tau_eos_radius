@@ -82,7 +82,6 @@ def run_numpyro_nuts(
     num_samples: int = 1000,
     num_chains: int = 1,
     chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
-    group_by_chain: bool = True,
     seed: int = 0,
     sampled_names: Sequence[str] | None = None,
 ) -> az.InferenceData:
@@ -152,7 +151,6 @@ def run_nuts(
     num_samples: int = 1000,
     num_chains: int = 1,
     chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
-    group_by_chain: bool = True,
     seed: int = 0,
     model_fn: Callable[..., Any] | None = None,
     model_args: tuple[Any, ...] = (),
@@ -163,8 +161,7 @@ def run_nuts(
 ) -> az.InferenceData:
     """Unified NUTS entrypoint with pluggable backend.
 
-    For backend='numpyro', ``chain_method`` and ``group_by_chain`` control
-    multi-chain execution and output shape.
+    For backend='numpyro', ``chain_method`` controls multi-chain execution.
     """
     if backend == "numpyro":
         if logdensity_fn is None:
@@ -176,7 +173,6 @@ def run_nuts(
             num_samples=num_samples,
             num_chains=num_chains,
             chain_method=chain_method,
-            group_by_chain=group_by_chain,
             seed=seed,
             sampled_names=sampled_names,
         )

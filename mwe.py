@@ -104,7 +104,7 @@ def main():
     numeric_impl = cfg.get("data_spec", "numeric_impl")
     phase_source = "tempo_residual" if USE_TEMPO_RESIDUAL else "pulse_number"
 
-    loader = PulsarDataLoader(dtype=numeric_impl)
+    loader = PulsarDataLoader()
     payload = loader.load(parfile=parfile, timfile=timfile)
     times, y_by_epoch, var_by_epoch, nu_ep_mhz = payload.to_model_inputs(phase_source)
 
@@ -183,11 +183,6 @@ def main():
     seed = cfg.getint("sampler_config", "seed")
     nuts_backend = cfg.get("sampler_config", "nuts_backend")
     chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
-    group_by_chain = cfg.getboolean(
-        "sampler_config",
-        "group_by_chain",
-        fallback=(nuts_backend == "numpyro"),
-    )
 
     rng = np.random.default_rng(seed)
     if nuts_backend == "numpyro" and num_chains > 1:
@@ -239,7 +234,6 @@ def main():
         num_samples=num_samples,
         num_chains=num_chains,
         seed=seed,
-        group_by_chain=group_by_chain,
         chain_method=chain_method,
         sampled_names=sampled_names,
     )

@@ -22,7 +22,7 @@ try:
         build_epoch_payload_from_toa_arrays,
         extract_sorted_toa_arrays_from_psr,
     )
-except Exception:
+except ImportError:
     PulsarDataLoader = None
     RealDataPayload = None
     assign_epoch_ids_gap = None
@@ -34,7 +34,7 @@ except Exception:
 # lightweight/local environments.
 try:
     from .slurm import *  # noqa: F403
-except Exception:
+except ImportError:
     pass
 
 __all__ = [

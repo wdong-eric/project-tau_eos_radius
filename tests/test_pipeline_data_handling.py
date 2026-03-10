@@ -180,7 +180,7 @@ def test_payload_to_model_inputs_integration_smoke():
 )
 def test_loader_real_file_optional_env():
     pytest.importorskip("libstempo")
-    loader = PulsarDataLoader(dtype="numpy", gap_threshold_sec=1800.0)
+    loader = PulsarDataLoader(gap_threshold_sec=1800.0)
     payload = loader.load(
         parfile=os.environ["TIMKF_TEST_PARFILE"],
         timfile=os.environ["TIMKF_TEST_TIMFILE"],

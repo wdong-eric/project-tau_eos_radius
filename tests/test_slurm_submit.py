@@ -59,6 +59,7 @@ def test_sbatch_temp_job_on_ozstar_dry_run_returns_script():
     )
     assert out.submitted is False
     assert out.job_id is None
+    assert out.script_path is None
     assert "python mwe.py --tag J0437" in out.script
     assert "#SBATCH --job-name=J0437" in out.script
 

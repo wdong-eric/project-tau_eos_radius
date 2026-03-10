@@ -13,7 +13,7 @@ def _gaussian_logdensity(theta: jnp.ndarray) -> jnp.ndarray:
     return -0.5 * jnp.sum(x**2)
 
 
-def test_run_numpyro_nuts_group_by_chain_shape_parallel():
+def test_run_numpyro_nuts_shape_parallel():
     pytest.importorskip("numpyro")
 
     out = run_numpyro_nuts(
@@ -23,7 +23,6 @@ def test_run_numpyro_nuts_group_by_chain_shape_parallel():
         num_samples=8,
         num_chains=2,
         chain_method="parallel",
-        group_by_chain=True,
         seed=0,
     )
     assert isinstance(out, az.InferenceData)
@@ -44,7 +43,6 @@ def test_run_numpyro_nuts_chain_method_sequential():
         num_samples=6,
         num_chains=2,
         chain_method="sequential",
-        group_by_chain=True,
         seed=1,
     )
     assert tuple(out.posterior["theta"].shape) == (2, 6, 1)

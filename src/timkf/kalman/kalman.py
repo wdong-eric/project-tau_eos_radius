@@ -266,10 +266,10 @@ class KalmanFilterStandard:
 
     def _set_backend(self):
         if self.numeric_impl == "numpy":
-            self._kf = NumpyKalmanFilterBasics(self.max_meas_states, self.n_states)
+            self._kf = NumpyKalmanFilterBasics(self.n_states)
             self.op_dtype = NP_LONGDOUBLE_TYPE
         else:
-            self._kf = JaxKalmanFilterBasics(self.max_meas_states, self.n_states)
+            self._kf = JaxKalmanFilterBasics(self.n_states)
             self.op_dtype = jnp.float64
 
         self.store_dtype = self._kf.store_dtype
@@ -346,9 +346,8 @@ class KalmanFilterStandard:
         n_states = self.n_states
         n_steps = self.n_obs - 1
 
-        # Keep length = n_obs for backward compatibility. Index 0 corresponds
-        # to the initial condition epoch and remains zero.
-        lls = np.zeros(self.n_obs, dtype=self.store_dtype)
+        # Per-update log-likelihoods. Entry t corresponds to epoch t+1.
+        lls = np.zeros(n_steps, dtype=self.store_dtype)
         x_f = np.zeros((n_steps, n_states), dtype=self.store_dtype)
         x_p = np.zeros((n_steps, n_states), dtype=self.store_dtype)
         P_f = np.zeros((n_steps, n_states, n_states), dtype=self.store_dtype)
@@ -402,22 +401,9 @@ class KalmanFilterStandard:
         )
 
     def run_jaxscan(self):
-        if self._is_ragged and not self._is_dense_observations:
-            raise NotImplementedError(
-                "run_jaxscan currently requires fixed observation dimension"
-            )
         if self.numeric_impl != "jax":
             raise RuntimeError("run_jaxscan requires numeric_impl='jax'")
-
-        if self._is_dense_observations:
-            y_dense = self._y_dense
-            H_dense = self._H_dense
-            R_dense = self._R_dense
-        else:
-            # Reconstruct dense tensors for scan from per-epoch observations.
-            y_dense = jnp.stack([obs.y for obs in self.observations.epochs], axis=0)
-            H_dense = jnp.stack([obs.H for obs in self.observations.epochs], axis=0)
-            R_dense = jnp.stack([obs.R for obs in self.observations.epochs], axis=0)
+        y_dense, H_dense, R_dense = self._get_fixed_dim_observation_tensors()
 
         def step(carry, inputs):
             x, P = carry
@@ -432,46 +418,72 @@ class KalmanFilterStandard:
 
         return lls, xreturns, Preturns, xpreds, Ppreds
 
-    def make_associative_filtering_elements(self):
+    def _get_fixed_dim_observation_tensors(self):
+        if self._is_dense_observations:
+            y_dense = self._cast_array(self._y_dense)
+            H_dense = self._cast_array(self._H_dense)
+            R_dense = self._cast_array(self._R_dense)
+            return y_dense, H_dense, R_dense
+
+        if self._is_ragged:
+            raise NotImplementedError(
+                "This method requires fixed observation dimension across epochs"
+            )
+
+        # Reconstruct dense tensors from per-epoch observations.
+        y_dense = jnp.stack([obs.y for obs in self.observations.epochs], axis=0)
+        H_dense = jnp.stack([obs.H for obs in self.observations.epochs], axis=0)
+        R_dense = jnp.stack([obs.R for obs in self.observations.epochs], axis=0)
+        return y_dense, H_dense, R_dense
+
+    def make_associative_filtering_elements(
+        self, *, y_dense: jnp.ndarray, H_dense: jnp.ndarray, R_dense: jnp.ndarray
+    ):
         # the first data point is set to be the initial guess
         # the first filtering element then should take the 2nd data point (hence the 2nd R matrix)
         first_elems = self._kf.first_filtering_element(
             self.F[0],
             self.B[0],
-            self.H[1],
+            H_dense[1],
             self.Q[0],
-            self.R[1],
-            self.data[1],
+            R_dense[1],
+            y_dense[1],
             self.x0,
             self.P0,
         )
         # map the rest of len(model.F) - 1 elements
+        idx = jnp.arange(1, len(self.F)).astype(int)
         generic_elems = jax.vmap(
             lambda t: self._kf.generic_filtering_element(
                 self.F[t],
                 self.B[t],
-                self.H[t + 1],
+                H_dense[t + 1],
                 self.Q[t],
-                self.R[t + 1],
-                self.data[t + 1],
+                R_dense[t + 1],
+                y_dense[t + 1],
             )
-        )(jnp.arange(1, len(self.F)).astype(int))
+        )(idx)
         return tuple(
             jnp.concatenate([jnp.expand_dims(first_e, 0), gen_es])
             for first_e, gen_es in zip(first_elems, generic_elems)
         )
 
     def run_parallelscan(self, device=None):
-        self.H = jnp.array(self.H, self.op_dtype).reshape(
-            (self.max_meas_states, self.n_states)
-        )
-        self.R = jnp.array(self.R, self.op_dtype)
-        self.data = jnp.array(self.data, self.op_dtype).reshape(
-            (len(self.data), self.max_meas_states)
-        )
-        set_device(self, device)
+        self._ensure_ready(params=None)
+        if self.numeric_impl != "jax":
+            raise RuntimeError("run_parallelscan requires numeric_impl='jax'")
 
-        initial_elements = self.make_associative_filtering_elements()
+        y_dense, H_dense, R_dense = self._get_fixed_dim_observation_tensors()
+        set_device(self, device)
+        y_dense = jax.device_put(y_dense, device=device)
+        H_dense = jax.device_put(H_dense, device=device)
+        R_dense = jax.device_put(R_dense, device=device)
+
+        initial_elements = self.make_associative_filtering_elements(
+            y_dense=y_dense,
+            H_dense=H_dense,
+            R_dense=R_dense,
+        )
         As, bs, Cs, Js, etas = jax.lax.associative_scan(
             self._kf.filtering_assoc_operator, initial_elements
         )

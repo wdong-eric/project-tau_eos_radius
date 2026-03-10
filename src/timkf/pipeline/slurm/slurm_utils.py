@@ -6,35 +6,6 @@ import tempfile
 from dataclasses import dataclass
 
 
-def on_ozstar_project(project_dir: str = "/fred/oz022/") -> bool:
-    return os.getcwd().startswith(project_dir)
-
-
-def get_sbatch_cmd_line(
-    job_name: str,
-    run_time: str,
-    out_file_path: str,
-    err_file_path: str,
-    cpus_per_task: int = 1,
-    total_mem: str | None = None,
-    mem_per_cpu: str | None = None,
-) -> str:
-    cmd_base = (
-        f"sbatch --job-name={job_name} --output={out_file_path} "
-        f"--error={err_file_path} --time={run_time} --cpus-per-task={cpus_per_task}"
-    )
-
-    if total_mem and mem_per_cpu:
-        raise ValueError("Cannot specify both total_mem and mem_per_cpu")
-    if not total_mem and not mem_per_cpu:
-        raise ValueError("Must specify either total_mem or mem_per_cpu")
-    if total_mem:
-        cmd_base += f" --mem={total_mem}"
-    if mem_per_cpu:
-        cmd_base += f" --mem-per-cpu={mem_per_cpu}"
-    return cmd_base
-
-
 def render_sbatch_script(
     *,
     python_cmd: str,
@@ -170,7 +141,7 @@ def sbatch_temp_job_on_ozstar(
             submitted=True,
             job_id=job_id,
             script=script,
-            script_path=tmp_script_path,
+            script_path=None,
         )
     finally:
         if os.path.exists(tmp_script_path):

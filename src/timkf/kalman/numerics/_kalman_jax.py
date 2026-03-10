@@ -8,7 +8,6 @@ class JaxKalmanFilterBasics:
 
     def __init__(
         self,
-        max_obs_states: int,
         n_states: int,
     ):
         """
@@ -21,8 +20,6 @@ class JaxKalmanFilterBasics:
         self.store_dtype = jnp.float64
         self.predict = self._predict_numpyType
         self.update = self._update_numpyType
-        if max_obs_states == 1:
-            self.update = self._update_numpyType_H1D
 
     def _predict_numpyType(
         self, x: jnp.array, P: jnp.array, F: jnp.array, B: jnp.array, Q: jnp.array
@@ -30,30 +27,6 @@ class JaxKalmanFilterBasics:
         x_predict = F @ x + B
         P_predict = F @ P @ F.T + Q
         return x_predict, P_predict
-
-    def _update_numpyType_H1D(
-        self,
-        xp: jnp.array,
-        Pp: jnp.ndarray,
-        y: jnp.array,
-        H: jnp.array,
-        R: jnp.array,
-    ):
-        # Dense 1-row update (no dynamic indexing), so it remains valid under
-        # JAX tracing/JIT used by gradient-based samplers.
-        P_HT = Pp @ H.T
-        res = y - H @ xp
-        S = H @ P_HT + R
-        # for some reason / S is more numerically stable than * _inv_np(S)
-        K = P_HT / S
-
-        x_est = xp + (K @ res).reshape(-1)
-        I_minus_KH = self._I_np - K @ H
-        # stabilised covariance update: ensure symmetry & numerical stable
-        P_est = I_minus_KH @ Pp @ I_minus_KH.T + K @ K.T * R
-
-        ll = self.log_likelihood_numpyType_scalar(res, S)
-        return x_est, P_est, ll, (res, S, K)
 
     def _update_numpyType(
         self,

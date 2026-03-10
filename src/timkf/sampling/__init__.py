@@ -7,7 +7,6 @@ from .nuts import (
 from ..observations import (
     KFStaticPack,
     make_phase_dm_static_pack,
-    build_dense_R,
 )
 
 __all__ = [
@@ -17,5 +16,4 @@ __all__ = [
     "run_numpyro_model_nuts",
     "KFStaticPack",
     "make_phase_dm_static_pack",
-    "build_dense_R",
 ]
