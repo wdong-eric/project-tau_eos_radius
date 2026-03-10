@@ -14,3 +14,13 @@ wheels/
 
 # marimo notebook files
 __marimo__/
+
+# data files
+data/
+
+# outputs
+outdir/
+results-parkes/
+
+# ozstar specific files
+activate_venv.sh
