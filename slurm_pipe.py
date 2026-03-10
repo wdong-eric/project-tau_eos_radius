@@ -52,6 +52,7 @@ class SubmitConfig:
     activate_venv_path: str | None
     numeric_impl: str | None
     tempo_residual: bool
+    prior_overrides: list[str]
     src_configs: list[str]
     dry_run: bool
     mail_user: str | None
@@ -106,6 +107,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="tempo_residual",
         default=None,
         help="Do not pass --tempo_residual to analysis script.",
+    )
+    parser.add_argument(
+        "--prior",
+        action="append",
+        default=[],
+        help=(
+            "Forward prior override to analysis script as 'name=kind,...'. "
+            "Repeatable."
+        ),
     )
     parser.add_argument("--dry_run", action="store_true")
     return parser.parse_args(argv)
@@ -233,6 +243,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         activate_venv_path=activate_venv_path,
         numeric_impl=numeric_impl,
         tempo_residual=bool(tempo_residual),
+        prior_overrides=list(args.prior or []),
         src_configs=list(cfg_paths),
         dry_run=bool(args.dry_run),
         mail_user=mail_user,
@@ -266,6 +277,8 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])
     if cfg.tempo_residual:
         parts.append("--tempo_residual")
+    for prior in cfg.prior_overrides:
+        parts.extend(["--prior", shlex.quote(prior)])
     for cpath in cfg.src_configs:
         parts.extend(["-c", shlex.quote(cpath)])
     return " ".join(parts)

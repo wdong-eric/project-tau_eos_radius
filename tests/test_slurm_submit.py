@@ -150,3 +150,51 @@ def test_slurm_pipe_rejects_chain_mismatch_without_override(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="num_chains .* must equal cpus_per_task"):
         slurm_pipe.resolve_submit_config(args)
+
+
+def test_slurm_pipe_forwards_prior_overrides(tmp_path: Path):
+    par = tmp_path / "J0437.par"
+    tim = tmp_path / "J0437.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "J0437",
+            "--python_script",
+            str(script),
+            "--time",
+            "01:00:00",
+            "--cpus_per_task",
+            "2",
+            "--mem_per_cpu",
+            "3G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "20",
+            "--num_samples",
+            "30",
+            "--num_chains",
+            "2",
+            "--seed",
+            "5",
+            "--prior",
+            "EFAC=uniform,0.5,2.0",
+            "--prior",
+            "log10EQUAD=fixed,-7.0",
+        ]
+    )
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+    assert "--prior EFAC=uniform,0.5,2.0" in cmd
+    assert "--prior log10EQUAD=fixed,-7.0" in cmd
