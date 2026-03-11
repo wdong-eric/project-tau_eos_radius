@@ -58,7 +58,7 @@ class NumpyTwoComponentPhaseWithDM:
         return F, Q, B
 
     def initial_state_guess(
-        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, nu_ep_MHz
+        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, beta_MHz
     ):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
@@ -79,7 +79,7 @@ class NumpyTwoComponentPhaseWithDM:
         else:
             phase_cov = phase_cov_arr[0, 0]
         freq_cov = phase_cov / (dt_av) ** 2
-        dm_cov = phase_cov / (dt_av * nu_ep_MHz) ** 2
+        dm_cov = 1 / np.sum(beta_MHz**2 / phase_cov)
 
         X0 = np.array([d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0], dtype=self.dtype)
         P0 = np.diagflat([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov]).astype(

@@ -7,7 +7,7 @@ built in ``timkf.observations.builders``.
 
 import jax
 from jax.numpy import finfo, float64, array, asarray
-from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, where
+from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, where, sum
 
 jax.config.update("jax_enable_x64", True)
 
@@ -70,7 +70,7 @@ class JaxTwoComponentPhaseWithDM:
         return F, Q, B
 
     def initial_state_guess(
-        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, nu_ep_MHz
+        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, beta_MHz
     ):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
@@ -83,7 +83,7 @@ class JaxTwoComponentPhaseWithDM:
         d_dm0 = self.dtype(d_dm0)
         d_omgc0 = self.dtype(d_omgc0)
         d_omgs0 = self.dtype(d_omgs0)
-        nu_ep_MHz = self.dtype(nu_ep_MHz)
+        beta_MHz = self.dtype(beta_MHz)
 
         phase_cov_arr = asarray(measurement_R, dtype=self.dtype)
         if phase_cov_arr.ndim == 0:
@@ -93,7 +93,7 @@ class JaxTwoComponentPhaseWithDM:
         else:
             phase_cov = phase_cov_arr[0, 0]
         freq_cov = phase_cov / (dt_av) ** 2
-        dm_cov = phase_cov / (dt_av * nu_ep_MHz) ** 2
+        dm_cov = 1 / sum(beta_MHz**2 / phase_cov)
 
         X0 = array([d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0], dtype=self.dtype)
         P0 = diagflat(

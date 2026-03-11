@@ -3,6 +3,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
+from timkf.constants import K_DM
 from ....kalman.kalman import PreparedKFInputs
 from ....observations import (
     materialize_R_dense,
@@ -60,7 +61,7 @@ class TwoComponentPhaseModelWithDM:
         if len(data_ready) != self.n_obs:
             raise ValueError("data must contain one epoch vector per entry in times")
 
-        self._nu0 = float(np.mean(nu_ready[0]))
+        self._beta0 = np.float64(omega_ref) * np.float64(K_DM) / (nu_ready[0] ** 2)
         self._obs_dense_cache = prepare_phase_dm_observation_dense_cache(
             data_ready,
             noise_ready,
@@ -119,11 +120,11 @@ class TwoComponentPhaseModelWithDM:
             params["delta_phic_0"],
             params["delta_phis_0"],
             params["delta_omgc_0"],
-            params["delta_omgs_0"],
+            params.get("delta_omgs_0", -lag),
             params["delta_dm_0"],
             r00,
             self.T_obs / self.n_obs,
-            self._nu0,
+            self._beta0,
         )
 
         return PreparedKFInputs(
