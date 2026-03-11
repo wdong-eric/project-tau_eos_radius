@@ -7,6 +7,7 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpyro
 
 jax.config.update("jax_enable_x64", True)
 
@@ -22,7 +23,7 @@ class PriorSpec:
 
 
 _PRIOR_ALIASES = {
-    "delta": {"delta", "diracdelta", "del", "fixed"},
+    "delta": {"delta", "diracdelta", "d", "fixed"},
     "uniform": {"uniform", "unif", "u"},
     "loguniform": {"loguniform", "logunif", "logu"},
 }
@@ -47,7 +48,7 @@ def get_sampled_param_names(prior_specs: dict[str, PriorSpec]) -> tuple[str, ...
     return sampled
 
 
-def get_fixed_param_values(prior_specs: dict[str, PriorSpec]) -> dict[str, float]:
+def get_fixed_param_items(prior_specs: dict[str, PriorSpec]) -> dict[str, float]:
     """Return fixed parameter values from delta priors."""
     _, fixed = _split_prior_specs(prior_specs)
     return fixed
@@ -120,27 +121,6 @@ def parse_prior_section(
     return parsed
 
 
-def sample_initial_position(
-    prior_specs: dict[str, PriorSpec],
-    rng: np.random.Generator | None = None,
-) -> np.ndarray:
-    """Draw one initial position vector from prior supports."""
-    sampled_param_names = get_sampled_param_names(prior_specs)
-    if rng is None:
-        rng = np.random.default_rng()
-
-    x0 = []
-    for name in sampled_param_names:
-        spec = prior_specs[name]
-        if spec.kind == "uniform":
-            x0.append(rng.uniform(spec.low, spec.high))
-        elif spec.kind == "loguniform":
-            x0.append(np.exp(rng.uniform(np.log(spec.low), np.log(spec.high))))
-        else:
-            raise ValueError(f"Unknown prior kind: {spec.kind}")
-    return np.asarray(x0, dtype=np.float64)
-
-
 def sample_initial_values(
     prior_specs: dict[str, PriorSpec],
     rng: np.random.Generator | None = None,
@@ -175,7 +155,7 @@ def _sample_latent_parameters(
     sampled: dict[str, jnp.ndarray] = {}
     for name in sampled_param_names:
         spec = sampled_specs[name]
-        if spec.kind == "uniform":
+        if spec.kind in _PRIOR_ALIASES["uniform"]:
             sampled[name] = numpyro.sample(
                 name,
                 dist.Uniform(
@@ -183,7 +163,7 @@ def _sample_latent_parameters(
                     jnp.asarray(spec.high, dtype=jnp.float64),
                 ),
             )
-        elif spec.kind == "loguniform":
+        elif spec.kind in _PRIOR_ALIASES["loguniform"]:
             sampled[name] = numpyro.sample(
                 name,
                 dist.LogUniform(
@@ -199,22 +179,94 @@ def _sample_latent_parameters(
     return sampled
 
 
-def _materialize_fixed_parameters(fixed: dict[str, float]) -> dict[str, jnp.ndarray]:
-    """Materialize delta/fixed parameters and expose them in traces."""
-    import numpyro
-
-    fixed_params = {
-        name: jnp.asarray(value, dtype=jnp.float64) for name, value in fixed.items()
+def build_two_component_dm_transform_fn(
+    *,
+    omgc0_scale: float,
+    omgc_dot_scale: float,
+):
+    """Create latent->physical transform for two-component+DM model."""
+    log10_map = {
+        "log10ratio": "ratio",
+        "log10tau": "tau",
+        "log10Qc": "Qc",
+        "log10Qs": "Qs",
+        "log10Qdm": "Qdm",
+        "log10EQUAD": "EQUAD",
+        "log10jitter": "jitter",
     }
-    for name, value in fixed_params.items():
-        numpyro.deterministic(name, value)
-    return fixed_params
+    required_keys = (
+        "delta_omgc_0",
+        "delta_omgc_dot",
+        "tau",
+        "ratio",
+        "Qc",
+        "Qs",
+        "Qdm",
+        "EFAC",
+        "EQUAD",
+        "jitter",
+        "lag",
+    )
+
+    omgc0_scale = jnp.asarray(omgc0_scale, dtype=jnp.float64)
+    omgc_dot_scale = jnp.asarray(omgc_dot_scale, dtype=jnp.float64)
+
+    def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
+        p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+
+        if "z_delta_omgc0" in p:
+            p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc0")
+        elif "delta_omgc_0" in p:
+            p["delta_omgc_0"] = jnp.asarray(p["delta_omgc_0"], dtype=jnp.float64)
+        else:
+            raise ValueError(
+                "Missing omgc_0 parameter. Provide either z_delta_omgc0 or delta_omgc_0 in priors."
+            )
+
+        if "z_delta_omgc_dot" in p:
+            p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
+        elif "delta_omgc_dot" in p:
+            p["delta_omgc_dot"] = jnp.asarray(p["delta_omgc_dot"], dtype=jnp.float64)
+        else:
+            raise ValueError(
+                "Missing omgc_dot parameter. Provide either z_delta_omgc_dot or delta_omgc_dot in priors."
+            )
+
+        for src, dst in log10_map.items():
+            if src in p:
+                p[dst] = jnp.power(10.0, p.pop(src))
+
+        ratio_keys = [k for k in ("ratio", "log10ratio", "xs", "log10xs") if k in p]
+        if len(ratio_keys) > 1:
+            raise ValueError(
+                "Provide only one of ratio/log10ratio/xs/log10xs in priors."
+            )
+        if "log10ratio" in p:
+            p["ratio"] = jnp.power(10.0, p.pop("log10ratio"))
+        elif "log10xs" in p:
+            xs = jnp.power(10.0, p.pop("log10xs"))
+            p["ratio"] = (1.0 / xs) - 1.0
+        elif "xs" in p:
+            xs = p.pop("xs")
+            p["ratio"] = (1.0 / xs) - 1.0
+
+        missing = [k for k in required_keys if k not in p]
+        if missing:
+            raise ValueError(
+                "Missing required physical parameters after transform: "
+                + ", ".join(missing)
+                + ". Declare them in [priors] (sampled or fixed/delta)."
+            )
+        return p
+
+    return _transform_fn
 
 
 def make_numpyro_model_fn(
     *,
     prior_specs: dict[str, PriorSpec],
     loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
+    transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]],
     weak_prior_regularizer_fn: Callable[
         [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
     ]
@@ -223,34 +275,27 @@ def make_numpyro_model_fn(
     """Build a NumPyro model with canonical named sites from prior specs."""
     sampled_param_names, fixed = _split_prior_specs(prior_specs)
     sampled_specs = {name: prior_specs[name] for name in sampled_param_names}
+    fixed_params = {
+        name: jnp.asarray(value, dtype=jnp.float64) for name, value in fixed.items()
+    }
 
     def _model():
-        import numpyro
 
         sampled = _sample_latent_parameters(sampled_param_names, sampled_specs)
-        params = _materialize_fixed_parameters(fixed)
-        params.update(sampled)
-
-        theta = (
-            jnp.stack(
-                [
-                    jnp.asarray(sampled[name], dtype=jnp.float64)
-                    for name in sampled_param_names
-                ]
-            )
-            if sampled_param_names
-            else jnp.zeros((0,), dtype=jnp.float64)
-        )
-        numpyro.deterministic("theta", theta)
+        # for name, value in fixed.items():
+        #     numpyro.deterministic(
+        #         name, value
+        #     )  # expose fixed params as deterministic sites for traceability
+        theta = fixed_params.copy()
+        theta.update(transform_fn(sampled))
 
         if weak_prior_regularizer_fn is not None:
             numpyro.factor(
                 "prior_reg",
                 jnp.asarray(
-                    weak_prior_regularizer_fn(sampled, params), dtype=jnp.float64
+                    weak_prior_regularizer_fn(sampled, theta), dtype=jnp.float64
                 ),
             )
-        numpyro.factor("loglike", jnp.asarray(loglike_fn(params), dtype=jnp.float64))
+        numpyro.factor("loglike", jnp.asarray(loglike_fn(theta), dtype=jnp.float64))
 
-    _model._timkf_sampled_param_names = sampled_param_names
     return _model

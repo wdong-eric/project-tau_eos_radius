@@ -3,11 +3,12 @@ from .cli import PipelineCLI
 from .prior_config import load_prior_dict_from_config, persist_priors_to_config
 from .prior_handling import (
     create_prior_specs,
-    get_fixed_param_values,
+    get_fixed_param_items,
     get_sampled_param_names,
     make_numpyro_model_fn,
     parse_prior_section,
-    sample_initial_position,
+    sample_initial_values,
+    build_two_component_dm_transform_fn,
 )
 
 try:
@@ -36,17 +37,18 @@ __all__ = [
     "AnalysisRunner",
     "PipelineCLI",
     "create_prior_specs",
-    "get_fixed_param_values",
+    "get_fixed_param_items",
     "get_sampled_param_names",
     "make_numpyro_model_fn",
     "parse_prior_section",
     "load_prior_dict_from_config",
     "persist_priors_to_config",
-    "sample_initial_position",
     "PulsarDataLoader",
     "RealDataPayload",
     "assign_epoch_ids_gap",
     "build_epoch_payload_from_toa_arrays",
     "compute_epoch_times_inverse_variance",
     "extract_sorted_toa_arrays_from_psr",
+    "sample_initial_values",
+    "build_two_component_dm_transform_fn",
 ]

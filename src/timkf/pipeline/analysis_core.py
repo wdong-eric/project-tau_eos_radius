@@ -69,6 +69,7 @@ class AnalysisRunner:
         self,
         *,
         loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
+        transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]],
         weak_prior_regularizer_fn: Callable[
             [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
         ]
@@ -79,6 +80,7 @@ class AnalysisRunner:
         return make_numpyro_model_fn(
             prior_specs=self.prior_specs,
             loglike_fn=loglike_fn,
+            transform_fn=transform_fn,
             weak_prior_regularizer_fn=weak_prior_regularizer_fn,
         )
 

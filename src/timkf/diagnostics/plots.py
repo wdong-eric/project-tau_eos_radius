@@ -8,37 +8,75 @@ from matplotlib.gridspec import GridSpec
 import corner
 
 from timkf.kalman import KalmanFilterStandard
+from timkf.observations import unpack_dense_epochs
 
 
 def idata_theta_to_2d(
     idata: az.InferenceData, *, expected_names: list[str] | None = None
 ) -> np.ndarray:
-    """Extract posterior.theta to (n_draw_total, n_param)."""
-    if not hasattr(idata, "posterior") or "theta" not in idata.posterior:
-        raise ValueError("Expected posterior.theta in InferenceData.")
+    """Extract posterior samples into shape (n_draw_total, n_param).
 
-    theta = np.asarray(idata.posterior["theta"].values, dtype=np.float64)
-    if theta.ndim != 3:
+    Supports two formats:
+    - Posterior contains deterministic vector site ``theta``.
+    - Posterior contains one scalar site per sampled parameter (using
+      ``expected_names`` order).
+    """
+    if not hasattr(idata, "posterior"):
+        raise ValueError("InferenceData is missing posterior group.")
+
+    posterior = idata.posterior
+
+    if "theta" in posterior:
+        theta = np.asarray(posterior["theta"].values, dtype=np.float64)
+        if theta.ndim == 2:
+            theta = theta[:, :, None]
+        if theta.ndim != 3:
+            raise ValueError(
+                "Unsupported posterior.theta shape "
+                f"{theta.shape}; expected (chain, draw, param)."
+            )
+
+        if expected_names is not None:
+            theta_da = posterior["theta"]
+            if "param" in theta_da.coords:
+                loaded = [str(v) for v in theta_da.coords["param"].values.tolist()]
+                if loaded != list(expected_names):
+                    raise ValueError(
+                        "InferenceData parameter names do not match requested sampled_names.\n"
+                        f"Saved:   {loaded}\n"
+                        f"Current: {list(expected_names)}"
+                    )
+            elif theta.shape[-1] != len(expected_names):
+                raise ValueError(
+                    "posterior.theta is missing 'param' labels and parameter count does not "
+                    "match expected_names."
+                )
+
+        n_chain, n_draw, n_dim = theta.shape
+        return theta.reshape(n_chain * n_draw, n_dim)
+
+    if expected_names is None:
         raise ValueError(
-            f"Unsupported posterior.theta shape {theta.shape}; expected 3D (chain, draw, param)."
+            "Expected posterior.theta in InferenceData, or provide expected_names to "
+            "extract named posterior sites."
         )
 
-    if expected_names is not None:
-        coords = idata.posterior["theta"].coords
-        if "param" not in coords:
-            raise ValueError(
-                "posterior.theta missing 'param' coordinate for name validation."
-            )
-        loaded = [str(v) for v in coords["param"].values.tolist()]
-        if loaded != list(expected_names):
-            raise ValueError(
-                "InferenceData parameter names do not match requested sampled_names.\n"
-                f"Saved:   {loaded}\n"
-                f"Current: {list(expected_names)}"
-            )
+    missing = [name for name in expected_names if name not in posterior]
+    if missing:
+        raise ValueError(
+            "InferenceData posterior is missing sampled parameters: "
+            + ", ".join(missing)
+        )
 
-    n_chain, n_draw, n_dim = theta.shape
-    return theta.reshape(n_chain * n_draw, n_dim)
+    cols: list[np.ndarray] = []
+    for name in expected_names:
+        arr = np.asarray(posterior[name].values, dtype=np.float64)
+        if arr.ndim != 2:
+            raise ValueError(
+                f"Posterior site '{name}' has shape {arr.shape}; expected (chain, draw)."
+            )
+        cols.append(arr.reshape(-1))
+    return np.column_stack(cols)
 
 
 def plot_phase_omgc_dm_diagnostics(
@@ -49,7 +87,7 @@ def plot_phase_omgc_dm_diagnostics(
     innovation_cov_updates,
     x_filt,
     P_filt,
-    out_path: str,
+    out_path: str | None,
 ):
     """Create a 4-panel diagnostic figure using GridSpec.
 
@@ -230,8 +268,10 @@ def plot_phase_omgc_dm_diagnostics(
     ax_dm.set_xlabel("Time since first TOA [days]")
     ax_dm.legend(loc="best")
 
-    fig.savefig(out_path, dpi=300)
-    plt.close(fig)
+    if out_path is not None:
+        fig.savefig(out_path, dpi=300)
+        plt.close(fig)
+    return fig
 
 
 def make_cornerplot(
@@ -284,10 +324,11 @@ def make_state_diagnostic_plot(
     idata: az.InferenceData,
     sampled_names: list[str],
     fixed_params: dict[str, float],
-    out_path: str,
+    transform_fn: callable | None,
+    out_path: str | None,
     point: str = "median",
 ):
-    """Build state diagnostics from a posterior point estimate and save figure."""
+    """Build state diagnostics from a posterior point estimate and plot/save figure."""
     samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
     if point == "median":
         point_values = np.median(samples_2d, axis=0)
@@ -299,15 +340,17 @@ def make_state_diagnostic_plot(
         )
 
     params_point = {name: point_values[i] for i, name in enumerate(sampled_names)}
+    if transform_fn is not None:
+        params_point = transform_fn(params_point)
     params_point.update(fixed_params)
 
     prepared = model.prepare(params_point)
     states_point = KalmanFilterStandard(prepared).get_states()
     obs_dims = np.asarray(prepared.obs_dim_by_epoch, dtype=np.int32)
     y_dense = np.asarray(prepared.y, dtype=np.float64)
-    obs_by_epoch = [y_dense[idx, :m_t] for idx, m_t in enumerate(obs_dims)]
+    obs_by_epoch = unpack_dense_epochs(y_dense, obs_dims)
 
-    plot_phase_omgc_dm_diagnostics(
+    return plot_phase_omgc_dm_diagnostics(
         times_epoch_sec=times_epoch_sec,
         obs_by_epoch=obs_by_epoch,
         residual_updates=states_point.residual,

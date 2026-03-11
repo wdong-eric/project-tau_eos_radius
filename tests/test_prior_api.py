@@ -1,12 +1,9 @@
-import numpy as np
-import jax.numpy as jnp
 import configparser
 
 from timkf.pipeline.prior_handling import (
     create_prior_specs,
     get_sampled_param_names,
     parse_prior_section,
-    sample_initial_position,
 )
 
 
@@ -23,19 +20,6 @@ def test_create_prior_specs():
     assert specs["Qc"].kind == "loguniform"
     assert specs["EFAC"].kind == "delta"
     assert get_sampled_param_names(specs) == ("tau", "Qc")
-
-
-def test_sample_initial_position():
-    specs = create_prior_specs(
-        {
-            "tau": ("u", 1.0, 2.0),
-            "Qc": ("logu", 1e-12, 1e-8),
-        }
-    )
-    x0 = sample_initial_position(specs, rng=np.random.default_rng(1))
-    assert x0.shape == (2,)
-    assert 1.0 <= x0[0] <= 2.0
-    assert 1e-12 <= x0[1] <= 1e-8
 
 
 def test_parse_prior_section_parses_and_canonicalizes_names():
