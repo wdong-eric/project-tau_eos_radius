@@ -120,7 +120,7 @@ class TwoComponentPhaseModelWithDM:
             params["delta_phic_0"],
             params["delta_phis_0"],
             params["delta_omgc_0"],
-            params.get("delta_omgs_0", -lag),
+            params.get("delta_omgs_0", params["delta_omgc_0"] - lag),
             params["delta_dm_0"],
             r00,
             self.T_obs / self.n_obs,
