@@ -7,11 +7,11 @@ import arviz as az
 import jax.numpy as jnp
 import numpy as np
 
-from ..sampling import run_nuts
+from ..sampling import run_numpyro_model_nuts
 from .prior_handling import (
     create_prior_specs,
     get_sampled_param_names,
-    make_logdensity_fn,
+    make_numpyro_model_fn,
     sample_initial_position,
 )
 
@@ -115,52 +115,53 @@ class AnalysisRunner:
             raise RuntimeError("Priors not configured. Call setup_priors first.")
         return get_sampled_param_names(self.prior_specs)
 
-    def build_logdensity(
+    def build_numpyro_model(
         self,
         *,
-        loglike_fn: Callable[[dict], jnp.ndarray],
+        loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
         transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]]
         | None = None,
-        prior_regularizer_fn: Callable[
+        weak_prior_regularizer_fn: Callable[
             [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
         ]
         | None = None,
-    ) -> Callable[[jnp.ndarray], jnp.ndarray]:
-        """Build logdensity(theta) from configured priors + user likelihood callback."""
+    ) -> Callable[[], None]:
+        """Build NumPyro model_fn with named sample sites from configured priors."""
         if self.prior_specs is None:
             raise RuntimeError("Priors not configured. Call setup_priors first.")
-        return make_logdensity_fn(
+        return make_numpyro_model_fn(
             prior_specs=self.prior_specs,
             loglike_fn=loglike_fn,
             transform_fn=transform_fn,
-            prior_regularizer_fn=prior_regularizer_fn,
+            weak_prior_regularizer_fn=weak_prior_regularizer_fn,
         )
 
     def run_nuts(
         self,
         *,
-        initial_position=None,
-        logdensity_fn: Callable | None = None,
-        backend: Literal["numpyro", "numpyro_model"] = "numpyro",
+        model_fn: Callable[..., object],
+        init_params: dict[str, object] | None = None,
         num_warmup: int = 1000,
         num_samples: int = 1000,
         num_chains: int = 1,
         chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
         seed: int = 0,
-        sampled_names: list[str] | tuple[str, ...] | None = None,
+        model_args: tuple[object, ...] = (),
+        model_kwargs: dict[str, object] | None = None,
+        init_values: dict[str, object] | None = None,
+        progress_bar: bool = True,
     ) -> az.InferenceData:
-        """Run NUTS via selected backend.
-
-        `logdensity_fn(theta)` must be JAX-differentiable.
-        """
-        return run_nuts(
-            logdensity_fn=logdensity_fn,
-            initial_position=initial_position,
-            backend=backend,
+        """Run NumPyro NUTS on a declarative model_fn."""
+        return run_numpyro_model_nuts(
+            model_fn=model_fn,
+            init_params=init_params,
             num_warmup=num_warmup,
             num_samples=num_samples,
             num_chains=num_chains,
             chain_method=chain_method,
             seed=seed,
-            sampled_names=sampled_names,
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+            init_values=init_values,
+            progress_bar=progress_bar,
         )

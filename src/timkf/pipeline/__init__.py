@@ -3,7 +3,7 @@ from .prior_handling import (
     get_fixed_param_values,
     get_sampled_param_names,
     make_log_prior_fn,
-    make_logdensity_fn,
+    make_numpyro_model_fn,
     parse_prior_section,
     sample_initial_position,
 )
@@ -42,7 +42,7 @@ __all__ = [
     "get_fixed_param_values",
     "get_sampled_param_names",
     "make_log_prior_fn",
-    "make_logdensity_fn",
+    "make_numpyro_model_fn",
     "parse_prior_section",
     "load_prior_dict_from_config",
     "persist_priors_to_config",

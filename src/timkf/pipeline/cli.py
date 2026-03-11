@@ -14,7 +14,6 @@ class PipelineCLI:
         "timfile": ("data_spec", "timfile", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
         "tempo_residual": ("data_spec", "tempo_residual", bool),
-        "nuts_backend": ("sampler_config", "nuts_backend", str),
         "num_warmup": ("sampler_config", "num_warmup", int),
         "num_samples": ("sampler_config", "num_samples", int),
         "num_chains": ("sampler_config", "num_chains", int),
@@ -115,12 +114,6 @@ class PipelineCLI:
 
     def _add_sampler_args(self):
         sampler = self.parser.add_argument_group("Sampler Configuration")
-        sampler.add_argument(
-            "--nuts_backend",
-            default=None,
-            choices=["numpyro"],
-            help="NUTS backend (numpyro)",
-        )
         sampler.add_argument(
             "--num_warmup", type=int, default=None, help="Number of warmup steps"
         )
@@ -260,7 +253,6 @@ class PipelineCLI:
             return
 
         required_sampler = {
-            "nuts_backend": args.nuts_backend,
             "num_warmup": args.num_warmup,
             "num_samples": args.num_samples,
             "num_chains": args.num_chains,

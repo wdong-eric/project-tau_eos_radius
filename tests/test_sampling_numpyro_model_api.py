@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from timkf.sampling import run_numpyro_model_nuts, run_nuts
+from timkf.sampling import run_numpyro_model_nuts
 
 
 def test_run_numpyro_model_nuts_smoke():
@@ -23,22 +23,48 @@ def test_run_numpyro_model_nuts_smoke():
         progress_bar=False,
     )
     assert isinstance(out, az.InferenceData)
-    assert out.attrs.get("backend") == "numpyro_model"
+    assert out.attrs.get("backend") == "numpyro"
     assert "theta" in out.posterior
     theta = np.asarray(out.posterior["theta"])
     assert theta.shape == (1, 20)
     assert np.all(np.isfinite(theta))
     assert np.all(np.isfinite(np.asarray(out.sample_stats["lp"])))
     assert tuple(jnp.asarray(out.sample_stats["acceptance_rate"]).shape) == (1, 20)
+    assert "n_steps" in out.sample_stats or "num_steps" in out.sample_stats
 
-    out2 = run_nuts(
-        backend="numpyro_model",
-        model_fn=model,
-        init_values={"theta": 0.1},
-        num_warmup=10,
-        num_samples=20,
-        seed=0,
+
+def test_run_numpyro_model_nuts_init_params_and_chain_method():
+    numpyro = pytest.importorskip("numpyro")
+
+    def model():
+        numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+
+    out = run_numpyro_model_nuts(
+        model,
+        init_params={"theta": jnp.asarray([[0.1], [-0.1]], dtype=jnp.float64)},
+        num_warmup=5,
+        num_samples=8,
+        num_chains=2,
+        chain_method="sequential",
+        seed=7,
         progress_bar=False,
     )
-    assert isinstance(out2, az.InferenceData)
-    assert out2.attrs.get("backend") == "numpyro_model"
+    assert tuple(out.posterior["theta"].shape[:2]) == (2, 8)
+    assert tuple(out.sample_stats["acceptance_rate"].shape) == (2, 8)
+
+
+def test_run_numpyro_model_nuts_rejects_invalid_num_chains():
+    numpyro = pytest.importorskip("numpyro")
+
+    def model():
+        numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+
+    with pytest.raises(ValueError, match="num_chains must be positive"):
+        run_numpyro_model_nuts(
+            model,
+            num_warmup=5,
+            num_samples=8,
+            num_chains=0,
+            seed=7,
+            progress_bar=False,
+        )

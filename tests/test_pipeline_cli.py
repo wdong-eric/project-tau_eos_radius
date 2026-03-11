@@ -23,8 +23,6 @@ def _required_runtime_args(*, seed: int = 0, num_samples: int = 20) -> list[str]
     return [
         "--numeric_impl",
         "jax",
-        "--nuts_backend",
-        "numpyro",
         "--num_warmup",
         "10",
         "--num_samples",
@@ -144,7 +142,6 @@ def test_cli_src_config_order_last_wins(tmp_path: Path):
         (
             f"[data_spec]\nparfile = {par}\ntimfile = {tim}\nnumeric_impl = jax\n"
             "[sampler_config]\n"
-            "nuts_backend = numpyro\n"
             "num_warmup = 10\n"
             "num_samples = 20\n"
             "num_chains = 1\n"
@@ -193,8 +190,6 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
             "77",
             "--numeric_impl",
             "jax",
-            "--nuts_backend",
-            "numpyro",
             "--num_warmup",
             "10",
             "--num_chains",

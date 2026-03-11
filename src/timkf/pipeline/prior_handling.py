@@ -42,7 +42,7 @@ def _split_prior_specs(
 
 
 def get_sampled_param_names(prior_specs: dict[str, PriorSpec]) -> tuple[str, ...]:
-    """Return sampled parameter names in the vector order used by logdensity."""
+    """Return sampled parameter names (non-delta priors)."""
     sampled, _ = _split_prior_specs(prior_specs)
     return sampled
 
@@ -193,40 +193,74 @@ def sample_initial_position(
     return np.asarray(x0, dtype=np.float64)
 
 
-def make_logdensity_fn(
+def make_numpyro_model_fn(
     *,
     prior_specs: dict[str, PriorSpec],
     loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
     transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]] | None = None,
-    prior_regularizer_fn: Callable[
+    weak_prior_regularizer_fn: Callable[
         [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
     ]
     | None = None,
-):
-    """Build a JAX logdensity(theta) from prior specs + user loglike callback.
+) -> Callable[[], None]:
+    """Build a NumPyro model with named sample sites from prior specs.
 
-    ``loglike_fn`` receives a parameter dictionary and should return scalar log-likelihood.
-    Non-delta priors are sampled and delta priors are fixed automatically.
-    ``transform_fn`` optionally maps latent-space dict -> physical-space dict.
-    The latent-space dict contains both sampled values and delta/fixed values,
-    with sampled values taking precedence on key collisions.
-    ``prior_regularizer_fn`` optionally adds extra prior terms and receives:
-    - sampled-space dict
-    - transformed/final parameter dict passed to ``loglike_fn``
+    Behavior:
+    - One `numpyro.sample(name, dist)` per non-delta prior.
+    - Delta priors are injected as fixed values.
+    - Optionally applies `transform_fn` before likelihood evaluation.
+    - Adds `numpyro.factor("loglike", ...)` for likelihood.
+    - Emits deterministic `theta` in sampled-parameter order for downstream
+      vector-style diagnostics compatibility.
     """
     sampled_param_names, fixed = _split_prior_specs(prior_specs)
-    log_prior = make_log_prior_fn(prior_specs)
+    sampled_specs = {name: prior_specs[name] for name in sampled_param_names}
 
-    def _logdensity(theta: jnp.ndarray) -> jnp.ndarray:
-        x = jnp.asarray(theta, dtype=jnp.float64)
-        sampled = {name: x[i] for i, name in enumerate(sampled_param_names)}
+    def _model():
+        import numpyro
+        import numpyro.distributions as dist
+
+        sampled: dict[str, jnp.ndarray] = {}
+        for name in sampled_param_names:
+            spec = sampled_specs[name]
+            if spec.kind == "uniform":
+                sampled[name] = numpyro.sample(
+                    name,
+                    dist.Uniform(
+                        jnp.asarray(spec.low, dtype=jnp.float64),
+                        jnp.asarray(spec.high, dtype=jnp.float64),
+                    ),
+                )
+            elif spec.kind == "loguniform":
+                sampled[name] = numpyro.sample(
+                    name,
+                    dist.LogUniform(
+                        jnp.asarray(spec.low, dtype=jnp.float64),
+                        jnp.asarray(spec.high, dtype=jnp.float64),
+                    ),
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported sampled prior kind '{spec.kind}' for '{name}'. "
+                    "Expected uniform or loguniform."
+                )
+
         latent = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in fixed.items()}
         latent.update(sampled)
         params = latent if transform_fn is None else transform_fn(latent)
-        lp = log_prior(x)
-        if prior_regularizer_fn is not None:
-            lp = lp + jnp.asarray(prior_regularizer_fn(sampled, params), dtype=jnp.float64)
-        ll = jnp.asarray(loglike_fn(params), dtype=jnp.float64)
-        return jnp.where(jnp.isfinite(lp), lp + ll, jnp.array(-jnp.inf, dtype=jnp.float64))
 
-    return _logdensity
+        if sampled_param_names:
+            theta = jnp.stack(
+                [jnp.asarray(sampled[name], dtype=jnp.float64) for name in sampled_param_names]
+            )
+        else:
+            theta = jnp.zeros((0,), dtype=jnp.float64)
+        numpyro.deterministic("theta", theta)
+
+        if weak_prior_regularizer_fn is not None:
+            pr = jnp.asarray(weak_prior_regularizer_fn(sampled, params), dtype=jnp.float64)
+            numpyro.factor("prior_reg", pr)
+        ll = jnp.asarray(loglike_fn(params), dtype=jnp.float64)
+        numpyro.factor("loglike", ll)
+
+    return _model

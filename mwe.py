@@ -16,6 +16,7 @@ from timkf.pipeline import (
 )
 from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
 from timkf.kalman import KalmanFilterStandard
+from timkf.sampling import format_nuts_diagnostics_summary
 from timkf.diagnostics import (
     load_saved_idata,
     make_cornerplot,
@@ -138,7 +139,7 @@ def main():
     kf = KalmanFilterStandard(model)
 
     # ------------------------------------------------------------------
-    # 3) Prior setup + logdensity
+    # 3) Prior setup + NumPyro model_fn
     # ------------------------------------------------------------------
     # Priors should be stable across reruns for the same run config.
     # Only bootstrap-write priors when none exist yet.
@@ -173,7 +174,7 @@ def main():
     def loglike_fn(params: dict):
         return jnp.asarray(kf.get_likelihood(params))
 
-    logdensity_fn = runner.build_logdensity(
+    model_fn = runner.build_numpyro_model(
         loglike_fn=loglike_fn, transform_fn=transform_fn
     )
     sampled_names = runner.get_sampled_param_names()
@@ -181,11 +182,10 @@ def main():
     num_samples = cfg.getint("sampler_config", "num_samples")
     num_chains = cfg.getint("sampler_config", "num_chains")
     seed = cfg.getint("sampler_config", "seed")
-    nuts_backend = cfg.get("sampler_config", "nuts_backend")
     chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
 
     rng = np.random.default_rng(seed)
-    if nuts_backend == "numpyro" and num_chains > 1:
+    if num_chains > 1:
         x0 = np.stack(
             [runner.draw_initial_position(rng) for _ in range(num_chains)],
             axis=0,
@@ -226,22 +226,27 @@ def main():
     # ------------------------------------------------------------------
     # 4) Run NUTS
     # ------------------------------------------------------------------
+    if x0.ndim == 1:
+        init_values = {name: x0[i] for i, name in enumerate(sampled_names)}
+    else:
+        init_values = {name: x0[:, i] for i, name in enumerate(sampled_names)}
+
     idata = runner.run_nuts(
-        logdensity_fn=logdensity_fn,
-        initial_position=x0,
-        backend=nuts_backend,
         num_warmup=num_warmup,
         num_samples=num_samples,
         num_chains=num_chains,
         seed=seed,
         chain_method=chain_method,
-        sampled_names=sampled_names,
+        model_fn=model_fn,
+        init_values=init_values,
+        progress_bar=True,
     )
 
     samples_2d = idata_theta_to_2d(idata, expected_names=list(sampled_names))
-    print("NUTS backend:", idata.attrs.get("backend", nuts_backend))
+    print("NUTS backend:", idata.attrs.get("backend", "numpyro"))
     print("Posterior theta shape:", tuple(idata.posterior["theta"].shape))
     print("Flattened samples shape:", samples_2d.shape)
+    print(format_nuts_diagnostics_summary(idata))
     idata.to_netcdf(f"{pcli.args.out_directory}/samples.nc")
 
     # quick posterior summary

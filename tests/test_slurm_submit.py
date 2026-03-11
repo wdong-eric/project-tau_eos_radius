@@ -105,7 +105,7 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
     assert cfg.num_chains == 4
 
     cmd = slurm_pipe.build_analysis_command(cfg)
-    assert "--nuts_backend numpyro" in cmd
+    assert "--nuts_backend" not in cmd
     assert "--num_chains 4" in cmd
     assert f"--parfile {str(par)}" in cmd
     assert f"--timfile {str(tim)}" in cmd

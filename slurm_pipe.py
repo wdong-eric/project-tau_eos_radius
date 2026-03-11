@@ -262,8 +262,6 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         shlex.quote(cfg.out_directory),
         "--tag",
         shlex.quote(cfg.tag),
-        "--nuts_backend",
-        "numpyro",
         "--num_warmup",
         str(cfg.num_warmup),
         "--num_samples",
