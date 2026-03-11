@@ -62,11 +62,6 @@ class JaxKalmanFilterBasics:
         ll = self.log_likelihood_numpyType(res, S, jnp.sum(jnp.abs(y) > 0))
         return x_est, P_est, ll, (res, S, K)
 
-    def log_likelihood_numpyType_scalar(self, res, S):
-        log_like = -0.5 * (jnp.log(S) + res**2 / S + jnp.log(2 * jnp.pi))
-        # log_like might be a scalar or (1,)
-        return jnp.squeeze(log_like)
-
     def log_likelihood_numpyType(self, res, S, dim_y):
         log_like = -0.5 * (
             # log determinant is more stable than log of determinant
