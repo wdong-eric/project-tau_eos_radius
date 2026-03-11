@@ -7,6 +7,8 @@ import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 import corner
 
+from timkf.kalman import KalmanFilterStandard
+
 
 def idata_theta_to_2d(
     idata: az.InferenceData, *, expected_names: list[str] | None = None
@@ -277,12 +279,10 @@ def make_cornerplot(
 
 def make_state_diagnostic_plot(
     *,
-    kf,
     model,
     times_epoch_sec,
     idata: az.InferenceData,
     sampled_names: list[str],
-    transform_fn,
     fixed_params: dict[str, float],
     out_path: str,
     point: str = "median",
@@ -298,20 +298,15 @@ def make_state_diagnostic_plot(
             f"Unsupported point estimator '{point}'. Use 'median' or 'mean'."
         )
 
-    sample_point = {name: point_values[i] for i, name in enumerate(sampled_names)}
-    sample_point.update(fixed_params)
-    params_point = transform_fn(sample_point)
-    params_point = {k: v if np.ndim(v) == 0 else v for k, v in params_point.items()}
-    params_point["obs_mode"] = "ragged"
+    params_point = {name: point_values[i] for i, name in enumerate(sampled_names)}
+    params_point.update(fixed_params)
 
-    states_point = kf.get_states(params_point)
-    if model.observation_series is None:
-        raise RuntimeError(
-            "Expected ragged observation series for plotting. "
-            "Set params['obs_mode'] = 'ragged' before get_states."
-        )
+    prepared = model.prepare(params_point)
+    states_point = KalmanFilterStandard(prepared).get_states()
+    obs_dims = np.asarray(prepared.obs_dim_by_epoch, dtype=np.int32)
+    y_dense = np.asarray(prepared.y, dtype=np.float64)
+    obs_by_epoch = [y_dense[idx, :m_t] for idx, m_t in enumerate(obs_dims)]
 
-    obs_by_epoch = [ep.y for ep in model.observation_series.epochs]
     plot_phase_omgc_dm_diagnostics(
         times_epoch_sec=times_epoch_sec,
         obs_by_epoch=obs_by_epoch,

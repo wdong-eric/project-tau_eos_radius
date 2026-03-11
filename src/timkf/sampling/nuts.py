@@ -176,9 +176,16 @@ def run_numpyro_model_nuts(
     )
     mcmc.print_summary()
 
+    sampled_param_names = tuple(
+        getattr(model_fn, "_timkf_sampled_param_names", tuple())
+    )
+    coords = {"param": list(sampled_param_names)} if sampled_param_names else None
+    dims = {"theta": ["param"]} if sampled_param_names else None
     idata = az.from_numpyro(
         mcmc,
         log_likelihood=False,
+        coords=coords,
+        dims=dims,
     )
     out = _normalize_numpyro_model_idata(idata)
     out.attrs["nuts_diagnostics"] = summarize_nuts_diagnostics(out)

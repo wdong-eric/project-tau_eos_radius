@@ -1,22 +1,19 @@
-from .series import EpochObservation, ObservationSeries
 from .builders import (
-    PhaseDMObservationTemplate,
-    KFStaticPack,
-    prepare_phase_dm_observation_template,
-    make_phase_dm_static_pack,
-    materialize_phase_dm_observation_series,
-    materialize_phase_dm_observation_dense,
-    build_phase_dm_observation_series,
+    PADDED_R_DIAG,
+    PhaseDMObservationDenseCache,
+    materialize_R_dense,
+    prepare_phase_dm_observation_dense_cache,
+    unpack_dense_epochs,
+    as_epoch_vectors,
 )
 
 __all__ = [
-    "EpochObservation",
-    "ObservationSeries",
+    "PADDED_R_DIAG",
+    "PhaseDMObservationDenseCache",
     "PhaseDMObservationTemplate",
-    "KFStaticPack",
-    "prepare_phase_dm_observation_template",
     "make_phase_dm_static_pack",
-    "materialize_phase_dm_observation_series",
-    "materialize_phase_dm_observation_dense",
-    "build_phase_dm_observation_series",
+    "materialize_R_dense",
+    "prepare_phase_dm_observation_dense_cache",
+    "unpack_dense_epochs",
+    "as_epoch_vectors",
 ]

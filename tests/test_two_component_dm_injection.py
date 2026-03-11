@@ -28,14 +28,16 @@ def test_two_component_dm_injection_smoke():
     true_params = {
         "tau": 25.0,
         "lag": 2.5e-3,
-        "omgc_dot": -1e-10,
+        "delta_omgc_dot": -1e-10,
         "ratio": 8.0,
         "Qc": 2e-24,
         "Qs": 1e-24,
         "Qdm": 5e-8,
-        "omgc_0": 120.02,
-        "phic_0": 0.2,
-        "phis_0": 0.2,
+        "delta_omgc_0": 0.02,
+        "delta_phic_0": 0.2,
+        "delta_phis_0": 0.2,
+        "delta_omgs_0": 0.0,
+        "delta_dm_0": 0.0,
         "EFAC": 1.0,
         "EQUAD": 0.0,
         "jitter": 0.0,
@@ -46,7 +48,7 @@ def test_two_component_dm_injection_smoke():
         nu_ep_MHz=nu_ep,
         measurement_cov_diag=var_diag,
         model_config=cfg,
-        params={**true_params, "obs_mode": "ragged"},
+        params=true_params,
         seed=20260303,
     )
 
@@ -58,11 +60,12 @@ def test_two_component_dm_injection_smoke():
         measurement_cov_diag=var_diag,
         nu_ep_MHz=nu_ep,
     )
-    kf = KalmanFilterStandard(model)
-    ll = kf.get_likelihood(true_params)
+    prepared = model.prepare(true_params)
+    kf = KalmanFilterStandard(prepared)
+    ll = kf.get_likelihood()
     assert np.isfinite(float(ll))
 
-    states = kf.get_states(true_params)
+    states = kf.get_states()
     dm_filt = np.asarray(states.x_filt)[:, 4]
     dm_true = np.asarray(sim["x_true"][1:, 4])
     corr = np.corrcoef(dm_filt, dm_true)[0, 1]

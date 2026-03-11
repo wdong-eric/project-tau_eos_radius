@@ -8,11 +8,10 @@ built in ``timkf.observations.builders``.
 import numpy as np
 from numpy.polynomial.polynomial import polyval
 from timkf import NP_LONGDOUBLE_TYPE
-from ....base import ModelConfig
 
 
 class NumpyTwoComponentPhaseWithDM:
-    def __init__(self, model_config: ModelConfig):
+    def __init__(self):
         self.dtype = NP_LONGDOUBLE_TYPE
         self.highest_leading_order: int = 3
         # this is set by knowing np.finfo(np.float64).eps ~ 1e-16 and our leading order is x^3
@@ -21,48 +20,29 @@ class NumpyTwoComponentPhaseWithDM:
             np.log10((np.finfo(self.dtype).eps) ** (1 / self.highest_leading_order))
         )  # float64 -> 1e-5
 
-        self.Omega_ref = (
-            model_config.Omega_ref if model_config.Omega_ref is not None else 0
-        )
-        self.Omega_dot_ref = model_config.Omega_dot_ref
-
     @staticmethod
-    def param_map(params: dict):
-        TAU, LAG, OMGC_DOT = (
-            params["tau"],
-            params["lag"],
-            params["omgc_dot"],
-        )
-        RATIO = params["ratio"] if "ratio" in params else (1 / params["xs"] - 1)
-
-        taus = (1 + RATIO) * TAU
-        tauc = (1 + RATIO) / RATIO * TAU
-        Nc = OMGC_DOT + RATIO / (1 + RATIO) * LAG / TAU
-        Ns = OMGC_DOT - LAG / TAU * (1 + RATIO) ** -1
-        Qc = params["Qc"]
-        Qs = (
-            params["Qs"]
-            if "Qs" in params
-            else Qc * ((1 / params["tauprime"] ** 2) - (1 / taus**2)) * tauc**2
-        )
+    def param_map(tau, lag, d_omgc_dot, ratio):
+        """Map physical parameters to Kalman parameters. d_omgc_dot is the residual of <Omega_dot> - Omega_dot_ref."""
+        taus = (1 + ratio) * tau
+        tauc = (1 + ratio) / ratio * tau
+        Nc = d_omgc_dot + ratio / (1 + ratio) * lag / tau
+        Ns = d_omgc_dot - lag / tau * (1 + ratio) ** -1
 
         return (
             NP_LONGDOUBLE_TYPE(tauc),
             NP_LONGDOUBLE_TYPE(taus),
-            NP_LONGDOUBLE_TYPE(Qc),
-            NP_LONGDOUBLE_TYPE(Qs),
             NP_LONGDOUBLE_TYPE(Nc),
             NP_LONGDOUBLE_TYPE(Ns),
         )
 
-    def initialise_KFmatricesFQB(self, params, dts):
+    def initialise_KFmatricesFQB(self, tau, lag, d_omgc_dot, ratio, dts, Qc, Qs):
         """
         Initialise Kalman matrices: F, Q, B.
         """
-        tauc, taus, Qc, Qs, Nc, Ns = self.param_map(params)
+        tauc, taus, Nc, Ns = self.param_map(tau, lag, d_omgc_dot, ratio)
 
         dts = np.asarray(dts, dtype=self.dtype)
-        self.dts_tau = dts / NP_LONGDOUBLE_TYPE(params["tau"])
+        self.dts_tau = dts / NP_LONGDOUBLE_TYPE(tau)
         self.decay_m1 = np.expm1(-self.dts_tau, dtype=self.dtype)
         self.decay = self.decay_m1 + 1
         assert (-self.decay_m1 >= 0).all(), (
@@ -77,21 +57,19 @@ class NumpyTwoComponentPhaseWithDM:
 
         return F, Q, B
 
-    def initial_state_guess(self, params: dict, measurement_R, dt_av):
+    def initial_state_guess(
+        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, nu_ep_MHz
+    ):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
         """
-        tauc, taus, _, _, Nc, Ns = self.param_map(params)
-        lag = (tauc * taus / (tauc + taus)) * (Nc - Ns)
-        phic_0 = self.dtype(params.get("phic_0"))
-        phis_0 = self.dtype(params.get("phis_0"))
-        omgc_0 = self.dtype(params["omgc_0"])
-        omgs_0 = (
-            omgc_0 - lag if params.get("omgs_0", None) is None else params["omgs_0"]
-        )
-        # when not residualised, Omega_ref = 0
-        omgc_0 = omgc_0 - self.Omega_ref
-        omgs_0 = omgs_0 - self.Omega_ref
+        d_phic0 = NP_LONGDOUBLE_TYPE(d_phic0)
+        d_phis0 = NP_LONGDOUBLE_TYPE(d_phis0)
+        d_omgc0 = NP_LONGDOUBLE_TYPE(d_omgc0)
+        d_omgs0 = NP_LONGDOUBLE_TYPE(d_omgs0)
+        d_dm0 = NP_LONGDOUBLE_TYPE(d_dm0)
+        d_omgc0 = NP_LONGDOUBLE_TYPE(d_omgc0)
+        d_omgs0 = NP_LONGDOUBLE_TYPE(d_omgs0)
 
         phase_cov_arr = np.asarray(measurement_R, dtype=self.dtype)
         if phase_cov_arr.ndim == 0:
@@ -101,10 +79,9 @@ class NumpyTwoComponentPhaseWithDM:
         else:
             phase_cov = phase_cov_arr[0, 0]
         freq_cov = phase_cov / (dt_av) ** 2
+        dm_cov = phase_cov / (dt_av * nu_ep_MHz) ** 2
 
-        dm_0 = self.dtype(params.get("dm_0", 0.0))
-        dm_cov = self.dtype(params.get("dm_cov_0", phase_cov))
-        X0 = np.array([phic_0, phis_0, omgc_0, omgs_0, dm_0], dtype=self.dtype)
+        X0 = np.array([d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0], dtype=self.dtype)
         P0 = np.diagflat([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov]).astype(
             self.dtype
         )
@@ -236,8 +213,6 @@ class NumpyTwoComponentPhaseWithDM:
         tau = (tauc * taus) / (tauc + taus)
         Na = (Nc - Ns) / (tauc + taus)
         Nb = (tauc * Nc + taus * Ns) / (tauc + taus)
-        if self.Omega_dot_ref is not None:
-            Nb = Nb - self.Omega_dot_ref
 
         # assign variable names for convenience (remove self. prefix)
         dts_tau = self.dts_tau

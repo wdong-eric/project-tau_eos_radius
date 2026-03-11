@@ -8,7 +8,6 @@ built in ``timkf.observations.builders``.
 import jax
 from jax.numpy import finfo, float64, array, asarray
 from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, where
-from ....base import ModelConfig
 
 jax.config.update("jax_enable_x64", True)
 
@@ -24,8 +23,7 @@ jax.config.update("jax_enable_x64", True)
 
 
 class JaxTwoComponentPhaseWithDM:
-    def __init__(self, model_config: ModelConfig):
-        self.model_config = model_config
+    def __init__(self):
         self.basic_setup()
 
     def basic_setup(self):
@@ -37,50 +35,24 @@ class JaxTwoComponentPhaseWithDM:
             log10((finfo(self.dtype).eps) ** (1 / self.highest_leading_order))
         )  # float64 -> 1e-5
 
-        if self.model_config.Omega_ref is None:
-            raise NotImplementedError(
-                "Omega_ref cannot be None for JaxTwoComponentPhaseWithDM"
-            )
-        self.Omega_ref = self.model_config.Omega_ref
-        self.Omega_dot_ref = self.model_config.Omega_dot_ref
-
     @staticmethod
-    def param_map(params: dict):
-        TAU, LAG, OMGC_DOT = (
-            params["tau"],
-            params["lag"],
-            params["omgc_dot"],
-        )
-        RATIO = params["ratio"] if "ratio" in params else (1 / params["xs"] - 1)
+    def param_map(tau, lag, d_omgc_dot, ratio):
+        """Map physical parameters to Kalman parameters. d_omgc_dot is the residual of <Omega_dot> - Omega_dot_ref."""
+        taus = (1 + ratio) * tau
+        tauc = (1 + ratio) / ratio * tau
+        Nc = d_omgc_dot + ratio / (1 + ratio) * lag / tau
+        Ns = d_omgc_dot - lag / tau * (1 + ratio) ** -1
 
-        taus = (1 + RATIO) * TAU
-        tauc = (1 + RATIO) / RATIO * TAU
-        Nc = OMGC_DOT + RATIO / (1 + RATIO) * LAG / TAU
-        Ns = OMGC_DOT - LAG / TAU * (1 + RATIO) ** -1
-        Qc = params["Qc"]
-        Qs = (
-            params["Qs"]
-            if "Qs" in params
-            else Qc * ((1 / params["tauprime"] ** 2) - (1 / taus**2)) * tauc**2
-        )
+        return (float64(tauc), float64(taus), float64(Nc), float64(Ns))
 
-        return (
-            float64(tauc),
-            float64(taus),
-            float64(Qc),
-            float64(Qs),
-            float64(Nc),
-            float64(Ns),
-        )
-
-    def initialise_KFmatricesFQB(self, params, dts):
+    def initialise_KFmatricesFQB(self, tau, lag, d_omgc_dot, ratio, dts, Qc, Qs):
         """
         Initialise Kalman matrices: F, Q, B.
         """
-        tauc, taus, Qc, Qs, Nc, Ns = self.param_map(params)
+        tauc, taus, Nc, Ns = self.param_map(tau, lag, d_omgc_dot, ratio)
 
         dts = asarray(dts, dtype=self.dtype)
-        self.dts_tau = dts / float64(params["tau"])
+        self.dts_tau = dts / float64(tau)
         # jnp.expm1 does not support dtype specification, make sure the input is already in dtype
         self.decay_m1 = expm1(-self.dts_tau)
         self.decay = self.decay_m1 + 1
@@ -97,21 +69,21 @@ class JaxTwoComponentPhaseWithDM:
 
         return F, Q, B
 
-    def initial_state_guess(self, params: dict, measurement_R, dt_av):
+    def initial_state_guess(
+        self, d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, nu_ep_MHz
+    ):
         """
         Initial states and covariances guess for Kalman filter input: x0, P0.
+        Note that by default we keep track of the residual states.
         """
-        tauc, taus, _, _, Nc, Ns = self.param_map(params)
-        lag = (tauc * taus / (tauc + taus)) * (Nc - Ns)
-        phic_0 = self.dtype(params.get("phic_0"))
-        phis_0 = self.dtype(params.get("phis_0"))
-        omgc_0 = self.dtype(params["omgc_0"])
-        omgs_0 = (
-            omgc_0 - lag if params.get("omgs_0", None) is None else params["omgs_0"]
-        )
-        # when not residualised, Omega_ref = 0
-        omgc_0 = omgc_0 - self.Omega_ref
-        omgs_0 = omgs_0 - self.Omega_ref
+        d_phic0 = self.dtype(d_phic0)
+        d_phis0 = self.dtype(d_phis0)
+        d_omgc0 = self.dtype(d_omgc0)
+        d_omgs0 = self.dtype(d_omgs0)
+        d_dm0 = self.dtype(d_dm0)
+        d_omgc0 = self.dtype(d_omgc0)
+        d_omgs0 = self.dtype(d_omgs0)
+        nu_ep_MHz = self.dtype(nu_ep_MHz)
 
         phase_cov_arr = asarray(measurement_R, dtype=self.dtype)
         if phase_cov_arr.ndim == 0:
@@ -121,10 +93,9 @@ class JaxTwoComponentPhaseWithDM:
         else:
             phase_cov = phase_cov_arr[0, 0]
         freq_cov = phase_cov / (dt_av) ** 2
+        dm_cov = phase_cov / (dt_av * nu_ep_MHz) ** 2
 
-        dm_0 = self.dtype(params.get("dm_0", 0.0))
-        dm_cov = self.dtype(params.get("dm_cov_0", phase_cov))
-        X0 = array([phic_0, phis_0, omgc_0, omgs_0, dm_0], dtype=self.dtype)
+        X0 = array([d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0], dtype=self.dtype)
         P0 = diagflat(
             array([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov], dtype=self.dtype)
         )
@@ -281,8 +252,6 @@ class JaxTwoComponentPhaseWithDM:
         tau = (tauc * taus) / (tauc + taus)
         Na = (Nc - Ns) / (tauc + taus)
         Nb = (tauc * Nc + taus * Ns) / (tauc + taus)
-        if self.Omega_dot_ref is not None:
-            Nb = Nb - self.Omega_dot_ref
 
         # assign variable names for convenience (remove self. prefix)
         dts_tau = self.dts_tau

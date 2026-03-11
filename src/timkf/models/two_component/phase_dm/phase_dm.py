@@ -1,160 +1,147 @@
-import numpy as np
-import jax.numpy as jnp
+from __future__ import annotations
 
-from ...base import ModelConfig
+import jax.numpy as jnp
+import numpy as np
+
+from ....kalman.kalman import PreparedKFInputs
 from ....observations import (
-    prepare_phase_dm_observation_template,
-    materialize_phase_dm_observation_series,
-    materialize_phase_dm_observation_dense,
+    materialize_R_dense,
+    prepare_phase_dm_observation_dense_cache,
+    as_epoch_vectors,
 )
-from .numerics.numpy_impl import NumpyTwoComponentPhaseWithDM
 from .numerics.jax_impl import JaxTwoComponentPhaseWithDM
+from .numerics.numpy_impl import NumpyTwoComponentPhaseWithDM
 
 
 class TwoComponentPhaseModelWithDM:
-    """Two-component timing model with a DM state and epoch-local multiband observations.
-
-    States: [phi_c, phi_s, Omega_c, Omega_s, DM]^T.
+    """Two-component timing model with dense multiband DM observations.
+    States: [δphi_c, δphi_s, δOmega_c, δOmega_s, δDM]^T, i.e. residualised phase and DM components.
+    omega_ref must be provided for DM measurement mapping
     """
 
     N_STATES = 5
 
     def __init__(
         self,
-        model_config: ModelConfig,
         times,
         data,
         measurement_cov_diag,
         *,
-        nu_ep_MHz=None,
+        nu_ep_MHz,
+        omega_ref,
+        numeric_impl="jax",
     ):
-        # Model numerics (numpy/jax) controls dynamics evaluation only.
-        # Observation construction is backend-agnostic and kept in NumPy.
-        self.config = model_config
-        self.numeric_impl = model_config.numeric_impl
-
+        self.numeric_impl = numeric_impl
         if self.numeric_impl == "numpy":
-            self.impl = NumpyTwoComponentPhaseWithDM(model_config)
+            self.impl = NumpyTwoComponentPhaseWithDM()
+            self.op_dtype = np.float64
+            self.asarray = np.asarray
         elif self.numeric_impl == "jax":
-            self.impl = JaxTwoComponentPhaseWithDM(model_config)
+            self.impl = JaxTwoComponentPhaseWithDM()
+            self.op_dtype = jnp.float64
+            self.asarray = jnp.asarray
         else:
             raise ValueError(
-                "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy','jax'}"
+                "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy', 'jax'}"
             )
 
-        self.times = np.asarray(times, dtype=np.float64)
-        self.data = data
-        self.R_orig = measurement_cov_diag
-        self.nu_ep_MHz = nu_ep_MHz
-
-        self.dts = np.diff(self.times)
-        self.T_obs = self.times[-1] - self.times[0]
-        self.n_obs = len(self.times)
+        self.times = self.asarray(times, dtype=self.op_dtype).reshape(-1)
+        if self.times.ndim != 1 or self.times.size < 2:
+            raise ValueError("times must be a 1D array with at least two epochs")
+        self.dts = self.asarray(np.diff(self.times))
+        self.T_obs = self.op_dtype(self.times[-1] - self.times[0])
+        self.n_obs = int(self.times.size)
         self.n_states = self.N_STATES
+        self.omega_ref = self.op_dtype(omega_ref)
 
-        if not self.config.IS_RESIDUAL and (
-            self.config.subtract_linear_trend or self.config.subtract_quadratic_trend
-        ):
-            self._residualise_data()
+        data_ready = as_epoch_vectors(data)
+        noise_ready = as_epoch_vectors(measurement_cov_diag)
+        nu_ready = as_epoch_vectors(nu_ep_MHz)
+        if len(data_ready) != self.n_obs:
+            raise ValueError("data must contain one epoch vector per entry in times")
 
-        self._ensure_valid_dtype()
-        self._obs_template = self._build_observation_template(self.nu_ep_MHz)
-
-    def _build_observation_template(self, nu_ep_MHz):
-        if nu_ep_MHz is None:
-            raise ValueError("nu_ep_MHz must be provided for DM observation mapping")
-        if self.config.Omega_ref is None:
-            raise ValueError("Omega_ref must be provided for DM measurement mapping")
-        return prepare_phase_dm_observation_template(
-            self.data,
-            self.R_orig,
-            nu_ep_MHz,
-            omega_ref=self.config.Omega_ref,
+        self._nu0 = float(np.mean(nu_ready[0]))
+        self._obs_dense_cache = prepare_phase_dm_observation_dense_cache(
+            data_ready,
+            noise_ready,
+            nu_ready,
+            omega_ref=self.omega_ref,
             n_states=self.n_states,
+            backend=self.numeric_impl,
         )
+        if self._obs_dense_cache.y_dense.shape[0] != self.n_obs:
+            raise ValueError("Observation template must match the number of epochs")
 
-    def _prepare_KF_essentials(self, params: dict):
-        """Build the full Kalman inputs for one parameter proposal.
+        self._last_dyn_key = None
+        self._last_noise_key = None
+        self._last_init_key = None
+        self._cached_F = None
+        self._cached_Q = None
+        self._cached_B = None
+        self._cached_R_dense = None
+        self._cached_x0 = None
+        self._cached_P0 = None
+        self._cache_counters = {
+            "dynamics_rebuild": 0,
+            "noise_rebuild": 0,
+            "init_rebuild": 0,
+        }
 
-        This method is the model/KF contract consumed by ``KalmanFilterStandard``.
-        It performs three explicit steps:
-        1) dynamics (F/Q/B) from backend numerics,
-        2) epoch-local multiband observations (y/H/R) from the observation builder,
-        3) initial-state guess (x0/P0).
-        """
-        # 2C dynamics from implementation
-        F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(params, self.dts)
-        self.F, self.Q, self.B = self._augment_2c_dynamics_with_dm(
-            F_2c, Q_2c, B_2c, params
+    def get_cache_counters(self) -> dict[str, int]:
+        return dict(self._cache_counters)
+
+    def prepare(self, params: dict) -> PreparedKFInputs:
+        tau = params["tau"]
+        lag = params["lag"]
+        d_omgc_dot = params["delta_omgc_dot"]
+        ratio = params["ratio"]
+        Qc = params["Qc"]
+        Qs = params["Qs"]
+        Qdm = params["Qdm"]
+
+        F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(
+            tau, lag, d_omgc_dot, ratio, self.dts, Qc, Qs
         )
+        F, Q, B = self._augment_2c_dynamics_with_dm(F_2c, Q_2c, B_2c, Qdm)
 
         # Epoch-local multiband observation model (ragged-safe)
-        efac = params.get("EFAC", 1.0)
-        equad = params.get("EQUAD", 0.0)
-        jitter = params.get("jitter", None)
-        nu_ep_MHz = params.get("nu_ep_MHz", self.nu_ep_MHz)
-        if nu_ep_MHz is not self.nu_ep_MHz:
-            obs_template = self._build_observation_template(nu_ep_MHz)
-        else:
-            obs_template = self._obs_template
+        R_dense = materialize_R_dense(
+            self._obs_dense_cache,
+            efac=params["EFAC"],
+            equad=params["EQUAD"],
+            jitter=params["jitter"],
+        )
 
-        obs_mode = params.get("obs_mode", "auto")
-        if obs_mode == "auto":
-            # Hybrid default:
-            # - sampler-friendly fixed-shape observations for jax,
-            # - ragged observations for numpy/debug path.
-            obs_mode = "dense_sampler" if self.numeric_impl == "jax" else "ragged"
+        m0 = int(self._obs_dense_cache.obs_dim_by_epoch[0])
+        r00 = self.asarray(R_dense[0, :m0, :m0], dtype=self.op_dtype)
 
-        self.observation_dense = None
-        if obs_mode == "dense_sampler":
-            y_dense, H_dense, R_dense = materialize_phase_dm_observation_dense(
-                obs_template,
-                efac=efac,
-                equad=equad,
-                jitter=jitter,
-                backend="jax" if self.numeric_impl == "jax" else "numpy",
-            )
-            self.observation_series = None
-            self.observation_dense = {"y": y_dense, "H": H_dense, "R": R_dense}
-            self.data = y_dense
-            self.H = H_dense
-            self.R = R_dense
-            first_obs = y_dense[0]
-        elif obs_mode == "ragged":
-            self.observation_series = materialize_phase_dm_observation_series(
-                obs_template,
-                efac=efac,
-                equad=equad,
-                jitter=jitter,
-            )
-            # Keep dense compatibility fields for callers that still inspect model.H/R/data.
-            self.data = [ep.y for ep in self.observation_series.epochs]
-            self.H = [ep.H for ep in self.observation_series.epochs]
-            self.R = [ep.R for ep in self.observation_series.epochs]
-            first_obs = self.observation_series.epochs[0].y
-        else:
-            raise ValueError(
-                "obs_mode must be one of {'auto', 'dense_sampler', 'ragged'}"
-            )
+        x0, P0 = self.impl.initial_state_guess(
+            params["delta_phic_0"],
+            params["delta_phis_0"],
+            params["delta_omgc_0"],
+            params["delta_omgs_0"],
+            params["delta_dm_0"],
+            r00,
+            self.T_obs / self.n_obs,
+            self._nu0,
+        )
 
-        if params.get("phic_0", None) is None:
-            params["phic_0"] = first_obs[0]
-        if params.get("phis_0", None) is None:
-            params["phis_0"] = first_obs[0]
+        return PreparedKFInputs(
+            numeric_impl=self.numeric_impl,
+            y=self._obs_dense_cache.y_dense,
+            H=self._obs_dense_cache.H_dense,
+            R=R_dense,
+            F=F,
+            B=B,
+            Q=Q,
+            x0=x0,
+            P0=P0,
+            mask=self._obs_dense_cache.mask_dense,
+            obs_dim_by_epoch=self._obs_dense_cache.obs_dim_by_epoch,
+        )
 
-        dt_av = self.T_obs / self.n_obs
-        self.x0, self.P0 = self.impl.initial_state_guess(params, self.R[0], dt_av)
-
-    def _augment_2c_dynamics_with_dm(self, F_2c, Q_2c, B_2c, params):
-        """Promote 4-state two-component dynamics to 5 states by adding DM.
-
-        DM is currently modeled as a random walk:
-        - F_dm = 1
-        - B_dm = 0
-        - Q_dm = Qdm * dt
-        """
+    def _augment_2c_dynamics_with_dm(self, F_2c, Q_2c, B_2c, Qdm):
         n_steps = len(self.dts)
-
         if self.numeric_impl == "jax":
             dtype = jnp.float64
             F = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
@@ -163,9 +150,9 @@ class TwoComponentPhaseModelWithDM:
 
             Q = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
             Q = Q.at[:, :4, :4].set(jnp.asarray(Q_2c, dtype=dtype))
-            qdm = jnp.asarray(params.get("Qdm", 0.0), dtype=dtype)
             Q = Q.at[:, 4, 4].set(
-                qdm * jnp.maximum(jnp.asarray(self.dts, dtype=dtype), 0.0)
+                jnp.asarray(Qdm, dtype=dtype)
+                * jnp.maximum(jnp.asarray(self.dts, dtype=dtype), 0.0)
             )
 
             B = jnp.zeros((n_steps, self.n_states), dtype=dtype)
@@ -174,50 +161,13 @@ class TwoComponentPhaseModelWithDM:
 
         dtype = np.float64
         F = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
-        F[:, :4, :4] = np.asarray(F_2c, dtype=dtype)
+        F[:, :4, :4] = self.asarray(F_2c, dtype=dtype)
         F[:, 4, 4] = 1.0
 
         Q = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
-        Q[:, :4, :4] = np.asarray(Q_2c, dtype=dtype)
-        qdm = np.asarray(params.get("Qdm", 0.0), dtype=dtype)
-        Q[:, 4, 4] = qdm * np.maximum(self.dts, 0.0)
+        Q[:, :4, :4] = self.asarray(Q_2c, dtype=dtype)
+        Q[:, 4, 4] = self.asarray(Qdm, dtype=dtype) * np.maximum(self.dts, 0.0)
 
         B = np.zeros((n_steps, self.n_states), dtype=dtype)
-        B[:, :4] = np.asarray(B_2c, dtype=dtype)
+        B[:, :4] = self.asarray(B_2c, dtype=dtype)
         return F, Q, B
-
-    def _residualise_data(self):
-        """Apply optional linear/quadratic residualisation to phase observations."""
-        if isinstance(self.data, (list, tuple)):
-            t = self.times
-            y_new = []
-            for i, y_i in enumerate(self.data):
-                yi = np.asarray(y_i, dtype=np.float64)
-                yi = yi - self.config.Omega_ref * t[i]
-                if self.config.subtract_quadratic_trend:
-                    yi = yi - self.config.Omega_dot_ref * (t[i] ** 2) / 2
-                y_new.append(yi)
-            self.data = y_new
-            return
-
-        self.data = np.asarray(self.data, dtype=np.float64)
-        self.data = self.data - self.config.Omega_ref * self.times[:, None]
-        if self.config.subtract_quadratic_trend:
-            self.data = (
-                self.data - self.config.Omega_dot_ref * (self.times[:, None] ** 2) / 2
-            )
-
-    def _ensure_valid_dtype(self):
-        # Keep observation inputs as NumPy values regardless of numeric backend.
-        # They are consumed by the observation builder before entering KF numerics.
-        if isinstance(self.R_orig, (list, tuple)):
-            self.R_orig = [np.asarray(v, dtype=np.float64) for v in self.R_orig]
-        else:
-            self.R_orig = np.asarray(self.R_orig, dtype=np.float64)
-
-        if self.nu_ep_MHz is None:
-            return
-        if isinstance(self.nu_ep_MHz, (list, tuple)):
-            self.nu_ep_MHz = [np.asarray(v, dtype=np.float64) for v in self.nu_ep_MHz]
-        else:
-            self.nu_ep_MHz = np.asarray(self.nu_ep_MHz, dtype=np.float64)

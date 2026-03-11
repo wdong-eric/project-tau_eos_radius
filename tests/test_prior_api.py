@@ -5,13 +5,12 @@ import configparser
 from timkf.pipeline.prior_handling import (
     create_prior_specs,
     get_sampled_param_names,
-    make_log_prior_fn,
     parse_prior_section,
     sample_initial_position,
 )
 
 
-def test_create_prior_specs_and_log_prior():
+def test_create_prior_specs():
     specs = create_prior_specs(
         {
             "tau": ("u", 1.0, 10.0),
@@ -24,13 +23,6 @@ def test_create_prior_specs_and_log_prior():
     assert specs["Qc"].kind == "loguniform"
     assert specs["EFAC"].kind == "delta"
     assert get_sampled_param_names(specs) == ("tau", "Qc")
-
-    logp = make_log_prior_fn(specs)
-    inside = logp(jnp.array([5.0, 1e-10]))
-    outside = logp(jnp.array([20.0, 1e-10]))
-
-    assert jnp.isfinite(inside)
-    assert outside == -jnp.inf
 
 
 def test_sample_initial_position():

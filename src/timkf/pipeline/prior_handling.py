@@ -70,15 +70,18 @@ def create_prior_specs(
         if dist in _PRIOR_ALIASES["delta"]:
             specs[name] = PriorSpec(kind="delta", value=float(tup[1]))
         elif dist in _PRIOR_ALIASES["uniform"]:
-            specs[name] = PriorSpec(kind="uniform", low=float(tup[1]), high=float(tup[2]))
+            specs[name] = PriorSpec(
+                kind="uniform", low=float(tup[1]), high=float(tup[2])
+            )
         elif dist in _PRIOR_ALIASES["loguniform"]:
-            specs[name] = PriorSpec(kind="loguniform", low=float(tup[1]), high=float(tup[2]))
+            specs[name] = PriorSpec(
+                kind="loguniform", low=float(tup[1]), high=float(tup[2])
+            )
         else:
             raise ValueError(
                 f"Unsupported distribution '{dist}' for parameter '{name}'. "
                 f"Supported: delta/uniform/loguniform"
             )
-
     return specs
 
 
@@ -97,78 +100,24 @@ def parse_prior_section(
     # spec = {"x": ("u", -1, 1), "y": ("fixed", 0.0)}
     if config.has_option(section, "spec"):
         literal = ast.literal_eval(config.get(section, "spec"))
-        out = {
+        return {
             (name_map.get(k.lower(), k) if name_map is not None else k): tuple(v)
             for k, v in dict(literal).items()
         }
-        return out
 
     parsed: dict[str, tuple] = {}
     for raw_name, raw_value in config.items(section):
         if raw_name.lower() == "spec":
             continue
-        name_key = raw_name.strip()
-        if not name_key:
+        key = raw_name.strip()
+        if not key:
             continue
-        name = (
-            name_map.get(name_key.lower(), name_key)
-            if name_map is not None
-            else name_key
-        )
-        parts = [p.strip() for p in str(raw_value).split(",") if p.strip()]
+        name = name_map.get(key.lower(), key) if name_map is not None else key
+        parts = [part.strip() for part in str(raw_value).split(",") if part.strip()]
         if not parts:
             continue
-        kind = parts[0]
-        vals = [ast.literal_eval(v) for v in parts[1:]]
-        parsed[name] = (kind, *vals)
-
+        parsed[name] = (parts[0], *(ast.literal_eval(v) for v in parts[1:]))
     return parsed
-
-
-def make_log_prior_fn(
-    prior_specs: dict[str, PriorSpec],
-) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """Build a JAX-friendly log-prior over a sampled parameter vector."""
-    sampled_param_names = get_sampled_param_names(prior_specs)
-    sampled_specs = [prior_specs[name] for name in sampled_param_names]
-
-    kinds = [s.kind for s in sampled_specs]
-    lows = jnp.asarray(
-        [(-jnp.inf if s.low is None else s.low) for s in sampled_specs], dtype=jnp.float64
-    )
-    highs = jnp.asarray(
-        [(jnp.inf if s.high is None else s.high) for s in sampled_specs], dtype=jnp.float64
-    )
-
-    def log_prior(theta: jnp.ndarray) -> jnp.ndarray:
-        x = jnp.asarray(theta, dtype=jnp.float64)
-        if x.shape[-1] != len(sampled_param_names):
-            raise ValueError(
-                f"Expected theta with last dimension {len(sampled_param_names)}, got {x.shape}"
-            )
-
-        lp = jnp.array(0.0, dtype=jnp.float64)
-        finite = jnp.array(True)
-
-        for i, kind in enumerate(kinds):
-            xi = x[i]
-            lo = lows[i]
-            hi = highs[i]
-
-            if kind == "uniform":
-                inside = (xi >= lo) & (xi <= hi)
-                finite = finite & inside
-                lp = lp - jnp.log(hi - lo)
-            elif kind == "loguniform":
-                inside = (xi >= lo) & (xi <= hi) & (xi > 0)
-                finite = finite & inside
-                lp = lp - jnp.log(xi) - jnp.log(jnp.log(hi / lo))
-            else:
-                raise ValueError(f"Unknown prior kind: {kind}")
-
-        return jnp.where(finite, lp, -jnp.inf)
-
-    return log_prior
 
 
 def sample_initial_position(
@@ -189,78 +138,119 @@ def sample_initial_position(
             x0.append(np.exp(rng.uniform(np.log(spec.low), np.log(spec.high))))
         else:
             raise ValueError(f"Unknown prior kind: {spec.kind}")
-
     return np.asarray(x0, dtype=np.float64)
+
+
+def sample_initial_values(
+    prior_specs: dict[str, PriorSpec],
+    rng: np.random.Generator | None = None,
+) -> dict[str, np.float64]:
+    """Draw one initial sampled-parameter dictionary from prior supports."""
+    sampled_param_names = get_sampled_param_names(prior_specs)
+    if rng is None:
+        rng = np.random.default_rng()
+
+    out: dict[str, np.float64] = {}
+    for name in sampled_param_names:
+        spec = prior_specs[name]
+        if spec.kind == "uniform":
+            out[name] = np.float64(rng.uniform(spec.low, spec.high))
+        elif spec.kind == "loguniform":
+            out[name] = np.float64(
+                np.exp(rng.uniform(np.log(spec.low), np.log(spec.high)))
+            )
+        else:
+            raise ValueError(f"Unknown prior kind: {spec.kind}")
+    return out
+
+
+def _sample_latent_parameters(
+    sampled_param_names: tuple[str, ...],
+    sampled_specs: dict[str, PriorSpec],
+) -> dict[str, jnp.ndarray]:
+    """Sample non-delta parameters from declared prior specs."""
+    import numpyro
+    import numpyro.distributions as dist
+
+    sampled: dict[str, jnp.ndarray] = {}
+    for name in sampled_param_names:
+        spec = sampled_specs[name]
+        if spec.kind == "uniform":
+            sampled[name] = numpyro.sample(
+                name,
+                dist.Uniform(
+                    jnp.asarray(spec.low, dtype=jnp.float64),
+                    jnp.asarray(spec.high, dtype=jnp.float64),
+                ),
+            )
+        elif spec.kind == "loguniform":
+            sampled[name] = numpyro.sample(
+                name,
+                dist.LogUniform(
+                    jnp.asarray(spec.low, dtype=jnp.float64),
+                    jnp.asarray(spec.high, dtype=jnp.float64),
+                ),
+            )
+        else:
+            raise ValueError(
+                f"Unsupported sampled prior kind '{spec.kind}' for '{name}'. "
+                "Expected uniform or loguniform."
+            )
+    return sampled
+
+
+def _materialize_fixed_parameters(fixed: dict[str, float]) -> dict[str, jnp.ndarray]:
+    """Materialize delta/fixed parameters and expose them in traces."""
+    import numpyro
+
+    fixed_params = {
+        name: jnp.asarray(value, dtype=jnp.float64) for name, value in fixed.items()
+    }
+    for name, value in fixed_params.items():
+        numpyro.deterministic(name, value)
+    return fixed_params
 
 
 def make_numpyro_model_fn(
     *,
     prior_specs: dict[str, PriorSpec],
     loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
-    transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]] | None = None,
     weak_prior_regularizer_fn: Callable[
         [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
     ]
     | None = None,
 ) -> Callable[[], None]:
-    """Build a NumPyro model with named sample sites from prior specs.
-
-    Behavior:
-    - One `numpyro.sample(name, dist)` per non-delta prior.
-    - Delta priors are injected as fixed values.
-    - Optionally applies `transform_fn` before likelihood evaluation.
-    - Adds `numpyro.factor("loglike", ...)` for likelihood.
-    - Emits deterministic `theta` in sampled-parameter order for downstream
-      vector-style diagnostics compatibility.
-    """
+    """Build a NumPyro model with canonical named sites from prior specs."""
     sampled_param_names, fixed = _split_prior_specs(prior_specs)
     sampled_specs = {name: prior_specs[name] for name in sampled_param_names}
 
     def _model():
         import numpyro
-        import numpyro.distributions as dist
 
-        sampled: dict[str, jnp.ndarray] = {}
-        for name in sampled_param_names:
-            spec = sampled_specs[name]
-            if spec.kind == "uniform":
-                sampled[name] = numpyro.sample(
-                    name,
-                    dist.Uniform(
-                        jnp.asarray(spec.low, dtype=jnp.float64),
-                        jnp.asarray(spec.high, dtype=jnp.float64),
-                    ),
-                )
-            elif spec.kind == "loguniform":
-                sampled[name] = numpyro.sample(
-                    name,
-                    dist.LogUniform(
-                        jnp.asarray(spec.low, dtype=jnp.float64),
-                        jnp.asarray(spec.high, dtype=jnp.float64),
-                    ),
-                )
-            else:
-                raise ValueError(
-                    f"Unsupported sampled prior kind '{spec.kind}' for '{name}'. "
-                    "Expected uniform or loguniform."
-                )
+        sampled = _sample_latent_parameters(sampled_param_names, sampled_specs)
+        params = _materialize_fixed_parameters(fixed)
+        params.update(sampled)
 
-        latent = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in fixed.items()}
-        latent.update(sampled)
-        params = latent if transform_fn is None else transform_fn(latent)
-
-        if sampled_param_names:
-            theta = jnp.stack(
-                [jnp.asarray(sampled[name], dtype=jnp.float64) for name in sampled_param_names]
+        theta = (
+            jnp.stack(
+                [
+                    jnp.asarray(sampled[name], dtype=jnp.float64)
+                    for name in sampled_param_names
+                ]
             )
-        else:
-            theta = jnp.zeros((0,), dtype=jnp.float64)
+            if sampled_param_names
+            else jnp.zeros((0,), dtype=jnp.float64)
+        )
         numpyro.deterministic("theta", theta)
 
         if weak_prior_regularizer_fn is not None:
-            pr = jnp.asarray(weak_prior_regularizer_fn(sampled, params), dtype=jnp.float64)
-            numpyro.factor("prior_reg", pr)
-        ll = jnp.asarray(loglike_fn(params), dtype=jnp.float64)
-        numpyro.factor("loglike", ll)
+            numpyro.factor(
+                "prior_reg",
+                jnp.asarray(
+                    weak_prior_regularizer_fn(sampled, params), dtype=jnp.float64
+                ),
+            )
+        numpyro.factor("loglike", jnp.asarray(loglike_fn(params), dtype=jnp.float64))
 
+    _model._timkf_sampled_param_names = sampled_param_names
     return _model

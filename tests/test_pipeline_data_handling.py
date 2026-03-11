@@ -155,21 +155,24 @@ def test_payload_to_model_inputs_integration_smoke():
         measurement_cov_diag=r_by_epoch,
         nu_ep_MHz=nu_by_epoch,
     )
-    kf = KalmanFilterStandard(model)
     params = {
         "tau": 20.0,
         "lag": 2e-3,
-        "omgc_dot": -1e-10,
+        "delta_omgc_dot": -1e-10,
         "ratio": 8.0,
         "Qc": 1e-24,
         "Qs": 1e-24,
         "Qdm": 1e-8,
-        "omgc_0": 120.01,
+        "delta_phic_0": 0.0,
+        "delta_phis_0": 0.0,
+        "delta_omgc_0": 0.01,
+        "delta_omgs_0": 0.0,
+        "delta_dm_0": 0.0,
         "EFAC": 1.0,
         "EQUAD": 0.0,
         "jitter": 0.0,
     }
-    ll = kf.get_likelihood(params)
+    ll = KalmanFilterStandard(model.prepare(params)).get_likelihood()
     assert np.isfinite(float(ll))
 
 
