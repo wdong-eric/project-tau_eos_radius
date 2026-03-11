@@ -133,6 +133,37 @@ def test_kf_loglike_is_n_steps_and_burn_applies_to_updates():
     )
 
 
+def test_kf_get_likelihood_jaxscan_matches_full_scan_burn_semantics():
+    rng = np.random.default_rng(7)
+    n_obs = 6
+    n_states = 3
+    m = 2
+
+    y = rng.normal(0.0, 0.1, size=(n_obs, m)).astype(np.float64)
+    H = rng.normal(0.0, 0.2, size=(n_obs, m, n_states)).astype(np.float64)
+    H[:, :, 0] += 1.0
+    R = np.repeat(np.eye(m, dtype=np.float64)[None, :, :] * 0.05, n_obs, axis=0)
+    F = np.repeat(np.eye(n_states, dtype=np.float64)[None, :, :], n_obs - 1, axis=0)
+    Q = (
+        np.repeat(np.eye(n_states, dtype=np.float64)[None, :, :], n_obs - 1, axis=0)
+        * 1e-6
+    )
+    B = np.zeros((n_obs - 1, n_states), dtype=np.float64)
+    x0 = np.zeros(n_states, dtype=np.float64)
+    P0 = np.eye(n_states, dtype=np.float64)
+
+    kf = KalmanFilterStandard(y, n_states, F, B, Q, R, H, x0, P0, numeric_impl="jax")
+    lls, *_ = kf.run_jaxscan()
+    lls_np = np.asarray(lls, dtype=np.float64)
+
+    for burn in (0, 1, 3, -1, 10):
+        expected = float(np.sum(lls_np[burn:]))
+        got_scan = float(kf.get_likelihood_jaxscan(loglikelihood_burn=burn))
+        got_generic = float(kf.get_likelihood(loglikelihood_burn=burn))
+        assert np.isclose(got_scan, expected)
+        assert np.isclose(got_generic, expected)
+
+
 def test_observation_series_from_dense_is_not_ragged():
     n_obs = 3
     n_states = 2

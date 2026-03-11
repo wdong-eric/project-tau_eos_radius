@@ -305,8 +305,7 @@ class KalmanFilterStandard:
         if self.numeric_impl == "jax" and (
             (not self._is_ragged) or self._is_dense_observations
         ):
-            lls, *_ = self.run_jaxscan()
-            return jnp.sum(lls[loglikelihood_burn:])
+            return self._run_jaxscan_likelihood_only(loglikelihood_burn=loglikelihood_burn)
 
         results = self.run()
         ll_sum = np.sum(np.asarray(results.loglike)[loglikelihood_burn:])
@@ -331,8 +330,7 @@ class KalmanFilterStandard:
             raise NotImplementedError(
                 "get_likelihood_jaxscan does not support ragged observations yet"
             )
-        lls, *_ = self.run_jaxscan()
-        return jnp.sum(lls[loglikelihood_burn:])
+        return self._run_jaxscan_likelihood_only(loglikelihood_burn=loglikelihood_burn)
 
     def get_states(self, params: dict[str, Any] | None = None) -> KFResult:
         self._ensure_ready(params)
@@ -417,6 +415,36 @@ class KalmanFilterStandard:
         _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
 
         return lls, xreturns, Preturns, xpreds, Ppreds
+
+    def _run_jaxscan_likelihood_only(self, *, loglikelihood_burn: int = 0):
+        """JAX scan path that accumulates only scalar likelihood (no state histories)."""
+        if self.numeric_impl != "jax":
+            raise RuntimeError("_run_jaxscan_likelihood_only requires numeric_impl='jax'")
+
+        y_dense, H_dense, R_dense = self._get_fixed_dim_observation_tensors()
+        n_steps = int(self.F.shape[0])
+        burn = int(loglikelihood_burn)
+        if burn < 0:
+            burn = max(n_steps + burn, 0)
+
+        def step(carry, inputs):
+            x, P, ll_sum, t = carry
+            F, B, Q, y, H, R = inputs
+            xpred, Ppred = self.predict(x, P, F, B, Q)
+            x, P, ll, _ = self.update(xpred, Ppred, y, H, R)
+            ll_sum = ll_sum + jnp.where(t >= burn, ll, jnp.asarray(0.0, dtype=ll.dtype))
+            return (x, P, ll_sum, t + 1), None
+
+        inputs = (self.F, self.B, self.Q, y_dense[1:], H_dense[1:], R_dense[1:])
+        carry = (
+            self.x0.copy(),
+            self.P0.copy(),
+            jnp.asarray(0.0, dtype=self.store_dtype),
+            jnp.asarray(0, dtype=jnp.int32),
+        )
+        carry, _ = jax.lax.scan(step, carry, inputs)
+        _, _, ll_sum, _ = carry
+        return ll_sum
 
     def _get_fixed_dim_observation_tensors(self):
         if self._is_dense_observations:
