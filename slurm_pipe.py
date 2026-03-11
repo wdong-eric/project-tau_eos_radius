@@ -25,6 +25,8 @@ def _cfg_get(
                 return cfg.getboolean(section, key)
             if cast is int:
                 return cfg.getint(section, key)
+            if cast is float:
+                return cfg.getfloat(section, key)
             return cfg.get(section, key)
     return None
 
@@ -47,6 +49,7 @@ class SubmitConfig:
     num_warmup: int
     num_samples: int
     seed: int
+    acceptance_prob: float | None
     python_script: str
     python_bin: str
     activate_venv_path: str | None
@@ -89,6 +92,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--num_warmup", type=int, default=None)
     parser.add_argument("--num_samples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--acceptance_prob", type=float, default=None)
 
     parser.add_argument("--python_script", type=str, default=None)
     parser.add_argument("--python_bin", type=str, default=None)
@@ -158,6 +162,9 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         args.num_samples, _cfg_get(cfg, [("sampler_config", "num_samples")], int)
     )
     seed = _coalesce(args.seed, _cfg_get(cfg, [("sampler_config", "seed")], int))
+    acceptance_prob = _coalesce(
+        args.acceptance_prob, _cfg_get(cfg, [("sampler_config", "acceptance_prob")], float)
+    )
     num_chains = _coalesce(
         args.num_chains, _cfg_get(cfg, [("sampler_config", "num_chains")], int)
     )
@@ -211,6 +218,8 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         raise ValueError("num_warmup must be non-negative")
     if int(num_samples) <= 0:
         raise ValueError("num_samples must be positive")
+    if acceptance_prob is not None and not (0.0 < float(acceptance_prob) < 1.0):
+        raise ValueError("acceptance_prob must be between 0 and 1 (exclusive)")
 
     if (int(num_chains) != int(cpus_per_task)) and (not args.allow_chain_mismatch):
         raise ValueError(
@@ -238,6 +247,9 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         num_warmup=int(num_warmup),
         num_samples=int(num_samples),
         seed=int(seed),
+        acceptance_prob=None
+        if acceptance_prob is None
+        else float(acceptance_prob),
         python_script=str(python_script),
         python_bin=str(python_bin),
         activate_venv_path=activate_venv_path,
@@ -271,6 +283,8 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         "--seed",
         str(cfg.seed),
     ]
+    if cfg.acceptance_prob is not None:
+        parts.extend(["--acceptance_prob", str(cfg.acceptance_prob)])
     if cfg.numeric_impl:
         parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])
     if cfg.tempo_residual:

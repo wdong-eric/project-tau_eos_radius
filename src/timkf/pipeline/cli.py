@@ -18,6 +18,7 @@ class PipelineCLI:
         "num_samples": ("sampler_config", "num_samples", int),
         "num_chains": ("sampler_config", "num_chains", int),
         "seed": ("sampler_config", "seed", int),
+        "acceptance_prob": ("sampler_config", "acceptance_prob", float),
     }
 
     def __init__(self, argv: list[str] | None = None):
@@ -124,6 +125,12 @@ class PipelineCLI:
             "--num_chains", type=int, default=None, help="Number of chains"
         )
         sampler.add_argument("--seed", type=int, default=None, help="Random seed")
+        sampler.add_argument(
+            "--acceptance_prob",
+            type=float,
+            default=None,
+            help="Target NUTS acceptance probability (0 < value < 1).",
+        )
 
     def _add_prior_args(self):
         prior = self.parser.add_argument_group("Prior Configuration")
@@ -180,6 +187,8 @@ class PipelineCLI:
             return self.src_config.getboolean(section, key)
         if cast is int:
             return self.src_config.getint(section, key)
+        if cast is float:
+            return self.src_config.getfloat(section, key)
         return self.src_config.get(section, key)
 
     def _merge_cli_overrides(self):
@@ -265,6 +274,9 @@ class PipelineCLI:
                 + ", ".join(missing_runtime)
                 + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
+
+        if args.acceptance_prob is not None and not (0.0 < args.acceptance_prob < 1.0):
+            raise ValueError("--acceptance_prob must be between 0 and 1 (exclusive).")
 
     def load_config(self, config_path):
         """Load config from one file path or a list of file paths."""

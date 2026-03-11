@@ -231,6 +231,56 @@ def test_cli_diagnostics_only_does_not_require_sampler_args(tmp_path: Path):
     assert cli.args.diagnostics_only is True
 
 
+def test_cli_acceptance_prob_is_persisted(tmp_path: Path):
+    par = tmp_path / "acc.par"
+    tim = tmp_path / "acc.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetAcc",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            *_required_runtime_args(),
+            "--acceptance_prob",
+            "0.93",
+        ]
+    )
+    assert cli.args.acceptance_prob == pytest.approx(0.93)
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.getfloat("sampler_config", "acceptance_prob") == pytest.approx(0.93)
+
+
+def test_cli_invalid_acceptance_prob_raises(tmp_path: Path):
+    par = tmp_path / "acc2.par"
+    tim = tmp_path / "acc2.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="acceptance_prob"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetAcc2",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                *_required_runtime_args(),
+                "--acceptance_prob",
+                "1.2",
+            ]
+        )
+
+
 def test_cli_prior_overrides_are_persisted(tmp_path: Path):
     par = tmp_path / "p.par"
     tim = tmp_path / "p.tim"

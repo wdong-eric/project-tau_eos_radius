@@ -182,6 +182,7 @@ def main():
     num_samples = cfg.getint("sampler_config", "num_samples")
     num_chains = cfg.getint("sampler_config", "num_chains")
     seed = cfg.getint("sampler_config", "seed")
+    acceptance_prob = cfg.getfloat("sampler_config", "acceptance_prob", fallback=None)
     chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
 
     rng = np.random.default_rng(seed)
@@ -236,6 +237,7 @@ def main():
         num_samples=num_samples,
         num_chains=num_chains,
         seed=seed,
+        acceptance_prob=acceptance_prob,
         chain_method=chain_method,
         model_fn=model_fn,
         init_values=init_values,

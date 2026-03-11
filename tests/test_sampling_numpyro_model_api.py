@@ -53,6 +53,26 @@ def test_run_numpyro_model_nuts_init_params_and_chain_method():
     assert tuple(out.sample_stats["acceptance_rate"].shape) == (2, 8)
 
 
+def test_run_numpyro_model_nuts_acceptance_prob():
+    numpyro = pytest.importorskip("numpyro")
+
+    def model():
+        theta = numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+        numpyro.factor("ll", -0.5 * theta**2)
+
+    out = run_numpyro_model_nuts(
+        model,
+        init_values={"theta": 0.1},
+        num_warmup=5,
+        num_samples=8,
+        acceptance_prob=0.95,
+        seed=11,
+        progress_bar=False,
+    )
+    assert isinstance(out, az.InferenceData)
+    assert np.isfinite(np.asarray(out.sample_stats["lp"])).all()
+
+
 def test_run_numpyro_model_nuts_rejects_invalid_num_chains():
     numpyro = pytest.importorskip("numpyro")
 
@@ -65,6 +85,23 @@ def test_run_numpyro_model_nuts_rejects_invalid_num_chains():
             num_warmup=5,
             num_samples=8,
             num_chains=0,
+            seed=7,
+            progress_bar=False,
+        )
+
+
+def test_run_numpyro_model_nuts_rejects_invalid_acceptance_prob():
+    numpyro = pytest.importorskip("numpyro")
+
+    def model():
+        numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+
+    with pytest.raises(ValueError, match="acceptance_prob"):
+        run_numpyro_model_nuts(
+            model,
+            num_warmup=5,
+            num_samples=8,
+            acceptance_prob=1.1,
             seed=7,
             progress_bar=False,
         )

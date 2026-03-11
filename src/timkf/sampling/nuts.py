@@ -104,6 +104,7 @@ def run_numpyro_model_nuts(
     seed: int = 0,
     progress_bar: bool = True,
     init_params: Mapping[str, Any] | None = None,
+    acceptance_prob: float | None = None,
 ) -> az.InferenceData:
     """Run NUTS with a declarative NumPyro model.
 
@@ -130,6 +131,8 @@ def run_numpyro_model_nuts(
         raise ValueError("num_warmup must be non-negative")
     if num_samples <= 0:
         raise ValueError("num_samples must be positive")
+    if acceptance_prob is not None and not (0.0 < float(acceptance_prob) < 1.0):
+        raise ValueError("acceptance_prob must be between 0 and 1 (exclusive)")
     numpyro.set_host_device_count(int(num_chains))
 
     if model_kwargs is None:
@@ -138,6 +141,8 @@ def run_numpyro_model_nuts(
         raise ValueError("Provide only one of init_values or init_params.")
 
     kernel_kwargs = {}
+    if acceptance_prob is not None:
+        kernel_kwargs["target_accept_prob"] = float(acceptance_prob)
     if init_values is not None:
         # Keep init values in JAX float64 where possible for consistency with
         # KF log-likelihood numerics.

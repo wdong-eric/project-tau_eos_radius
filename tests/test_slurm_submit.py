@@ -98,14 +98,18 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
             "30",
             "--seed",
             "5",
+            "--acceptance_prob",
+            "0.92",
             "--dry_run",
         ]
     )
     cfg = slurm_pipe.resolve_submit_config(args)
     assert cfg.num_chains == 4
+    assert cfg.acceptance_prob == pytest.approx(0.92)
 
     cmd = slurm_pipe.build_analysis_command(cfg)
     assert "--nuts_backend" not in cmd
+    assert "--acceptance_prob 0.92" in cmd
     assert "--num_chains 4" in cmd
     assert f"--parfile {str(par)}" in cmd
     assert f"--timfile {str(tim)}" in cmd
@@ -199,3 +203,45 @@ def test_slurm_pipe_forwards_prior_overrides(tmp_path: Path):
     cmd = slurm_pipe.build_analysis_command(cfg)
     assert "--prior EFAC=uniform,0.5,2.0" in cmd
     assert "--prior log10EQUAD=fixed,-7.0" in cmd
+
+
+def test_slurm_pipe_rejects_invalid_acceptance_prob(tmp_path: Path):
+    par = tmp_path / "badacc.par"
+    tim = tmp_path / "badacc.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "2",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--acceptance_prob",
+            "1.5",
+        ]
+    )
+    with pytest.raises(ValueError, match="acceptance_prob"):
+        slurm_pipe.resolve_submit_config(args)
