@@ -73,24 +73,6 @@ class TwoComponentPhaseModelWithDM:
         if self._obs_dense_cache.y_dense.shape[0] != self.n_obs:
             raise ValueError("Observation template must match the number of epochs")
 
-        self._last_dyn_key = None
-        self._last_noise_key = None
-        self._last_init_key = None
-        self._cached_F = None
-        self._cached_Q = None
-        self._cached_B = None
-        self._cached_R_dense = None
-        self._cached_x0 = None
-        self._cached_P0 = None
-        self._cache_counters = {
-            "dynamics_rebuild": 0,
-            "noise_rebuild": 0,
-            "init_rebuild": 0,
-        }
-
-    def get_cache_counters(self) -> dict[str, int]:
-        return dict(self._cache_counters)
-
     def prepare(self, params: dict) -> PreparedKFInputs:
         tau = params["tau"]
         lag = params["lag"]

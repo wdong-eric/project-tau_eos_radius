@@ -22,7 +22,7 @@ class _TempoPsr:
 
 
 def _runner() -> AnalysisRunner:
-    return AnalysisRunner(configparser.ConfigParser())
+    return AnalysisRunner()
 
 
 def test_setup_priors_autofills_canonical_spin_parameters():

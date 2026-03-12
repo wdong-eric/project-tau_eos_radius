@@ -19,10 +19,7 @@ from .prior_handling import (
 class AnalysisRunner:
     """Small helper for prior setup and NumPyro execution."""
 
-    def __init__(self, src_config: ConfigParser):
-        self.sampler_config = (
-            src_config["sampler_config"] if "sampler_config" in src_config else {}
-        )
+    def __init__(self):
         self.prior_specs = None
 
     def setup_priors(
