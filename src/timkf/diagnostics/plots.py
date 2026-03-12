@@ -341,8 +341,7 @@ def make_state_diagnostic_plot(
 
     params_point = {name: point_values[i] for i, name in enumerate(sampled_names)}
     if transform_fn is not None:
-        params_point = transform_fn(params_point)
-    params_point.update(fixed_params)
+        params_point = transform_fn({**params_point, **fixed_params})
 
     prepared = model.prepare(params_point)
     states_point = KalmanFilterStandard(prepared).get_states()
