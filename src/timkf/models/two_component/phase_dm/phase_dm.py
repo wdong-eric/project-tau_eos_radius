@@ -99,11 +99,15 @@ class TwoComponentPhaseModelWithDM:
         Qc = params["Qc"]
         Qs = params["Qs"]
         Qdm = params["Qdm"]
+        tau_dm = params.get("tau_dm", None)
 
         F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(
             tau, lag, d_omgc_dot, ratio, self.dts, Qc, Qs
         )
-        F, Q, B = self._augment_2c_dynamics_with_dm(F_2c, Q_2c, B_2c, Qdm)
+        f_dm = self.impl._construct_dm_transit_F(self.dts, tau_dm=tau_dm)
+        q_dm = self.impl._construct_dm_proccov_Q(self.dts, Qdm, tau_dm=tau_dm)
+        b_dm = self.impl._construct_dm_torques_B(self.dts, tau_dm=tau_dm)
+        F, Q, B = self._augment_2c_dynamics_with_dm(F_2c, Q_2c, B_2c, f_dm, q_dm, b_dm)
 
         # Epoch-local multiband observation model (ragged-safe)
         R_dense = materialize_R_dense(
@@ -141,34 +145,33 @@ class TwoComponentPhaseModelWithDM:
             obs_dim_by_epoch=self._obs_dense_cache.obs_dim_by_epoch,
         )
 
-    def _augment_2c_dynamics_with_dm(self, F_2c, Q_2c, B_2c, Qdm):
+    def _augment_2c_dynamics_with_dm(self, F_2c, Q_2c, B_2c, f_dm, q_dm, b_dm):
         n_steps = len(self.dts)
         if self.numeric_impl == "jax":
             dtype = jnp.float64
             F = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
             F = F.at[:, :4, :4].set(jnp.asarray(F_2c, dtype=dtype))
-            F = F.at[:, 4, 4].set(1.0)
+            F = F.at[:, 4, 4].set(jnp.asarray(f_dm, dtype=dtype))
 
             Q = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
             Q = Q.at[:, :4, :4].set(jnp.asarray(Q_2c, dtype=dtype))
-            Q = Q.at[:, 4, 4].set(
-                jnp.asarray(Qdm, dtype=dtype)
-                * jnp.maximum(jnp.asarray(self.dts, dtype=dtype), 0.0)
-            )
+            Q = Q.at[:, 4, 4].set(jnp.asarray(q_dm, dtype=dtype))
 
             B = jnp.zeros((n_steps, self.n_states), dtype=dtype)
             B = B.at[:, :4].set(jnp.asarray(B_2c, dtype=dtype))
+            B = B.at[:, 4].set(jnp.asarray(b_dm, dtype=dtype))
             return F, Q, B
 
         dtype = np.float64
         F = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
         F[:, :4, :4] = self.asarray(F_2c, dtype=dtype)
-        F[:, 4, 4] = 1.0
+        F[:, 4, 4] = self.asarray(f_dm, dtype=dtype)
 
         Q = np.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
         Q[:, :4, :4] = self.asarray(Q_2c, dtype=dtype)
-        Q[:, 4, 4] = self.asarray(Qdm, dtype=dtype) * np.maximum(self.dts, 0.0)
+        Q[:, 4, 4] = self.asarray(q_dm, dtype=dtype)
 
         B = np.zeros((n_steps, self.n_states), dtype=dtype)
         B[:, :4] = self.asarray(B_2c, dtype=dtype)
+        B[:, 4] = self.asarray(b_dm, dtype=dtype)
         return F, Q, B

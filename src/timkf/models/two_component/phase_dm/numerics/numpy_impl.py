@@ -88,6 +88,30 @@ class NumpyTwoComponentPhaseWithDM:
 
         return X0, P0
 
+    def _construct_dm_transit_F(self, dts, tau_dm=None):
+        dts = np.asarray(dts, dtype=self.dtype)
+        if tau_dm is None:
+            return np.ones_like(dts, dtype=self.dtype)
+        tau_dm = np.asarray(tau_dm, dtype=self.dtype)
+        dt_pos = np.maximum(dts, 0.0)
+        return np.expm1(-dt_pos / tau_dm, dtype=self.dtype) + 1.0
+
+    def _construct_dm_proccov_Q(self, dts, Qdm, tau_dm=None):
+        dts = np.asarray(dts, dtype=self.dtype)
+        Qdm = np.asarray(Qdm, dtype=self.dtype)
+        dt_pos = np.maximum(dts, 0.0)
+        if tau_dm is None:
+            return Qdm * dt_pos
+        tau_dm = np.asarray(tau_dm, dtype=self.dtype)
+        return (
+            0.5 * Qdm * tau_dm * (-np.expm1(-2.0 * dt_pos / tau_dm, dtype=self.dtype))
+        )
+
+    def _construct_dm_torques_B(self, dts, tau_dm=None):
+        del tau_dm
+        dts = np.asarray(dts, dtype=self.dtype)
+        return np.zeros(dts.shape, dtype=self.dtype)
+
     def _construct_proccov_Q(self, tauc, taus, Qc, Qs):
         tau = 1 / (1 / tauc + 1 / taus)
         Qaa = (Qc + Qs) / (tauc + taus) ** 2

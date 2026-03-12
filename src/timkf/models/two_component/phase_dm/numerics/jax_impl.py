@@ -7,7 +7,20 @@ built in ``timkf.observations.builders``.
 
 import jax
 from jax.numpy import finfo, float64, array, asarray
-from jax.numpy import ceil, log10, expm1, abs, diagflat, empty, polyval, zeros, where, sum
+from jax.numpy import (
+    ceil,
+    log10,
+    expm1,
+    abs,
+    diagflat,
+    empty,
+    polyval,
+    zeros,
+    where,
+    sum,
+    maximum,
+    ones_like,
+)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -101,6 +114,27 @@ class JaxTwoComponentPhaseWithDM:
         )
 
         return X0, P0
+
+    def _construct_dm_transit_F(self, dts, tau_dm=None):
+        dts = asarray(dts, dtype=self.dtype)
+        if tau_dm is None:
+            return ones_like(dts, dtype=self.dtype)
+        tau_dm = asarray(tau_dm, dtype=self.dtype)
+        dt_pos = maximum(dts, 0.0)
+        return expm1(-dt_pos / tau_dm) + 1.0
+
+    def _construct_dm_proccov_Q(self, dts, Qdm, tau_dm=None):
+        dts = asarray(dts, dtype=self.dtype)
+        Qdm = asarray(Qdm, dtype=self.dtype)
+        dt_pos = maximum(dts, 0.0)
+        if tau_dm is None:
+            return Qdm * dt_pos
+        tau_dm = asarray(tau_dm, dtype=self.dtype)
+        return 0.5 * Qdm * tau_dm * (-expm1(-2.0 * dt_pos / tau_dm))
+
+    def _construct_dm_torques_B(self, dts, tau_dm=None):
+        dts = asarray(dts, dtype=self.dtype)
+        return zeros(dts.shape, dtype=self.dtype)
 
     def _construct_2C_proccov_Q(self, tauc, taus, Qc, Qs):
         tau = 1 / (1 / tauc + 1 / taus)
