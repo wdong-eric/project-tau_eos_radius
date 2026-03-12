@@ -283,12 +283,8 @@ def make_numpyro_model_fn(
     def _model():
 
         sampled = _sample_latent_parameters(sampled_param_names, sampled_specs)
-        # for name, value in fixed.items():
-        #     numpyro.deterministic(
-        #         name, value
-        #     )  # expose fixed params as deterministic sites for traceability
         theta = fixed_params.copy()
-        theta.update(transform_fn(sampled))
+        theta.update(transform_fn({**sampled, **fixed_params}))
 
         if weak_prior_regularizer_fn is not None:
             numpyro.factor(
