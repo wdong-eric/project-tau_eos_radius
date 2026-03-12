@@ -185,16 +185,6 @@ def build_two_component_dm_transform_fn(
     omgc_dot_scale: float,
 ):
     """Create latent->physical transform for two-component+DM model."""
-    log10_map = {
-        "log10ratio": "ratio",
-        "log10tau": "tau",
-        "log10Qc": "Qc",
-        "log10Qs": "Qs",
-        "log10Qdm": "Qdm",
-        "log10EQUAD": "EQUAD",
-        "log10jitter": "jitter",
-        "log10taudm": "tau_dm",
-    }
     required_keys = (
         "delta_omgc_0",
         "delta_omgc_dot",
@@ -214,6 +204,11 @@ def build_two_component_dm_transform_fn(
 
     def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
         p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+        # Handle log10 aliases:
+        for key in list(p.keys()):
+            if "log10" in key:
+                key_without_log10 = key.replace("log10", "")
+                p[key_without_log10] = jnp.power(10.0, p.pop(key))
 
         if "z_delta_omgc0" in p:
             p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc0")
@@ -232,22 +227,13 @@ def build_two_component_dm_transform_fn(
             raise ValueError(
                 "Missing omgc_dot parameter. Provide either z_delta_omgc_dot or delta_omgc_dot in priors."
             )
-
-        for src, dst in log10_map.items():
-            if src in p:
-                p[dst] = jnp.power(10.0, p.pop(src))
-
-        ratio_keys = [k for k in ("ratio", "log10ratio", "xs", "log10xs") if k in p]
+        # alternate alias for ratio/xs:
+        ratio_keys = [k for k in ("ratio", "xs") if k in p]
         if len(ratio_keys) > 1:
             raise ValueError(
                 "Provide only one of ratio/log10ratio/xs/log10xs in priors."
             )
-        if "log10ratio" in p:
-            p["ratio"] = jnp.power(10.0, p.pop("log10ratio"))
-        elif "log10xs" in p:
-            xs = jnp.power(10.0, p.pop("log10xs"))
-            p["ratio"] = (1.0 / xs) - 1.0
-        elif "xs" in p:
+        if "xs" in p:
             xs = p.pop("xs")
             p["ratio"] = (1.0 / xs) - 1.0
 
