@@ -188,5 +188,4 @@ def run_numpyro_model_nuts(
         dims=dims,
     )
     out = _normalize_numpyro_model_idata(idata)
-    out.attrs["nuts_diagnostics"] = summarize_nuts_diagnostics(out)
     return out
