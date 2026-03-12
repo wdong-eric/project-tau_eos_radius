@@ -113,7 +113,7 @@ def main():
 
     omgc0_scale = cfg.getfloat("sampler_config", "omgc0_scale", fallback=1e-9)
     omgc_dot_scale = cfg.getfloat("sampler_config", "omgc_dot_scale", fallback=1e-18)
-    runner = AnalysisRunner(configparser.ConfigParser())
+    runner = AnalysisRunner()
     runner.setup_priors(
         prior_dict_input=prior_dict,
         tempo_psr=payload.psr,
