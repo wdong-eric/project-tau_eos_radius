@@ -66,7 +66,9 @@ class KalmanFilterStandard:
                 f"Invalid numeric implementation: {self.numeric_impl}. "
                 f"Available options are: {self.AVAILABLE_NUMERIC_IMPLS}"
             )
-
+        self.op_dtype = (
+            jnp.float64 if self.numeric_impl == "jax" else NP_LONGDOUBLE_TYPE
+        )
         self._load_prepared(prepared)
         self._set_backend()
 
@@ -106,10 +108,8 @@ class KalmanFilterStandard:
     def _set_backend(self) -> None:
         if self.numeric_impl == "numpy":
             self._kf = NumpyKalmanFilterBasics(self.n_states)
-            self.op_dtype = NP_LONGDOUBLE_TYPE
         else:
             self._kf = JaxKalmanFilterBasics(self.n_states)
-            self.op_dtype = jnp.float64
 
         self.store_dtype = self._kf.store_dtype
         self.predict = self._kf.predict
