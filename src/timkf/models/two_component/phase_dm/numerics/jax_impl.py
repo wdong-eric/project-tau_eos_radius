@@ -13,13 +13,14 @@ from jax.numpy import (
     expm1,
     abs,
     diagflat,
-    empty,
     polyval,
     zeros,
     where,
     sum,
     maximum,
     ones_like,
+    zeros_like,
+    moveaxis,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -75,6 +76,8 @@ class JaxTwoComponentPhaseWithDM:
         #     "1 - exp_neg_dts_over_tau cannot be negative"
         # )
         self.small_mask = abs(self.dts_tau) < self.TAYLOR_THRESHOLD
+        self.ones_like_dts = ones_like(dts, dtype=self.dtype)
+        self.zeros_like_dts = zeros_like(dts, dtype=self.dtype)
 
         F = self._construct_2C_transit_F(tauc, taus)
         Q = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
@@ -200,39 +203,38 @@ class JaxTwoComponentPhaseWithDM:
         Sig_ab = -Qab * decay_m1
         Sig_bb = Qbb * dts_tau
 
-        Q = empty((len(self.dts_tau), 4, 4))
+        # Q = empty((len(self.dts_tau), 4, 4))
         # tau**3 terms
-        Q = Q.at[:, 0, 0].set((taus**2 * Sig_AA + 2 * taus * Sig_AB + Sig_BB) * tau**3)
-        Q = Q.at[:, 0, 1].set(
-            (-taus * tauc * Sig_AA + (taus - tauc) * Sig_AB + Sig_BB) * tau**3
-        )
-        Q = Q.at[:, 1, 1].set((tauc**2 * Sig_AA - 2 * tauc * Sig_AB + Sig_BB) * tau**3)
-        Q = Q.at[:, 1, 0].set(Q[:, 0, 1].copy())
+        Q00 = (taus**2 * Sig_AA + 2 * taus * Sig_AB + Sig_BB) * tau**3
+        Q01 = (-taus * tauc * Sig_AA + (taus - tauc) * Sig_AB + Sig_BB) * tau**3
+        Q11 = (tauc**2 * Sig_AA - 2 * tauc * Sig_AB + Sig_BB) * tau**3
+        Q10 = Q01
         # tau**2 terms
-        Q = Q.at[:, 0, 2].set(
-            (taus**2 * Sig_Aa + taus * Sig_Ba + taus * Sig_Ab + Sig_Bb) * tau**2
-        )
-        Q = Q.at[:, 0, 3].set(
-            (-taus * tauc * Sig_Aa - tauc * Sig_Ba + taus * Sig_Ab + Sig_Bb) * tau**2
-        )
-        Q = Q.at[:, 1, 2].set(
-            (-taus * tauc * Sig_Aa + taus * Sig_Ba - tauc * Sig_Ab + Sig_Bb) * tau**2
-        )
-        Q = Q.at[:, 1, 3].set(
-            (tauc**2 * Sig_Aa - tauc * Sig_Ba - tauc * Sig_Ab + Sig_Bb) * tau**2
-        )
-        Q = Q.at[:, 2, 0].set(Q[:, 0, 2].copy())
-        Q = Q.at[:, 2, 1].set(Q[:, 1, 2].copy())
-        Q = Q.at[:, 3, 0].set(Q[:, 0, 3].copy())
-        Q = Q.at[:, 3, 1].set(Q[:, 1, 3].copy())
+        Q02 = (taus**2 * Sig_Aa + taus * Sig_Ba + taus * Sig_Ab + Sig_Bb) * tau**2
+        Q03 = (-taus * tauc * Sig_Aa - tauc * Sig_Ba + taus * Sig_Ab + Sig_Bb) * tau**2
+        Q12 = (-taus * tauc * Sig_Aa + taus * Sig_Ba - tauc * Sig_Ab + Sig_Bb) * tau**2
+        Q13 = (tauc**2 * Sig_Aa - tauc * Sig_Ba - tauc * Sig_Ab + Sig_Bb) * tau**2
+        Q20 = Q02
+        Q21 = Q12
+        Q30 = Q03
+        Q31 = Q13
         # tau terms
-        Q = Q.at[:, 2, 2].set((taus**2 * Sig_aa + 2 * taus * Sig_ab + Sig_bb) * tau)
-        Q = Q.at[:, 2, 3].set(
-            (-tauc * taus * Sig_aa - tauc * Sig_ab + taus * Sig_ab + Sig_bb) * tau
-        )
-        Q = Q.at[:, 3, 3].set((tauc**2 * Sig_aa - 2 * tauc * Sig_ab + Sig_bb) * tau)
-        Q = Q.at[:, 3, 2].set(Q[:, 2, 3].copy())
+        Q22 = (taus**2 * Sig_aa + 2 * taus * Sig_ab + Sig_bb) * tau
+        Q23 = (-tauc * taus * Sig_aa - tauc * Sig_ab + taus * Sig_ab + Sig_bb) * tau
+        Q33 = (tauc**2 * Sig_aa - 2 * tauc * Sig_ab + Sig_bb) * tau
+        Q32 = Q23
 
+        Q = array(
+            [
+                [Q00, Q01, Q02, Q03],
+                [Q10, Q11, Q12, Q13],
+                [Q20, Q21, Q22, Q23],
+                [Q30, Q31, Q32, Q33],
+            ],
+            dtype=self.dtype,
+        )
+        # shape (4, 4, len(dts_tau)) -> (len(dts_tau), 4, 4) for easier indexing in Kalman filter
+        Q = moveaxis(Q, -1, 0)
         return Q
 
     def _construct_2C_transit_F(self, tauc, taus):
@@ -259,27 +261,36 @@ class JaxTwoComponentPhaseWithDM:
         # )
 
         # Initialize F with direct assignments
-        F = empty((len(dts_tau), 4, 4), dtype=self.dtype)
-        F = F.at[:, 0, 0].set(1)
-        F = F.at[:, 0, 1].set(0)
-        F = F.at[:, 0, 2].set(tau**2 * (-decay_m1 / tauc + dts_tau / taus))
-        F = F.at[:, 0, 3].set(tau**2 * leading_2nd_order_decay / tauc)
+        F00 = self.ones_like_dts
+        F01 = self.zeros_like_dts
+        F02 = tau**2 * (-decay_m1 / tauc + dts_tau / taus)
+        F03 = tau**2 * leading_2nd_order_decay / tauc
 
-        F = F.at[:, 1, 0].set(0)
-        F = F.at[:, 1, 1].set(1)
-        F = F.at[:, 1, 2].set(tau**2 * leading_2nd_order_decay / taus)
-        F = F.at[:, 1, 3].set(tau**2 * (-decay_m1 / taus + dts_tau / tauc))
+        F10 = self.zeros_like_dts
+        F11 = self.ones_like_dts
+        F12 = tau**2 * leading_2nd_order_decay / taus
+        F13 = tau**2 * (-decay_m1 / taus + dts_tau / tauc)
 
-        F = F.at[:, 2, 0].set(0)
-        F = F.at[:, 2, 1].set(0)
-        F = F.at[:, 2, 2].set((tauc + taus * decay) / (tauc + taus))
-        F = F.at[:, 2, 3].set(-tau * decay_m1 / tauc)
+        F20 = self.zeros_like_dts
+        F21 = self.zeros_like_dts
+        F22 = (tauc + taus * decay) / (tauc + taus)
+        F23 = -tau * decay_m1 / tauc
 
-        F = F.at[:, 3, 0].set(0)
-        F = F.at[:, 3, 1].set(0)
-        F = F.at[:, 3, 2].set(-tau * decay_m1 / taus)
-        F = F.at[:, 3, 3].set((taus + tauc * decay) / (tauc + taus))
-
+        F30 = self.zeros_like_dts
+        F31 = self.zeros_like_dts
+        F32 = -tau * decay_m1 / taus
+        F33 = (taus + tauc * decay) / (tauc + taus)
+        F = array(
+            [
+                [F00, F01, F02, F03],
+                [F10, F11, F12, F13],
+                [F20, F21, F22, F23],
+                [F30, F31, F32, F33],
+            ],
+            dtype=self.dtype,
+        )
+        # shape (4, 4, len(dts_tau)) -> (len(dts_tau), 4, 4) for easier indexing in Kalman filter
+        F = moveaxis(F, -1, 0)
         return F
 
     def _construct_2C_torques_B(self, tauc, taus, Nc, Ns, dts):
@@ -310,10 +321,14 @@ class JaxTwoComponentPhaseWithDM:
         # )
         Na_tauSq_ = Na * tau**2 * leading_2nd_order_decay
 
-        B = zeros((len(dts_tau), 4))
-        # Assign values to B matrix
-        B = B.at[:, 0].set(taus * Na_tauSq_ + Nb_dtsSq_half)
-        B = B.at[:, 1].set(-tauc * Na_tauSq_ + Nb_dtsSq_half)
-        B = B.at[:, 2].set(taus * Na_tau_1m_dts_over_tau_decay + Nb_dts)
-        B = B.at[:, 3].set(-tauc * Na_tau_1m_dts_over_tau_decay + Nb_dts)
+        B0 = taus * Na_tauSq_ + Nb_dtsSq_half
+        B1 = -tauc * Na_tauSq_ + Nb_dtsSq_half
+        B2 = taus * Na_tau_1m_dts_over_tau_decay + Nb_dts
+        B3 = -tauc * Na_tau_1m_dts_over_tau_decay + Nb_dts
+        B = array(
+            [B0, B1, B2, B3],
+            dtype=self.dtype,
+        )
+        # shape (len(dts_tau), 4) for easier indexing in Kalman filter
+        B = moveaxis(B, -1, 0)
         return B

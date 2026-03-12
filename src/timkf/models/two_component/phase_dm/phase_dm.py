@@ -131,13 +131,19 @@ class TwoComponentPhaseModelWithDM:
         n_steps = len(self.dts)
         if self.numeric_impl == "jax":
             dtype = jnp.float64
-            F = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
-            F = F.at[:, :4, :4].set(jnp.asarray(F_2c, dtype=dtype))
-            F = F.at[:, 4, 4].set(jnp.asarray(f_dm, dtype=dtype))
+            F = jnp.block(
+                [
+                    [F_2c, jnp.zeros((n_steps, 4, 1), dtype=dtype)],
+                    [jnp.zeros((n_steps, 1, 4), dtype=dtype), f_dm[:, None, None]],
+                ]
+            )
 
-            Q = jnp.zeros((n_steps, self.n_states, self.n_states), dtype=dtype)
-            Q = Q.at[:, :4, :4].set(jnp.asarray(Q_2c, dtype=dtype))
-            Q = Q.at[:, 4, 4].set(jnp.asarray(q_dm, dtype=dtype))
+            Q = jnp.block(
+                [
+                    [Q_2c, jnp.zeros((n_steps, 4, 1), dtype=dtype)],
+                    [jnp.zeros((n_steps, 1, 4), dtype=dtype), q_dm[:, None, None]],
+                ]
+            )
 
             B = jnp.zeros((n_steps, self.n_states), dtype=dtype)
             B = B.at[:, :4].set(jnp.asarray(B_2c, dtype=dtype))
