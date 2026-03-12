@@ -67,9 +67,6 @@ class KalmanFilterStandard:
                 f"Available options are: {self.AVAILABLE_NUMERIC_IMPLS}"
             )
 
-        self.op_dtype = (
-            jnp.float64 if self.numeric_impl == "jax" else NP_LONGDOUBLE_TYPE
-        )
         self._load_prepared(prepared)
         self._set_backend()
 
