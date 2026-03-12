@@ -193,6 +193,7 @@ def build_two_component_dm_transform_fn(
         "log10Qdm": "Qdm",
         "log10EQUAD": "EQUAD",
         "log10jitter": "jitter",
+        "log10taudm": "tau_dm",
     }
     required_keys = (
         "delta_omgc_0",
