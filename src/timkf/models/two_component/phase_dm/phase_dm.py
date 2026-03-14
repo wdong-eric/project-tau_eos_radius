@@ -74,17 +74,18 @@ class TwoComponentPhaseModelWithDM:
             raise ValueError("Observation template must match the number of epochs")
 
     def prepare(self, params: dict) -> PreparedKFInputs:
-        tau = params["tau"]
         lag = params["lag"]
-        d_omgc_dot = params["delta_omgc_dot"]
-        ratio = params["ratio"]
-        Qc = params["Qc"]
-        Qs = params["Qs"]
         Qdm = params["Qdm"]
         tau_dm = params.get("tau_dm", None)
 
         F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(
-            tau, lag, d_omgc_dot, ratio, self.dts, Qc, Qs
+            dts=self.dts,
+            tau=params["tau"],
+            lag=lag,
+            d_omgc_dot=params["delta_omgc_dot"],
+            x_s=params["x_s"],
+            Qtot=params["Qtot"],
+            fqs=params["fqs"],
         )
         f_dm = self.impl._construct_dm_transit_F(self.dts, tau_dm=tau_dm)
         q_dm = self.impl._construct_dm_proccov_Q(self.dts, Qdm, tau_dm=tau_dm)

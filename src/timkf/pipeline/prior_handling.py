@@ -3,11 +3,13 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from typing import Callable
+import configparser
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro
+from jax.scipy.special import logit
 
 jax.config.update("jax_enable_x64", True)
 
@@ -121,6 +123,34 @@ def parse_prior_section(
     return parsed
 
 
+def load_prior_dict_from_config(
+    cfg: configparser.ConfigParser,
+    *,
+    default_prior_dict: dict[str, tuple] | None = None,
+    section: str = "priors",
+    name_map: dict[str, str] | None = None,
+) -> dict[str, tuple]:
+    """Load priors from config section; fall back to provided defaults."""
+    parsed = parse_prior_section(cfg, section=section, name_map=name_map)
+    if parsed:
+        return parsed
+    return {} if default_prior_dict is None else dict(default_prior_dict)
+
+
+def persist_priors_to_config(
+    cfg: configparser.ConfigParser,
+    prior_dict: dict[str, tuple],
+    *,
+    section: str = "priors",
+) -> None:
+    """Persist effective priors into config, replacing old section contents."""
+    if cfg.has_section(section):
+        cfg.remove_section(section)
+    cfg.add_section(section)
+    for name, spec in prior_dict.items():
+        cfg.set(section, name, ", ".join(str(v) for v in spec))
+
+
 def sample_initial_values(
     prior_specs: dict[str, PriorSpec],
     rng: np.random.Generator | None = None,
@@ -189,9 +219,9 @@ def build_two_component_dm_transform_fn(
         "delta_omgc_0",
         "delta_omgc_dot",
         "tau",
-        "ratio",
-        "Qc",
-        "Qs",
+        "x_s",
+        "Qtot",
+        "fqs",
         "Qdm",
         "EFAC",
         "EQUAD",
@@ -228,14 +258,26 @@ def build_two_component_dm_transform_fn(
                 "Missing omgc_dot parameter. Provide either z_delta_omgc_dot or delta_omgc_dot in priors."
             )
         # alternate alias for ratio/xs:
-        ratio_keys = [k for k in ("ratio", "xs") if k in p]
+        ratio_keys = [k for k in ("ratio", "x_s") if k in p]
         if len(ratio_keys) > 1:
             raise ValueError(
-                "Provide only one of ratio/log10ratio/xs/log10xs in priors."
+                "Provide only one of ratio/log10ratio/x_s/log10x_s in priors."
             )
-        if "xs" in p:
-            xs = p.pop("xs")
-            p["ratio"] = (1.0 / xs) - 1.0
+        if "ratio" in p:
+            ratio = p.pop("ratio")
+            p["x_s"] = 1.0 / (ratio + 1.0)
+
+        # alternate alias for fqs:
+        fqs_keys = [k for k in ("fqs", "eta") if k in p]
+        if len(fqs_keys) > 1:
+            raise ValueError(
+                "Provide only one of fqs/log10fqs/eta/log10eta in priors. eta = logit(fqs) - logit(x_s), it lives in an unconstrained space and can be more convenient to sample without caring about bounds due to x_s dependency, if d = fqs - x_s is sampled. Cautious with prior mismatch."
+            )
+        if "eta" in p:
+            eta = p.pop("eta")
+            x_s = p.get("x_s")
+            fqs = jax.nn.sigmoid(eta + logit(x_s))
+            p["fqs"] = fqs
 
         missing = [k for k in required_keys if k not in p]
         if missing:

@@ -21,25 +21,31 @@ class NumpyTwoComponentPhaseWithDM:
         )  # float64 -> 1e-5
 
     @staticmethod
-    def param_map(tau, lag, d_omgc_dot, ratio):
+    def param_map(tau, lag, d_omgc_dot, x_s, Qtot, fqs):
         """Map physical parameters to Kalman parameters. d_omgc_dot is the residual of <Omega_dot> - Omega_dot_ref."""
-        taus = (1 + ratio) * tau
-        tauc = (1 + ratio) / ratio * tau
-        Nc = d_omgc_dot + ratio / (1 + ratio) * lag / tau
-        Ns = d_omgc_dot - lag / tau * (1 + ratio) ** -1
+        taus = tau / x_s
+        tauc = tau / (1 - x_s)
+        Nc = d_omgc_dot + (1 - x_s) * lag / tau
+        Ns = d_omgc_dot - lag / tau * x_s
+        Qs = Qtot * fqs
+        Qc = Qtot * (1 - fqs)
 
         return (
             NP_LONGDOUBLE_TYPE(tauc),
             NP_LONGDOUBLE_TYPE(taus),
             NP_LONGDOUBLE_TYPE(Nc),
             NP_LONGDOUBLE_TYPE(Ns),
+            NP_LONGDOUBLE_TYPE(Qc),
+            NP_LONGDOUBLE_TYPE(Qs),
         )
 
-    def initialise_KFmatricesFQB(self, tau, lag, d_omgc_dot, ratio, dts, Qc, Qs):
+    def initialise_KFmatricesFQB(self, dts, tau, lag, d_omgc_dot, x_s, Qtot, fqs):
         """
         Initialise Kalman matrices: F, Q, B.
         """
-        tauc, taus, Nc, Ns = self.param_map(tau, lag, d_omgc_dot, ratio)
+        tauc, taus, Nc, Ns, Qc, Qs = self.param_map(
+            tau, lag, d_omgc_dot, x_s, Qtot, fqs
+        )
 
         dts = np.asarray(dts, dtype=self.dtype)
         self.dts_tau = dts / NP_LONGDOUBLE_TYPE(tau)

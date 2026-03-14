@@ -1,7 +1,8 @@
 from .analysis_core import AnalysisRunner
 from .cli import PipelineCLI
-from .prior_config import load_prior_dict_from_config, persist_priors_to_config
 from .prior_handling import (
+    load_prior_dict_from_config,
+    persist_priors_to_config,
     create_prior_specs,
     get_fixed_param_items,
     get_sampled_param_names,

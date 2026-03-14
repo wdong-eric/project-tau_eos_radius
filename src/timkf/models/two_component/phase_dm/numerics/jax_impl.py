@@ -6,6 +6,7 @@ built in ``timkf.observations.builders``.
 """
 
 import jax
+import jax.numpy as jnp
 from jax.numpy import finfo, float64, array, asarray
 from jax.numpy import (
     ceil,
@@ -49,22 +50,10 @@ class JaxTwoComponentPhaseWithDM:
             log10((finfo(self.dtype).eps) ** (1 / self.highest_leading_order))
         )  # float64 -> 1e-5
 
-    @staticmethod
-    def param_map(tau, lag, d_omgc_dot, ratio):
-        """Map physical parameters to Kalman parameters. d_omgc_dot is the residual of <Omega_dot> - Omega_dot_ref."""
-        taus = (1 + ratio) * tau
-        tauc = (1 + ratio) / ratio * tau
-        Nc = d_omgc_dot + ratio / (1 + ratio) * lag / tau
-        Ns = d_omgc_dot - lag / tau * (1 + ratio) ** -1
-
-        return (float64(tauc), float64(taus), float64(Nc), float64(Ns))
-
-    def initialise_KFmatricesFQB(self, tau, lag, d_omgc_dot, ratio, dts, Qc, Qs):
+    def initialise_KFmatricesFQB(self, dts, tau, lag, d_omgc_dot, x_s, Qtot, fqs):
         """
         Initialise Kalman matrices: F, Q, B.
         """
-        tauc, taus, Nc, Ns = self.param_map(tau, lag, d_omgc_dot, ratio)
-
         dts = asarray(dts, dtype=self.dtype)
         self.dts_tau = dts / float64(tau)
         # jnp.expm1 does not support dtype specification, make sure the input is already in dtype
@@ -79,9 +68,9 @@ class JaxTwoComponentPhaseWithDM:
         self.ones_like_dts = ones_like(dts, dtype=self.dtype)
         self.zeros_like_dts = zeros_like(dts, dtype=self.dtype)
 
-        F = self._construct_2C_transit_F(tauc, taus)
-        Q = self._construct_2C_proccov_Q(tauc, taus, Qc, Qs)
-        B = self._construct_2C_torques_B(tauc, taus, Nc, Ns, dts)
+        F = self._construct_2C_transit_F(tau, x_s)
+        Q = self._construct_2C_proccov_Q(Qtot, fqs, tau, x_s)
+        B = self._construct_2C_torques_B(dts, tau, d_omgc_dot, x_s, lag / tau)
 
         return F, Q, B
 
@@ -139,7 +128,222 @@ class JaxTwoComponentPhaseWithDM:
         dts = asarray(dts, dtype=self.dtype)
         return zeros(dts.shape, dtype=self.dtype)
 
-    def _construct_2C_proccov_Q(self, tauc, taus, Qc, Qs):
+    def _construct_2C_proccov_Q(self, Qtot, fqs, tau, x_s):
+        # Qaa = (Qc + Qs) * x_s**2 * (1 - x_s) ** 2 / tau**2
+        # Qab = x_s * (1 - x_s) * (Qc * x_s - Qs * (1 - x_s)) / tau
+        # Qbb = Qc * x_s**2 + Qs * (1 - x_s) ** 2
+        x_c = 1 - x_s
+        Qaa = Qtot * x_s**2 * x_c**2
+        Qab = Qtot * x_s * x_c * (x_s - fqs)
+        Qbb = Qtot * (x_s**2 * (1 - fqs) + x_c**2 * fqs)
+
+        # assign variable names for convenience (remove self. prefix)
+        dts_tau = self.dts_tau
+        decay_m1 = self.decay_m1
+        decay = self.decay
+        decay_sq_m1 = expm1(-2 * dts_tau)
+        decay_m1_sq = decay_m1**2
+        leading_2nd_order_decay = decay_m1 + dts_tau
+        another_leading_2nd_order_decay = decay_m1 + dts_tau * decay
+
+        small_mask = self.small_mask
+        ## Sig matrices scaled, e.g. by tau^3
+        Sig_AA = leading_2nd_order_decay - (1 / 2) * decay_m1_sq
+        # # manual Taylor expansion for small dts/tau - Sig_AA
+        TE_COEF = [0, 0, 0, 1 / 3, -1 / 4]
+        TE_COEF.reverse()
+        Sig_AA = where(
+            small_mask,
+            polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_AA,
+        )
+        Sig_BB = dts_tau**3 / 3
+        Sig_AB = another_leading_2nd_order_decay + dts_tau**2 / 2
+        # # manual Taylor expansion for small dts/tau - Sig_AB
+        TE_COEF = [0, 0, 0, 1 / 3, -1 / 8]
+        TE_COEF.reverse()
+        Sig_AB = where(
+            small_mask,
+            polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_AB,
+        )
+
+        ## Sig matrices scaled, e.g. by tau^2
+        Sig_Aa = decay_m1_sq / 2
+        Sig_Ba = -another_leading_2nd_order_decay
+        # # manual Taylor expansion for small dts/tau - Sig_Ba
+        TE_COEF = [0, 0, -1 / 2, 1 / 3]
+        TE_COEF.reverse()
+        Sig_Ba = where(
+            small_mask,
+            -polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_Ba,
+        )
+        Sig_Ab = leading_2nd_order_decay
+        # # manual Taylor expansion for small dts/tau - Sig_Ab
+        TE_COEF = [0, 0, 1 / 2, -1 / 6]
+        TE_COEF.reverse()
+        Sig_Ab = where(
+            small_mask,
+            polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            Sig_Ab,
+        )
+        Sig_Bb = dts_tau**2 / 2
+
+        ## Sig matrices scaled, e.g. by tau
+        Sig_aa = -decay_sq_m1 / 2
+        Sig_ab = -decay_m1
+        Sig_bb = dts_tau
+
+        # tau**3 terms
+        Q00 = (Sig_AA * Qaa / x_s**2 + 2 * Sig_AB * Qab / x_s + Sig_BB * Qbb) * tau**3
+        Q01 = (
+            -Sig_AA * Qaa / (x_s * x_c)
+            + (1 / x_s - 1 / x_c) * Sig_AB * Qab
+            + Sig_BB * Qbb
+        ) * tau**3
+        Q11 = (Sig_AA * Qaa / x_c**2 - 2 * Sig_AB * Qab / x_c + Sig_BB * Qbb) * tau**3
+        Q10 = Q01
+        # tau**2 terms
+        Q02 = (
+            Sig_Aa * Qaa / x_s**2
+            + Sig_Ba * Qab / x_s
+            + Sig_Ab * Qab / x_s
+            + Sig_Bb * Qbb
+        ) * tau**2
+        Q03 = (
+            -Sig_Aa * Qaa / (x_s * x_c)
+            - Sig_Ba * Qab / x_c
+            + Sig_Ab * Qab / x_s
+            + Sig_Bb * Qbb
+        ) * tau**2
+        Q12 = (
+            -Sig_Aa * Qaa / (x_s * x_c)
+            + Sig_Ba * Qab / x_s
+            - Sig_Ab * Qab / x_c
+            + Sig_Bb * Qbb
+        ) * tau**2
+        Q13 = (
+            Sig_Aa * Qaa / x_c**2
+            - Sig_Ba * Qab / x_c
+            - Sig_Ab * Qab / x_c
+            + Sig_Bb * Qbb
+        ) * tau**2
+        Q20 = Q02
+        Q21 = Q12
+        Q30 = Q03
+        Q31 = Q13
+        # tau terms
+        Q22 = (Sig_aa * Qaa / x_s**2 + 2 * Sig_ab * Qab / x_s + Sig_bb * Qbb) * tau
+        Q23 = (
+            -Sig_aa * Qaa / (x_s * x_c)
+            - Sig_ab * Qab / x_c
+            + Sig_ab * Qab / x_s
+            + Sig_bb * Qbb
+        ) * tau
+        Q33 = (Sig_aa * Qaa / x_c**2 - 2 * Sig_ab * Qab / x_c + Sig_bb * Qbb) * tau
+        Q32 = Q23
+
+        Q = array(
+            [
+                [Q00, Q01, Q02, Q03],
+                [Q10, Q11, Q12, Q13],
+                [Q20, Q21, Q22, Q23],
+                [Q30, Q31, Q32, Q33],
+            ],
+            dtype=self.dtype,
+        )
+        # shape (4, 4, len(dts_tau)) -> (len(dts_tau), 4, 4) for easier indexing in Kalman filter
+        Q = moveaxis(Q, -1, 0)
+        return Q
+
+    def _construct_2C_transit_F(self, tau, x_s):
+        # assign variable names for convenience (remove self. prefix)
+        dts_tau = self.dts_tau
+        decay = self.decay
+        decay_m1 = self.decay_m1
+        # the 2nd order onward decay term for exp(-dts/tau)
+        leading_2nd_order_decay = decay_m1 + dts_tau
+        small_mask = self.small_mask
+        # # manual Taylor expansion for small dts/tau -- exp(-dts/tau)-1+dts/tau
+        TE_COEF = [0, 0, 1 / 2, -1 / 6]
+        TE_COEF.reverse()
+        TE_COEF = array(TE_COEF, dtype=self.dtype)
+        leading_2nd_order_decay = where(
+            small_mask, polyval(TE_COEF, dts_tau), leading_2nd_order_decay
+        )
+        # Keep tracer-safe: no Python boolean/assert on JAX arrays.
+        # assert (leading_2nd_order_decay >= 0).all(), (
+        #     f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
+        # )
+
+        # Initialize F with direct assignments
+        F00 = self.ones_like_dts
+        F01 = self.zeros_like_dts
+        F10 = self.zeros_like_dts
+        F11 = self.ones_like_dts
+        F20 = self.zeros_like_dts
+        F21 = self.zeros_like_dts
+        F30 = self.zeros_like_dts
+        F31 = self.zeros_like_dts
+
+        F02 = tau * (-decay_m1 * (1 - x_s) + dts_tau * x_s)
+        F03 = tau * leading_2nd_order_decay * (1 - x_s)
+        F12 = tau * leading_2nd_order_decay * x_s
+        F13 = tau * (-decay_m1 * x_s + dts_tau * (1 - x_s))
+        F22 = x_s + (1 - x_s) * decay
+        F23 = -decay_m1 * (1 - x_s)
+        F32 = -decay_m1 * x_s
+        F33 = (1 - x_s) + x_s * decay
+        # Reparameterized F for better readability (unclear if this is more efficient to compute)
+        F = array(
+            [
+                [F00, F01, F02, F03],
+                [F10, F11, F12, F13],
+                [F20, F21, F22, F23],
+                [F30, F31, F32, F33],
+            ],
+            dtype=self.dtype,
+        )
+        # shape (4, 4, len(dts_tau)) -> (len(dts_tau), 4, 4) for easier indexing in Kalman filter
+        F = moveaxis(F, -1, 0)
+        return F
+
+    def _construct_2C_torques_B(self, dts, tau, d_omgc_dot, x_s, lag_over_tau):
+        # assign variable names for convenience (remove self. prefix)
+        dts_tau = self.dts_tau
+        decay_m1 = self.decay_m1
+        # the 2nd order onward decay term for exp(-dts/tau)
+        leading_2nd_order_decay = decay_m1 + dts_tau
+        # # manual Taylor expansion for small dts/tau -- exp(-dts/tau)-1+dts/tau
+        small_mask = self.small_mask
+        TE_COEF = [0, 0, 1 / 2, -1 / 6]
+        TE_COEF.reverse()
+        leading_2nd_order_decay = where(
+            small_mask,
+            polyval(array(TE_COEF, dtype=self.dtype), dts_tau),
+            leading_2nd_order_decay,
+        )
+        # Keep tracer-safe: no Python boolean/assert on JAX arrays.
+        # assert (leading_2nd_order_decay >= 0).all(), (
+        #     f"exp(-dts/tau) - 1 + dts/tau cannot be negative: {leading_2nd_order_decay}"
+        # )
+
+        # Reparameterized B for better readability (unclear if this is more efficient to compute)
+        B = lag_over_tau * array(
+            [
+                tau**2 * (1 - x_s) * leading_2nd_order_decay,
+                -(tau**2) * x_s * leading_2nd_order_decay,
+                -tau * (1 - x_s) * decay_m1,
+                tau * x_s * decay_m1,
+            ],
+            dtype=self.dtype,
+        ) + d_omgc_dot * array([dts**2 / 2, dts**2 / 2, dts, dts], dtype=self.dtype)
+        # shape (len(dts_tau), 4) for easier indexing in Kalman filter
+        B = moveaxis(B, -1, 0)
+        return B
+
+    def _construct_2C_proccov_Q_legacy(self, tauc, taus, Qc, Qs):
         tau = 1 / (1 / tauc + 1 / taus)
         Qaa = (Qc + Qs) / (tauc + taus) ** 2
         Qab = (Qc * tauc - Qs * taus) / (tauc + taus) ** 2
@@ -237,7 +441,7 @@ class JaxTwoComponentPhaseWithDM:
         Q = moveaxis(Q, -1, 0)
         return Q
 
-    def _construct_2C_transit_F(self, tauc, taus):
+    def _construct_2C_transit_F_legacy(self, tauc, taus):
         # dts = np.asarray(dts, dtype=self.dtype)
         tau = 1 / (1 / tauc + 1 / taus)
 
@@ -293,7 +497,7 @@ class JaxTwoComponentPhaseWithDM:
         F = moveaxis(F, -1, 0)
         return F
 
-    def _construct_2C_torques_B(self, tauc, taus, Nc, Ns, dts):
+    def _construct_2C_torques_B_legacy(self, tauc, taus, Nc, Ns, dts):
         tau = (tauc * taus) / (tauc + taus)
         Na = (Nc - Ns) / (tauc + taus)
         Nb = (tauc * Nc + taus * Ns) / (tauc + taus)
