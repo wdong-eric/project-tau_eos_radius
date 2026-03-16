@@ -280,6 +280,7 @@ def make_cornerplot(
     sampled_names: list[str],
     out_path: str,
     prior_support: dict[str, tuple[float, float]] | None = None,
+    latex_labels: dict[str, str] | None = None,
 ):
     """Create and save a posterior corner plot."""
     samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
@@ -298,6 +299,11 @@ def make_cornerplot(
         (prior_support.get(sampled_names[i])[0], prior_support.get(sampled_names[i])[1])
         for i in sel
     ]
+    labels = (
+        [latex_labels.get(name, name) for name in sampled_names]
+        if latex_labels
+        else sampled_names
+    )
     default_corner_kwargs = dict(
         bins=nbins,
         range=corner_range,
@@ -305,12 +311,11 @@ def make_cornerplot(
         smooth=None,
         smooth1d=None,
         levels=[1 - np.exp(-0.5), 1 - np.exp(-2), 1 - np.exp(-9 / 2)],
-        titles=[""] * n_dim,
         show_titles=True,
         title_fmt=".2e",
         title_kwargs={"fontsize": rcParams["axes.titlesize"]},
         quantiles=[0.16, 0.5, 0.84],
-        labels=[sampled_names[i] for i in sel],
+        labels=labels,
     )
     fig = corner.corner(samples_2d, **default_corner_kwargs)
     fig.savefig(out_path, dpi=300)

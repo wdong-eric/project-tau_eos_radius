@@ -31,6 +31,21 @@ PRIOR_NAME_MAP = {
     "log10qdm": "log10Qdm",
     "log10qc": "log10Qc",
     "log10qs": "log10Qs",
+    "log10qtot": "log10Qtot",
+}
+
+LATEX_NAME_MAP = {
+    "EFAC": r"$\rm{EFAC}$",
+    "log10EQUAD": r"$\log_{10}\rm{EQUAD}$",
+    "log10jitter": r"$\log_{10}{\rm{jitter}}$",
+    "log10Qdm": r"$\log_{10}Q_{\rm{DM}}$",
+    "log10Qtot": r"$\log_{10}Q_{\rm{tot}}$",
+    "fqs": r"$f_{Q_{\rm{s}}}$",
+    "log10tau_dm": r"$\log_{10}\tau_{\rm{DM}}$",
+    "log10tau": r"$\log_{10}\tau$",
+    "x_s": r"$x_{\rm{s}}$",
+    "z_delta_omgc0": r"$Z_{\delta\Omega_{\rm{c,0}}}$",
+    "z_delta_omgc_dot": r"$Z_{\delta\dot{\Omega}_{\rm{c}}}$",
 }
 
 
@@ -57,6 +72,7 @@ def diagnostic_summary(
         sampled_names=sampled_names,
         out_path=corner_path,
         prior_support=None,
+        latex_labels=LATEX_NAME_MAP,
     )
 
     phase_path = f"{out_directory}/phase_omgc_dm_diagnostics.png"
