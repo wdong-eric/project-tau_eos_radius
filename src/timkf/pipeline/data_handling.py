@@ -29,9 +29,9 @@ def extract_sorted_toa_arrays_from_psr(
     phase_pn = np.asarray(psr.pulse_number[isort], dtype=NP_LONGDOUBLE_TYPE)
     # phase relative to the first pulse (i.e. set the phase of the first pulse to 0)
     phase_pn = (phase_pn - phase_pn[0]) * (2 * np.pi)
-
-    phase_res = np.asarray(psr.phaseresiduals()[isort], dtype=NP_LONGDOUBLE_TYPE)
-    phase_res = phase_res * (2 * np.pi)
+    # use residuals() instead of phaseresiduals() to avoid implicit conversion by libstempo,
+    # which uses residuals() * "F0".val
+    time_res_s = np.asarray(psr.residuals(removemean=False)[isort], dtype=NP_LONGDOUBLE_TYPE)
 
     # f_0 is in units of Hz
     f_0 = NP_LONGDOUBLE_TYPE(psr["F0"].val)
@@ -39,13 +39,15 @@ def extract_sorted_toa_arrays_from_psr(
     f_dot = NP_LONGDOUBLE_TYPE(psr["F1"].val)
     # PEPOCH is in units of days (MJD)
     pe_epoch = NP_LONGDOUBLE_TYPE(psr["PEPOCH"].val)
-    # update f_0 deterministically to the first pet
-    f_0_at_first_toa = f_0 + f_dot * (pets[0] - pe_epoch) * DAY_TO_SECONDS
+    # update f_0 deterministically to all pets
+    f_0_at_all_toas = f_0 + f_dot * (pets - pe_epoch) * DAY_TO_SECONDS
 
+    # tempo residuals are in units of seconds -> convert to phase residuals (to second order)
+    phase_res = time_res_s * (2 * np.pi * f_0_at_all_toas)
     # toaerrs are in units of us -> convert to seconds
     toa_errors_sec = np.asarray(psr.toaerrs[isort], dtype=NP_LONGDOUBLE_TYPE) * 1e-6
-    # phase measurement error (to leading order)
-    var_phase = (toa_errors_sec * f_0_at_first_toa * (2 * np.pi)) ** 2
+    # phase measurement error (to second order)
+    var_phase = (toa_errors_sec * f_0_at_all_toas * (2 * np.pi)) ** 2
     # record the frequency channel
     freq_mhz = np.asarray(psr.freqs[isort], dtype=NP_LONGDOUBLE_TYPE)
 
@@ -60,7 +62,7 @@ def extract_sorted_toa_arrays_from_psr(
         "var_phase_rad2": np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE),
         "freq_mhz": np.asarray(freq_mhz, dtype=NP_LONGDOUBLE_TYPE),
         "system_label_toa": np.asarray(system_label, dtype=object),
-        "omgc0_par": float(f_0_at_first_toa * (2 * np.pi)),
+        "omgc0_par": float(f_0_at_all_toas[0] * (2 * np.pi)),
         "omgc_dot_par": float(f_dot * (2 * np.pi)),
     }
 
