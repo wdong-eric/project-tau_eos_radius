@@ -19,7 +19,7 @@ __marimo__/
 data/
 
 # outputs
-outdir/
+outdir*
 results-parkes/
 
 # ozstar specific files
