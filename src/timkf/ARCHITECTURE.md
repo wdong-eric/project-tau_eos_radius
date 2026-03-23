@@ -1,18 +1,18 @@
 # Package Architecture (Current)
 
 ## Data Flow
-1. `TwoComponentPhaseModelWithDM` builds a dense observation template once from epoch-local inputs.
+1. `TwoComponentPhaseModelWithDM` builds a padded observation template once from epoch-local inputs.
 2. `model.prepare(params)` combines cached observations with dynamics and initial-state construction.
-3. `PreparedKFInputs` carries dense `y/H/R/F/B/Q/x0/P0` tensors into the filter.
-4. `KalmanFilterStandard` runs the dense KF loop or the JAX scan likelihood path.
+3. `PreparedKFInputs` carries padded `y/H/R/F/B/Q/x0/P0` tensors into the filter.
+4. `KalmanFilterStandard` runs the padded KF loop or the JAX scan likelihood path.
 
 ## Key Modules
 - `timkf/observations/builders.py`
-  - dense observation template/cache construction only.
+  - padded observation template/cache construction only.
 - `timkf/models/two_component/phase_dm/phase_dm.py`
   - explicit `prepare(params) -> PreparedKFInputs` model contract.
 - `timkf/kalman/kalman.py`
-  - dense Kalman execution and JAX scan helpers.
+  - padded Kalman execution and JAX scan helpers.
   - `PreparedKFInputs` immutable runtime pack.
 - `timkf/pipeline/prior_handling.py`
   - canonical prior specs with direct parameter names.

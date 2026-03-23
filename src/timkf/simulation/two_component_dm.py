@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 
 from ..models import TwoComponentPhaseModelWithDM
-from ..observations import unpack_dense_epochs
+from ..observations import unpack_padded_epochs
 
 
 def _sample_gaussian_psd(rng: np.random.Generator, cov: np.ndarray) -> np.ndarray:
@@ -18,7 +18,7 @@ def _sample_gaussian_psd(rng: np.random.Generator, cov: np.ndarray) -> np.ndarra
     return evecs @ (np.sqrt(evals) * z)
 
 
-def _slice_dense_matrices(values, obs_dim_by_epoch) -> list[np.ndarray]:
+def _slice_padded_matrices(values, obs_dim_by_epoch) -> list[np.ndarray]:
     arr = np.asarray(values, dtype=np.float64)
     dims = np.asarray(obs_dim_by_epoch, dtype=np.int32)
     return [arr[idx, :m_t, :] for idx, m_t in enumerate(dims)]
@@ -61,8 +61,8 @@ def simulate_two_component_dm_epochs(
     B = np.asarray(prepared.B, dtype=np.float64)
     x0 = np.asarray(prepared.x0, dtype=np.float64)
     P0 = np.asarray(prepared.P0, dtype=np.float64)
-    H_dense = np.asarray(prepared.H, dtype=np.float64)
-    R_dense = np.asarray(prepared.R, dtype=np.float64)
+    H_padded = np.asarray(prepared.H, dtype=np.float64)
+    R_padded = np.asarray(prepared.R, dtype=np.float64)
     obs_dims = np.asarray(prepared.obs_dim_by_epoch, dtype=np.int32)
 
     x_true = np.zeros((times.shape[0], model.n_states), dtype=np.float64)
@@ -72,8 +72,8 @@ def simulate_two_component_dm_epochs(
         x_true[epoch] = F[epoch - 1] @ x_true[epoch - 1] + B[epoch - 1] + proc
 
     y_by_epoch: list[np.ndarray] = []
-    H_by_epoch = _slice_dense_matrices(H_dense, obs_dims)
-    R_by_epoch = unpack_dense_epochs(R_dense, obs_dims)
+    H_by_epoch = _slice_padded_matrices(H_padded, obs_dims)
+    R_by_epoch = unpack_padded_epochs(R_padded, obs_dims)
     for epoch, (H_t, R_t) in enumerate(zip(H_by_epoch, R_by_epoch)):
         meas = _sample_gaussian_psd(rng, R_t)
         y_by_epoch.append(H_t @ x_true[epoch] + meas)
@@ -88,6 +88,6 @@ def simulate_two_component_dm_epochs(
         "B": B,
         "x0": x0,
         "P0": P0,
-        "y_dense": np.asarray(prepared.y, dtype=np.float64),
+        "y_padded": np.asarray(prepared.y, dtype=np.float64),
         "obs_dim_by_epoch": obs_dims,
     }

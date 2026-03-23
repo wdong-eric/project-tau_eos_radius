@@ -8,7 +8,7 @@ from matplotlib.gridspec import GridSpec
 import corner
 
 from timkf.kalman import KalmanFilterStandard
-from timkf.observations import unpack_dense_epochs
+from timkf.observations import unpack_padded_epochs
 
 
 def idata_theta_to_2d(
@@ -351,8 +351,8 @@ def make_state_diagnostic_plot(
     prepared = model.prepare(params_point)
     states_point = KalmanFilterStandard(prepared).get_states()
     obs_dims = np.asarray(prepared.obs_dim_by_epoch, dtype=np.int32)
-    y_dense = np.asarray(prepared.y, dtype=np.float64)
-    obs_by_epoch = unpack_dense_epochs(y_dense, obs_dims)
+    y_padded = np.asarray(prepared.y, dtype=np.float64)
+    obs_by_epoch = unpack_padded_epochs(y_padded, obs_dims)
 
     return plot_phase_omgc_dm_diagnostics(
         times_epoch_sec=times_epoch_sec,

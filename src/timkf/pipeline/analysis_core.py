@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from configparser import ConfigParser
 from typing import Callable, Literal
 
 import arviz as az
@@ -41,6 +40,8 @@ class AnalysisRunner:
 
         z0_half_width = np.float64(omgc0_err / omgc0_scale)
         z1_half_width = np.float64(omgc_dot_err / omgc_dot_scale)
+        # If the user did not declare scaled spin priors explicitly, derive weak
+        # defaults from the timing-model uncertainties so the sampler still has a sane box.
         if omgc0_scaled_name not in defined:
             prior_dict[omgc0_scaled_name] = ("u", -z0_half_width, z0_half_width)
         if omgc_dot_scaled_name not in defined:

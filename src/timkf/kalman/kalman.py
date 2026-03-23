@@ -27,7 +27,7 @@ class KFResult:
 
 @dataclass(frozen=True)
 class PreparedKFInputs:
-    """Immutable dense Kalman inputs for one parameter point."""
+    """Immutable padded Kalman inputs for one parameter point."""
 
     numeric_impl: str
     y: Any
@@ -55,7 +55,7 @@ class PreparedKFInputs:
 
 
 class KalmanFilterStandard:
-    """Standard dense Kalman filter fed by PreparedKFInputs."""
+    """Standard padded Kalman filter fed by PreparedKFInputs."""
 
     AVAILABLE_NUMERIC_IMPLS = ["numpy", "jax"]
 

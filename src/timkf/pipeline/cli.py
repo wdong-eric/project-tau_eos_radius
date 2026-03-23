@@ -5,6 +5,7 @@ import configparser
 from pathlib import Path
 from typing import Any
 
+
 class PipelineCLI:
     """Command line interface for the per-pulsar analysis pipeline."""
 
@@ -12,6 +13,7 @@ class PipelineCLI:
     CONFIG_MAPPABLES: dict[str, tuple[str, str, type]] = {
         "parfile": ("data_spec", "parfile", str),
         "timfile": ("data_spec", "timfile", str),
+        "data_mode": ("data_spec", "data_mode", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
         "tempo_residual": ("data_spec", "tempo_residual", bool),
         "num_warmup": ("sampler_config", "num_warmup", int),
@@ -46,7 +48,8 @@ class PipelineCLI:
             Path(self.args.out_directory).expanduser() / f"{self.args.tag}_cfg.ini"
         )
 
-        # Precedence: local tag_cfg.ini < --src_config overlays < CLI
+        # Precedence is "previous run snapshot < explicit config overlays < current CLI"
+        # so re-running a tag behaves like resuming the last known configuration.
         self.load_config(self.local_cfg_path)
         if self.args.src_config:
             cfgs = [cfg for sub in self.args.src_config for cfg in sub]
@@ -86,6 +89,13 @@ class PipelineCLI:
             type=str,
             default=None,
             help="Path to the TOAs tim file (required on first run per target).",
+        )
+        common.add_argument(
+            "--data_mode",
+            type=str,
+            default=None,
+            choices=["nb", "wb"],
+            help="Observation mode: narrowband multichannel TOAs or wideband joint phase+DM.",
         )
         common.add_argument(
             "--numeric_impl",
@@ -225,6 +235,7 @@ class PipelineCLI:
         for arg_name, (section, key, cast) in self.CONFIG_MAPPABLES.items():
             if getattr(self.args, arg_name, None) is not None:
                 continue
+            # Only backfill values the user did not supply this run.
             cfg_value = self._read_config_value(section, key, cast)
             if cfg_value is not None:
                 setattr(self.args, arg_name, cfg_value)
