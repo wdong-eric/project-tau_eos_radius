@@ -23,6 +23,8 @@ def _required_runtime_args(*, seed: int = 0, num_samples: int = 20) -> list[str]
     return [
         "--numeric_impl",
         "jax",
+        "--dm_process",
+        "rw",
         "--num_warmup",
         "10",
         "--num_samples",
@@ -140,7 +142,7 @@ def test_cli_src_config_order_last_wins(tmp_path: Path):
     cfg1 = tmp_path / "cfg1.ini"
     cfg1.write_text(
         (
-            f"[data_spec]\nparfile = {par}\ntimfile = {tim}\nnumeric_impl = jax\n"
+            f"[data_spec]\nparfile = {par}\ntimfile = {tim}\nnumeric_impl = jax\ndm_process = rw\n"
             "[sampler_config]\n"
             "num_warmup = 10\n"
             "num_samples = 20\n"
@@ -186,13 +188,15 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
         argv=[
             "-c",
             str(sparse),
-            "--num_samples",
-            "77",
-            "--numeric_impl",
-            "jax",
-            "--num_warmup",
-            "10",
-            "--num_chains",
+                "--num_samples",
+                "77",
+                "--numeric_impl",
+                "jax",
+                "--dm_process",
+                "rw",
+                "--num_warmup",
+                "10",
+                "--num_chains",
             "1",
             "--seed",
             "0",
@@ -232,6 +236,45 @@ def test_cli_data_mode_alias_is_canonicalized_and_persisted(tmp_path: Path):
     assert cli.args.data_mode == "wb"
     cfg = _read_cfg(Path(cli.local_cfg_path))
     assert cfg.get("data_spec", "data_mode") == "wb"
+
+
+def test_cli_dm_process_and_tie_initial_spin_offsets_are_persisted(tmp_path: Path):
+    par = tmp_path / "dm.par"
+    tim = tmp_path / "dm.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetDm",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--dm_process",
+            "ou",
+            "--no-tie_initial_spin_offsets",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "10",
+            "--num_samples",
+            "20",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+        ]
+    )
+
+    assert cli.args.dm_process == "ou"
+    assert cli.args.tie_initial_spin_offsets is False
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("data_spec", "dm_process") == "ou"
+    assert cfg.getboolean("data_spec", "tie_initial_spin_offsets") is False
 
 
 def test_cli_force_global_system_tag_is_persisted_and_reused(tmp_path: Path):

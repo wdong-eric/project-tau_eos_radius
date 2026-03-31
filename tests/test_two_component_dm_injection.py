@@ -27,7 +27,6 @@ def test_two_component_dm_injection_smoke():
         "delta_omgc_0": 0.02,
         "delta_phic_0": 0.2,
         "delta_phis_0": 0.2,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
         "EFAC_GLOBAL": 1.0,
         "EQUAD_GLOBAL": 0.0,
@@ -40,6 +39,7 @@ def test_two_component_dm_injection_smoke():
         meas_cov_diag=var_diag,
         params=true_params,
         omega_ref=120.0,
+        dm_process="rw",
         seed=20260303,
     )
 
@@ -51,6 +51,10 @@ def test_two_component_dm_injection_smoke():
         nu_ep_MHz=nu_ep,
         omega_ref=120.0,
         data_mode="nb",
+        dm_process="rw",
+        system_tag_by_epoch=[
+            np.full(nu_t.shape, "GLOBAL", dtype=object) for nu_t in nu_ep
+        ],
         numeric_impl="numpy",
     )
     prepared = model.prepare(true_params)

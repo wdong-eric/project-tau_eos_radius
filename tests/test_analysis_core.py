@@ -29,7 +29,19 @@ def test_setup_priors_autofills_canonical_spin_parameters():
     runner = _runner()
     psr = _TempoPsr(f0_err=1.0e-8, f1_err=2.0e-16)
 
-    specs = runner.setup_priors(prior_dict_input={}, tempo_psr=psr)
+    with pytest.raises(ValueError, match="Missing required scaled spin priors"):
+        runner.setup_priors(prior_dict_input={}, tempo_psr=psr, derive_missing_spin_priors=False)
+
+
+def test_setup_priors_can_opt_in_to_autofill_canonical_spin_parameters():
+    runner = _runner()
+    psr = _TempoPsr(f0_err=1.0e-8, f1_err=2.0e-16)
+
+    specs = runner.setup_priors(
+        prior_dict_input={},
+        tempo_psr=psr,
+        derive_missing_spin_priors=True,
+    )
 
     expected0 = 1.0e-8 * 2.0 * math.pi * 1.0e3 / Z_OMGC0
     expected1 = 2.0e-16 * 2.0 * math.pi * 1.0e3 / Z_OMGC_DOT
@@ -46,11 +58,14 @@ def test_setup_priors_preserves_explicit_spin_parameters():
     psr = _TempoPsr(f0_err=1.0e-8, f1_err=2.0e-16)
 
     specs = runner.setup_priors(
-        prior_dict_input={"delta_omgc_0": ("u", -1.0, 1.0)},
+        prior_dict_input={
+            "z_delta_omgc_0": ("u", -1.0, 1.0),
+            "z_delta_omgc_dot": ("u", -2.0, 2.0),
+        },
         tempo_psr=psr,
     )
 
-    assert specs["delta_omgc_0"].low == -1.0
-    assert specs["delta_omgc_0"].high == 1.0
-    assert "z_delta_omgc_0" in specs
-    assert "z_delta_omgc_dot" in specs
+    assert specs["z_delta_omgc_0"].low == -1.0
+    assert specs["z_delta_omgc_0"].high == 1.0
+    assert specs["z_delta_omgc_dot"].low == -2.0
+    assert specs["z_delta_omgc_dot"].high == 2.0

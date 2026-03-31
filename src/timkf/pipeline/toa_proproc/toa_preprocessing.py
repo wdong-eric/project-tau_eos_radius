@@ -22,6 +22,16 @@ def normalize_system_tag(value: str) -> str:
     return text
 
 
+def _require_nonempty_system_tag(value, *, context: str) -> str:
+    text = str(value).strip()
+    if not text:
+        raise ValueError(
+            f"{context} cannot contain empty system tags. "
+            "Provide explicit tags, or use force_global_system_tag=True to pool all systems."
+        )
+    return text
+
+
 def load_tempopulsar(parfile: str, timfile: str, **t2_kwargs) -> object:
     """Load a libstempo pulsar without fitting model parameters."""
     try:
@@ -78,14 +88,20 @@ def _extract_sorted_base_toa_arrays(
     # record the frequency channel
     freq_mhz = np.asarray(psr.freqs[isort], dtype=NP_LONGDOUBLE_TYPE)
 
-    raw_system_tag = _extract_raw_system_tags_best_effort(
-        psr, isort=isort, preferred_flag_keys=system_tag_flags
-    )
-    system_tag = np.asarray(
-        [normalize_system_tag(v) for v in raw_system_tag], dtype=object
-    )
     if force_global_system_tag:
+        raw_system_tag = np.full(isort.shape[0], DEFAULT_RAW_SYSTEM_TAG, dtype=object)
         system_tag = np.full(raw_system_tag.shape, DEFAULT_SYSTEM_TAG, dtype=object)
+    else:
+        raw_system_tag = _extract_raw_system_tags_required(
+            psr, isort=isort, preferred_flag_keys=system_tag_flags
+        )
+        system_tag = np.asarray(
+            [
+                _require_nonempty_system_tag(v, context="Extracted TOA system tags")
+                for v in raw_system_tag
+            ],
+            dtype=object,
+        )
 
     return {
         "sort_index": np.asarray(isort, dtype=np.int32),
@@ -135,10 +151,10 @@ def _extract_required_flagvals(
     return out[isort]
 
 
-def _extract_raw_system_tags_best_effort(
+def _extract_raw_system_tags_required(
     psr, isort: np.ndarray, preferred_flag_keys: Iterable[str]
 ) -> np.ndarray:
-    """Best-effort extraction of raw system tags from libstempo flags."""
+    """Extract raw system tags from libstempo flags or fail loudly."""
 
     def _norm(vals):
         if vals is None:
@@ -146,8 +162,19 @@ def _extract_raw_system_tags_best_effort(
         arr = np.asarray(vals, dtype=object).reshape(-1)
         if arr.shape[0] != isort.shape[0]:
             return None
-        out = np.array([str(v).strip() for v in arr], dtype=object)
-        out = np.where(out == "", DEFAULT_RAW_SYSTEM_TAG, out)
+        try:
+            out = np.array(
+                [
+                    _require_nonempty_system_tag(
+                        v,
+                        context="Extracted TOA system tags",
+                    )
+                    for v in arr
+                ],
+                dtype=object,
+            )
+        except ValueError:
+            return None
         return out[isort]
 
     # Common libstempo API path.
@@ -158,25 +185,45 @@ def _extract_raw_system_tags_best_effort(
             if norm is not None:
                 return norm
 
-    return np.full(isort.shape[0], DEFAULT_RAW_SYSTEM_TAG, dtype=object)
+    preferred = ", ".join(str(key) for key in preferred_flag_keys)
+    raise ValueError(
+        "System-tag metadata is required to build per-system noise parameters. "
+        f"None of the preferred TOA flags ({preferred}) produced one non-empty tag per TOA. "
+        "Provide explicit tags, or use force_global_system_tag=True to pool all systems."
+    )
 
 
 def _normalize_sorted_raw_system_tags(
     raw_system_tag_toa,
     *,
+    system_tag_toa,
     n_toa: int,
     isort: np.ndarray,
     error_message: str,
+    force_global_system_tag: bool = False,
 ) -> np.ndarray:
-    if raw_system_tag_toa is None:
+    if force_global_system_tag:
         return np.full(n_toa, DEFAULT_RAW_SYSTEM_TAG, dtype=object)
+
+    if raw_system_tag_toa is None:
+        if system_tag_toa is None:
+            raise ValueError(
+                "System tags must be provided explicitly for TOA inputs. "
+                "Pass raw_system_tag_toa or system_tag_toa, or use force_global_system_tag=True."
+            )
+        raw_system_tag_toa = system_tag_toa
 
     raw_tags = np.asarray(raw_system_tag_toa, dtype=object).reshape(-1)
     if raw_tags.shape[0] != n_toa:
         raise ValueError(error_message)
 
-    raw_tags = np.asarray([str(v).strip() for v in raw_tags[isort]], dtype=object)
-    return np.where(raw_tags == "", DEFAULT_RAW_SYSTEM_TAG, raw_tags)
+    return np.asarray(
+        [
+            _require_nonempty_system_tag(v, context="raw_system_tag_toa")
+            for v in raw_tags[isort]
+        ],
+        dtype=object,
+    )
 
 
 def _normalize_sorted_system_tags(
@@ -193,14 +240,21 @@ def _normalize_sorted_system_tags(
 
     if system_tag_toa is None:
         return np.asarray(
-            [normalize_system_tag(v) for v in raw_system_tag], dtype=object
+            [
+                _require_nonempty_system_tag(v, context="raw_system_tag_toa")
+                for v in raw_system_tag
+            ],
+            dtype=object,
         )
 
     tags = np.asarray(system_tag_toa, dtype=object).reshape(-1)
     if tags.shape[0] != n_toa:
         raise ValueError(error_message)
     return np.asarray(
-        [normalize_system_tag(v) for v in tags[isort]],
+        [
+            _require_nonempty_system_tag(v, context="system_tag_toa")
+            for v in tags[isort]
+        ],
         dtype=object,
     )
 
@@ -242,9 +296,11 @@ def _prepare_sorted_toa_inputs(
 
     raw_system_tag = _normalize_sorted_raw_system_tags(
         raw_system_tag_toa,
+        system_tag_toa=system_tag_toa,
         n_toa=n_toa,
         isort=isort,
         error_message=raw_system_tag_length_message,
+        force_global_system_tag=force_global_system_tag,
     )
     system_tag = _normalize_sorted_system_tags(
         system_tag_toa,

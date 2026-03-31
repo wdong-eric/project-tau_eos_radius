@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from timkf.constants import DEFAULT_SYSTEM_TAG
 from timkf.kalman import KalmanFilterStandard
 from timkf.models import TwoComponentPhaseModelWithDM
 
@@ -30,6 +31,10 @@ def _make_model() -> TwoComponentPhaseModelWithDM:
         nu_ep_MHz=nu_by_epoch,
         omega_ref=100.0,
         data_mode="nb",
+        dm_process="rw",
+        system_tag_by_epoch=[
+            np.full(v.shape, DEFAULT_SYSTEM_TAG, dtype=object) for v in y_by_epoch
+        ],
         numeric_impl="numpy",
     )
 
@@ -49,7 +54,6 @@ def _base_params() -> dict[str, float]:
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.0,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
     }
 

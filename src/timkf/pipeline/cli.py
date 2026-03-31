@@ -14,8 +14,10 @@ class PipelineCLI:
         "parfile": ("data_spec", "parfile", str),
         "timfile": ("data_spec", "timfile", str),
         "data_mode": ("data_spec", "data_mode", str),
+        "dm_process": ("data_spec", "dm_process", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
         "tempo_residual": ("data_spec", "tempo_residual", bool),
+        "tie_initial_spin_offsets": ("data_spec", "tie_initial_spin_offsets", bool),
         "force_global_system_tag": ("data_spec", "force_global_system_tag", bool),
         "num_warmup": ("sampler_config", "num_warmup", int),
         "num_samples": ("sampler_config", "num_samples", int),
@@ -105,10 +107,26 @@ class PipelineCLI:
             help="Numerical implementation to use",
         )
         common.add_argument(
+            "--dm_process",
+            type=str,
+            default=None,
+            choices=["rw", "ou"],
+            help="DM process model: random walk ('rw') or finite-timescale OU ('ou').",
+        )
+        common.add_argument(
             "--tempo_residual",
             action=argparse.BooleanOptionalAction,
             default=True,
             help="Use tempo phase residuals instead of pulse-number phase.",
+        )
+        common.add_argument(
+            "--tie_initial_spin_offsets",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help=(
+                "Tie delta_omgs_0 to delta_omgc_0 - lag. Disable this only when "
+                "sampling or fixing delta_omgs_0 explicitly."
+            ),
         )
         common.add_argument(
             "--force_global_system_tag",
@@ -256,17 +274,6 @@ class PipelineCLI:
                 "via CLI (--parfile/--timfile), --src_config, or an existing tag_cfg.ini."
             )
 
-        required_always = {
-            "numeric_impl": args.numeric_impl,
-        }
-        missing_always = [k for k, v in required_always.items() if v is None]
-        if missing_always:
-            raise ValueError(
-                "Missing required runtime options: "
-                + ", ".join(missing_always)
-                + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
-            )
-
         if not Path(args.parfile).expanduser().exists():
             raise FileNotFoundError(f"Par file not found: {args.parfile}")
         if not Path(args.timfile).expanduser().exists():
@@ -280,6 +287,18 @@ class PipelineCLI:
                         "--samples_path must point to a '.nc' NetCDF file in diagnostics-only mode."
                     )
             return
+
+        required_always = {
+            "numeric_impl": args.numeric_impl,
+            "dm_process": args.dm_process,
+        }
+        missing_always = [k for k, v in required_always.items() if v is None]
+        if missing_always:
+            raise ValueError(
+                "Missing required runtime options: "
+                + ", ".join(missing_always)
+                + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
+            )
 
         required_sampler = {
             "num_warmup": args.num_warmup,

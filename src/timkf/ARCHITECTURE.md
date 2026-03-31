@@ -15,6 +15,7 @@
   - padded observation template/cache construction only.
 - `timkf/models/two_component/phase_dm/phase_dm.py`
   - explicit `prepare(params) -> PreparedKFInputs` model contract.
+  - model-structure controls for `dm_process` and `tie_initial_spin_offsets`.
 - `timkf/kalman/kalman.py`
   - padded Kalman execution and JAX scan helpers.
   - `PreparedKFInputs` immutable runtime pack.
@@ -38,8 +39,10 @@
 ## Canonical Parameter Names
 - Core dynamics:
   - `tau`, `lag`, `x_s`, `Qtot`, `fqs`, `Qdm`
+  - `tau_dm` only when `dm_process="ou"`
 - Initial-state terms:
-  - `delta_phic_0`, `delta_phis_0`, `delta_omgc_0`, `delta_omgs_0`, `delta_dm_0`, `delta_omgc_dot`
+  - `delta_phic_0`, `delta_phis_0`, `delta_omgc_0`, `delta_dm_0`, `delta_omgc_dot`
+  - `delta_omgs_0` only when `tie_initial_spin_offsets=false`
 - Noise terms:
   - narrowband uses per-system `EFAC_<system>`, `EQUAD_<system>`, `jitter_<system>`
   - wideband uses per-system `EFAC_<system>`, `EQUAD_<system>`, `DMEFAC_<system>`, `DMEQUAD_<system>`
@@ -51,7 +54,7 @@
   - `timkf.pipeline` re-exports the loader, CLI, prior helpers, TOA payload types, and Slurm helpers.
   - `timkf.models`, `timkf.kalman`, `timkf.sampling`, `timkf.simulation`, and `timkf.diagnostics` each expose the primary public entry points for their area.
 - Likelihood evaluation:
-  - `model = TwoComponentPhaseModelWithDM(...)`
+  - `model = TwoComponentPhaseModelWithDM(..., dm_process=..., tie_initial_spin_offsets=...)`
   - `prepared = model.prepare(params)`
   - `ll = KalmanFilterStandard(prepared).get_likelihood()`
 - Sampling:

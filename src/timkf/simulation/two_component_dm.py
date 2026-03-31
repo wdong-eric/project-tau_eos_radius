@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
+from timkf import NP_LONGDOUBLE_TYPE
+from ..constants import DEFAULT_SYSTEM_TAG
 from ..models import TwoComponentPhaseModelWithDM
 from ..observations import unpack_padded_epochs
-from timkf import NP_LONGDOUBLE_TYPE
 
 
 def sample_gaussian_psd(rng: np.random.Generator, cov: np.ndarray) -> np.ndarray:
@@ -32,6 +33,8 @@ def simulate_two_component_dm_epochs(
     meas_cov_diag,
     params: dict[str, Any],
     omega_ref: float,
+    dm_process: Literal["rw", "ou"],
+    tie_initial_spin_offsets: bool = True,
     seed: int = 0,
 ) -> dict[str, Any]:
     """Simulate multiband epoch-local observations for the 2-component+DM model."""
@@ -47,6 +50,10 @@ def simulate_two_component_dm_epochs(
     placeholder_data = [
         np.zeros_like(np.asarray(nu_t, dtype=NP_LONGDOUBLE_TYPE)) for nu_t in nu_ep_MHz
     ]
+    system_tag_by_epoch = [
+        np.full(np.asarray(nu_t).shape, DEFAULT_SYSTEM_TAG, dtype=object)
+        for nu_t in nu_ep_MHz
+    ]
     model = TwoComponentPhaseModelWithDM(
         times=times,
         data=placeholder_data,
@@ -54,7 +61,10 @@ def simulate_two_component_dm_epochs(
         nu_ep_MHz=nu_ep_MHz,
         omega_ref=omega_ref,
         data_mode="nb",
+        dm_process=dm_process,
+        system_tag_by_epoch=system_tag_by_epoch,
         numeric_impl="numpy",
+        tie_initial_spin_offsets=tie_initial_spin_offsets,
     )
     prepared = model.prepare(dict(params))
 

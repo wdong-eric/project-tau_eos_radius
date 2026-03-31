@@ -56,22 +56,23 @@ def _normalize_system_tag_epoch_vectors(
     template: Sequence[np.ndarray],
 ) -> list[np.ndarray]:
     if system_tag_by_epoch is None:
-        return [
-            np.full(target.shape, DEFAULT_SYSTEM_TAG, dtype=object)
-            for target in template
-        ]
+        raise ValueError(
+            "system_tag_by_epoch is required. Provide explicit per-row system tags, "
+            f"or pass explicit '{DEFAULT_SYSTEM_TAG}' tags if pooled noise is intended."
+        )
 
     raw = _broadcast_epoch_vectors(system_tag_by_epoch, template, dtype=object)
     out: list[np.ndarray] = []
     for vec in raw:
         # Keep system tags row-aligned with the observation vectors so later
         # noise lookups can stay entirely in padded index space.
-        out.append(
-            np.asarray(
-                [str(v).strip() or DEFAULT_SYSTEM_TAG for v in vec],
-                dtype=object,
-            ).reshape(vec.shape)
-        )
+        normalized = [str(v).strip() for v in vec]
+        if any(not value for value in normalized):
+            raise ValueError(
+                "system_tag_by_epoch cannot contain empty tags. "
+                f"Pass explicit '{DEFAULT_SYSTEM_TAG}' tags if pooled noise is intended."
+            )
+        out.append(np.asarray(normalized, dtype=object).reshape(vec.shape))
     return out
 
 
@@ -81,13 +82,13 @@ def _encode_system_vectors(
     ordered: dict[str, None] = {}
     for vec in system_vectors:
         for value in np.asarray(vec, dtype=object).reshape(-1):
-            key = str(value).strip() or DEFAULT_SYSTEM_TAG
+            key = str(value).strip()
+            if not key:
+                raise ValueError("System tags must be explicit and non-empty.")
             ordered.setdefault(key, None)
     # Preserve first-seen order so parameter names stay stable across repeated loads.
     system_tags_unique = tuple(ordered.keys())
-    return system_tags_unique, {
-        key: idx for idx, key in enumerate(system_tags_unique)
-    }
+    return system_tags_unique, {key: idx for idx, key in enumerate(system_tags_unique)}
 
 
 def _get_backend_namespace(backend: str):
@@ -201,7 +202,7 @@ def prepare_phase_dm_observation_padded_cache_nb(
         # is the usual beta(nu) coefficient in front of the latent DM state.
         beta = beta_dm_from_nu(nu_t, omega_ref=omega_ref)
         system_idx = np.asarray(
-            [key_to_index[str(v) or DEFAULT_SYSTEM_TAG] for v in system_t],
+            [key_to_index[str(v).strip()] for v in system_t],
             dtype=np.int32,
         )
 
@@ -243,6 +244,11 @@ def prepare_phase_dm_observation_padded_cache_wb(
     dm_state_index: int = 4,
 ) -> PhaseDMObservationPaddedCache:
     """Precompute padded wideband observation tensors from TOA-native inputs."""
+    if system_tag is None:
+        raise ValueError(
+            "system_tag is required for wideband observations. "
+            f"Pass explicit '{DEFAULT_SYSTEM_TAG}' tags if pooled noise is intended."
+        )
     phase = np.asarray(phase_residual, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
     phase_var = np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
     dm = np.asarray(dm_residual, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
@@ -263,13 +269,14 @@ def prepare_phase_dm_observation_padded_cache_wb(
     ):
         raise ValueError("Wideband TOA inputs must share the same length")
 
-    system_tags = np.asarray(
-        [str(v).strip() or DEFAULT_SYSTEM_TAG for v in system_tags], dtype=object
-    )
+    system_tags = np.asarray([str(v).strip() for v in system_tags], dtype=object)
+    if np.any(system_tags == ""):
+        raise ValueError(
+            "Wideband system_tag values must be explicit and non-empty. "
+            f"Pass explicit '{DEFAULT_SYSTEM_TAG}' tags if pooled noise is intended."
+        )
     system_tags_unique, key_to_index = _encode_system_vectors((system_tags,))
-    system_idx = np.asarray(
-        [key_to_index[str(v)] for v in system_tags], dtype=np.int32
-    )
+    system_idx = np.asarray([key_to_index[str(v)] for v in system_tags], dtype=np.int32)
 
     y_padded = np.zeros((n_obs, 2), dtype=NP_LONGDOUBLE_TYPE)
     H_padded = np.zeros((n_obs, 2, n_states), dtype=NP_LONGDOUBLE_TYPE)

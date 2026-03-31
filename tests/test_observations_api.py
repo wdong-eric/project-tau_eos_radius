@@ -11,15 +11,21 @@ def _example_inputs():
     y = [np.array([0.1]), np.array([0.2, 0.3]), np.array([0.4])]
     r = [np.array([1e-3]), np.array([1e-3, 2e-3]), np.array([3e-3])]
     nu = [np.array([1400.0]), np.array([1400.0, 700.0]), np.array([800.0])]
-    return y, r, nu
+    system = [
+        np.array(["GLOBAL"], dtype=object),
+        np.array(["GLOBAL", "GLOBAL"], dtype=object),
+        np.array(["GLOBAL"], dtype=object),
+    ]
+    return y, r, nu, system
 
 
 def test_prepare_template_shapes_and_obs_dims():
-    y, r, nu = _example_inputs()
+    y, r, nu, system = _example_inputs()
     template = prepare_phase_dm_observation_padded_cache_nb(
         y,
         r,
         nu,
+        system_tag=system,
         omega_ref=100.0,
         n_states=5,
         backend="numpy",
@@ -85,11 +91,12 @@ def test_materialize_R_padded_respects_wideband_phase_vs_dm_rows():
 
 
 def test_materialize_R_padded_accepts_epochwise_jitter_from_padded_shape():
-    y, r, nu = _example_inputs()
+    y, r, nu, system = _example_inputs()
     cache = prepare_phase_dm_observation_padded_cache_nb(
         y,
         r,
         nu,
+        system_tag=system,
         omega_ref=100.0,
         n_states=5,
         backend="numpy",
@@ -106,3 +113,21 @@ def test_materialize_R_padded_accepts_epochwise_jitter_from_padded_shape():
     assert np.isclose(R[1, 0, 1], 1e-4)
     assert np.isclose(R[1, 1, 0], 1e-4)
     assert np.allclose(diag[:, :], np.asarray(cache.var_padded) + 1e-4 * np.asarray(cache.mask_padded))
+
+
+def test_prepare_template_requires_explicit_system_tags():
+    y, r, nu, _system = _example_inputs()
+
+    try:
+        prepare_phase_dm_observation_padded_cache_nb(
+            y,
+            r,
+            nu,
+            omega_ref=100.0,
+            n_states=5,
+            backend="numpy",
+        )
+    except ValueError as exc:
+        assert "system_tag_by_epoch is required" in str(exc)
+    else:
+        raise AssertionError("Expected explicit system tags to be required")

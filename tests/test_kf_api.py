@@ -1,8 +1,10 @@
 import jax
 import numpy as np
+import pytest
 
 from timkf.kalman import KalmanFilterStandard, PreparedKFInputs
 from timkf.models import TwoComponentPhaseModelWithDM
+from timkf.constants import DEFAULT_SYSTEM_TAG
 
 
 def _prepared_inputs(*, numeric_impl: str = "numpy") -> PreparedKFInputs:
@@ -62,6 +64,10 @@ def _model() -> TwoComponentPhaseModelWithDM:
         nu_ep_MHz=nu_by_epoch,
         omega_ref=100.0,
         data_mode="nb",
+        dm_process="rw",
+        system_tag_by_epoch=[
+            np.full(v.shape, DEFAULT_SYSTEM_TAG, dtype=object) for v in y_by_epoch
+        ],
         numeric_impl="numpy",
     )
 
@@ -81,7 +87,6 @@ def _base_params() -> dict[str, float]:
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.0,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
     }
 
@@ -169,3 +174,88 @@ def test_model_prepare_outputs_padded_inputs_for_kf():
     assert prepared.H.shape == (3, 2, 5)
     assert prepared.R.shape == (3, 2, 2)
     assert tuple(np.asarray(prepared.obs_dim_by_epoch)) == (1, 2, 1)
+
+
+def test_model_prepare_tied_initial_spin_offsets_rejects_explicit_delta_omgs():
+    model = _model()
+    params = _base_params()
+    params["delta_omgs_0"] = 0.0
+
+    with pytest.raises(ValueError, match="tie_initial_spin_offsets=True"):
+        model.prepare(params)
+
+
+def test_model_prepare_requires_delta_omgs_when_untied():
+    model = TwoComponentPhaseModelWithDM(
+        times=np.array([0.0, 7.0 * 86400.0, 14.0 * 86400.0], dtype=np.float64),
+        data=[
+            np.array([0.0], dtype=np.float64),
+            np.array([1e-4, -2e-4], dtype=np.float64),
+            np.array([3e-4], dtype=np.float64),
+        ],
+        meas_cov_diag=[
+            np.array([1e-6], dtype=np.float64),
+            np.array([1e-6, 2e-6], dtype=np.float64),
+            np.array([1e-6], dtype=np.float64),
+        ],
+        nu_ep_MHz=[
+            np.array([1400.0], dtype=np.float64),
+            np.array([1400.0, 800.0], dtype=np.float64),
+            np.array([1400.0], dtype=np.float64),
+        ],
+        omega_ref=100.0,
+        data_mode="nb",
+        dm_process="rw",
+        system_tag_by_epoch=[
+            np.full((1,), DEFAULT_SYSTEM_TAG, dtype=object),
+            np.full((2,), DEFAULT_SYSTEM_TAG, dtype=object),
+            np.full((1,), DEFAULT_SYSTEM_TAG, dtype=object),
+        ],
+        numeric_impl="numpy",
+        tie_initial_spin_offsets=False,
+    )
+
+    with pytest.raises(ValueError, match="requires parameter 'delta_omgs_0'"):
+        model.prepare(_base_params())
+
+
+def test_model_prepare_ou_requires_tau_dm():
+    model = TwoComponentPhaseModelWithDM(
+        times=np.array([0.0, 7.0 * 86400.0, 14.0 * 86400.0], dtype=np.float64),
+        data=[
+            np.array([0.0], dtype=np.float64),
+            np.array([1e-4, -2e-4], dtype=np.float64),
+            np.array([3e-4], dtype=np.float64),
+        ],
+        meas_cov_diag=[
+            np.array([1e-6], dtype=np.float64),
+            np.array([1e-6, 2e-6], dtype=np.float64),
+            np.array([1e-6], dtype=np.float64),
+        ],
+        nu_ep_MHz=[
+            np.array([1400.0], dtype=np.float64),
+            np.array([1400.0, 800.0], dtype=np.float64),
+            np.array([1400.0], dtype=np.float64),
+        ],
+        omega_ref=100.0,
+        data_mode="nb",
+        dm_process="ou",
+        system_tag_by_epoch=[
+            np.full((1,), DEFAULT_SYSTEM_TAG, dtype=object),
+            np.full((2,), DEFAULT_SYSTEM_TAG, dtype=object),
+            np.full((1,), DEFAULT_SYSTEM_TAG, dtype=object),
+        ],
+        numeric_impl="numpy",
+    )
+
+    with pytest.raises(ValueError, match="requires parameter 'tau_dm'"):
+        model.prepare(_base_params())
+
+
+def test_model_prepare_rw_rejects_tau_dm():
+    model = _model()
+    params = _base_params()
+    params["tau_dm"] = 10.0
+
+    with pytest.raises(ValueError, match="forbids parameter 'tau_dm'"):
+        model.prepare(params)

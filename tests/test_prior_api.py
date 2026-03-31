@@ -1,6 +1,7 @@
 import configparser
 
 from timkf.pipeline.prior_handling import (
+    build_two_component_dm_transform_fn,
     canonicalize_prior_name,
     create_prior_specs,
     expand_noise_priors_by_system,
@@ -125,3 +126,91 @@ def test_expand_noise_priors_by_system_supports_narrowband_jitter_defaults():
     assert expanded["log10EQUAD_rcvr_800_guppi"] == ("u", -10.0, -6.0)
     assert expanded["log10jitter_rcvr1_2_guppi"] == ("fixed", 0.0)
     assert expanded["log10jitter_rcvr_800_guppi"] == ("fixed", 1e-6)
+
+
+def test_transform_fn_requires_tau_dm_for_ou_process():
+    transform = build_two_component_dm_transform_fn(
+        data_mode="nb",
+        system_tags_unique=("GLOBAL",),
+        dm_process="ou",
+        tie_initial_spin_offsets=True,
+    )
+
+    try:
+        transform(
+            {
+                "z_delta_omgc_0": 1.0,
+                "z_delta_omgc_dot": 2.0,
+                "tau": 10.0,
+                "x_s": 0.1,
+                "Qtot": 1e-10,
+                "fqs": 0.2,
+                "Qdm": 1e-8,
+                "lag": 1e-5,
+                "EFAC_GLOBAL": 1.0,
+                "EQUAD_GLOBAL": 0.0,
+            }
+        )
+    except ValueError as exc:
+        assert "tau_dm" in str(exc)
+    else:
+        raise AssertionError("Expected tau_dm to be required for dm_process='ou'")
+
+
+def test_transform_fn_rejects_delta_omgs_when_tied():
+    transform = build_two_component_dm_transform_fn(
+        data_mode="nb",
+        system_tags_unique=("GLOBAL",),
+        dm_process="rw",
+        tie_initial_spin_offsets=True,
+    )
+
+    try:
+        transform(
+            {
+                "z_delta_omgc_0": 1.0,
+                "z_delta_omgc_dot": 2.0,
+                "tau": 10.0,
+                "x_s": 0.1,
+                "Qtot": 1e-10,
+                "fqs": 0.2,
+                "Qdm": 1e-8,
+                "lag": 1e-5,
+                "delta_omgs_0": 0.0,
+                "EFAC_GLOBAL": 1.0,
+                "EQUAD_GLOBAL": 0.0,
+            }
+        )
+    except ValueError as exc:
+        assert "tie_initial_spin_offsets=True" in str(exc)
+    else:
+        raise AssertionError("Expected delta_omgs_0 to be rejected in tied mode")
+
+
+def test_transform_fn_requires_delta_omgs_when_untied():
+    transform = build_two_component_dm_transform_fn(
+        data_mode="nb",
+        system_tags_unique=("GLOBAL",),
+        dm_process="rw",
+        tie_initial_spin_offsets=False,
+    )
+
+    try:
+        transform(
+            {
+                "z_delta_omgc_0": 1.0,
+                "z_delta_omgc_dot": 2.0,
+                "tau": 10.0,
+                "x_s": 0.1,
+                "Qtot": 1e-10,
+                "fqs": 0.2,
+                "Qdm": 1e-8,
+                "lag": 1e-5,
+                "EFAC_GLOBAL": 1.0,
+                "EQUAD_GLOBAL": 0.0,
+            }
+        )
+    except ValueError as exc:
+        assert "delta_omgs_0" in str(exc)
+    else:
+        raise AssertionError("Expected delta_omgs_0 to be required in untied mode")

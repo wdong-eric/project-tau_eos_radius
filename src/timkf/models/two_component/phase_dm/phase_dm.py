@@ -34,10 +34,17 @@ class TwoComponentPhaseModelWithDM:
         nu_ep_MHz,
         omega_ref: float,
         data_mode: Literal["nb", "wb"],
+        dm_process: Literal["rw", "ou"],
         system_tag_by_epoch=None,
         numeric_impl="jax",
+        tie_initial_spin_offsets: bool = True,
     ):
         self._configure_numeric_backend(numeric_impl)
+        if dm_process not in {"rw", "ou"}:
+            raise ValueError("dm_process must be one of {'rw', 'ou'}")
+        self.dm_process = dm_process
+        self.tie_initial_spin_offsets = bool(tie_initial_spin_offsets)
+
         self.times = self.asarray(times, dtype=self.op_dtype).reshape(-1)
         if self.times.ndim != 1 or self.times.size < 2:
             raise ValueError("times must be a 1D array with at least two epochs")
@@ -100,6 +107,29 @@ class TwoComponentPhaseModelWithDM:
             raise ValueError(
                 "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy', 'jax'}"
             )
+
+    def _resolve_tau_dm(self, params: dict):
+        tau_dm = params.get("tau_dm")
+        if self.dm_process == "ou":
+            if tau_dm is None:
+                raise ValueError("dm_process='ou' requires parameter 'tau_dm'.")
+            return tau_dm
+        if tau_dm is not None:
+            raise ValueError("dm_process='rw' forbids parameter 'tau_dm'.")
+        return None
+
+    def _resolve_initial_spin_offsets(self, params: dict, lag):
+        if self.tie_initial_spin_offsets:
+            if "delta_omgs_0" in params:
+                raise ValueError(
+                    "tie_initial_spin_offsets=True forbids explicit 'delta_omgs_0'."
+                )
+            return params["delta_omgc_0"] - lag
+        if "delta_omgs_0" not in params:
+            raise ValueError(
+                "tie_initial_spin_offsets=False requires parameter 'delta_omgs_0'."
+            )
+        return params["delta_omgs_0"]
 
     def build_efac_equad_jitter_vectors(self, params: dict):
         xp = jnp if self.numeric_impl == "jax" else np
@@ -210,7 +240,8 @@ class TwoComponentPhaseModelWithDM:
     def prepare(self, params: dict) -> PreparedKFInputs:
         lag = params["lag"]
         Qdm = params["Qdm"]
-        tau_dm = params.get("tau_dm", None)
+        tau_dm = self._resolve_tau_dm(params)
+        delta_omgs_0 = self._resolve_initial_spin_offsets(params, lag)
 
         F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(
             dts=self.dts,
@@ -242,7 +273,7 @@ class TwoComponentPhaseModelWithDM:
             params["delta_phic_0"],
             params["delta_phis_0"],
             params["delta_omgc_0"],
-            params.get("delta_omgs_0", params["delta_omgc_0"] - lag),
+            delta_omgs_0,
             params["delta_dm_0"],
             r00,
             self.T_obs / self.n_obs,

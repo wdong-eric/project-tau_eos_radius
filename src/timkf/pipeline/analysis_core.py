@@ -31,36 +31,63 @@ class AnalysisRunner:
         std_factor: float = 1e3,
         omgc0_scaled_name: str = "z_delta_omgc_0",
         omgc_dot_scaled_name: str = "z_delta_omgc_dot",
+        derive_missing_spin_priors: bool = True,
     ) -> dict:
         prior_dict = dict(prior_dict_input)
         defined = set(prior_dict)
-        # If the user did not declare scaled spin priors explicitly, derive weak
-        # defaults from the timing-model uncertainties so the sampler still has a sane box.
-        if omgc0_scaled_name not in defined:
-            if "delta_omgc_0" in defined:
-                _do0_low, _do0_high = prior_dict["delta_omgc_0"][1:3]
-                prior_dict[omgc0_scaled_name] = (
-                    "u",
-                    _do0_low / Z_OMGC0,
-                    _do0_high / Z_OMGC0,
-                )
-            else:
-                omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
-                z0_half_width = NP_LONGDOUBLE_TYPE(omgc0_err / Z_OMGC0)
-                prior_dict[omgc0_scaled_name] = ("u", -z0_half_width, z0_half_width)
+        missing_scaled = [
+            name
+            for name in (omgc0_scaled_name, omgc_dot_scaled_name)
+            if name not in defined
+        ]
+        if missing_scaled and not derive_missing_spin_priors:
+            raise ValueError(
+                "Missing required scaled spin priors: "
+                + ", ".join(missing_scaled)
+                + ". Declare them explicitly or set derive_missing_spin_priors=True."
+            )
 
-        if omgc_dot_scaled_name not in defined:
-            if "delta_omgc_dot" in defined:
-                _dod_low, _dod_high = prior_dict["delta_omgc_dot"][1:3]
-                prior_dict[omgc_dot_scaled_name] = (
-                    "u",
-                    _dod_low / Z_OMGC_DOT,
-                    _dod_high / Z_OMGC_DOT,
+        if derive_missing_spin_priors:
+            if tempo_psr is None:
+                raise ValueError(
+                    "derive_missing_spin_priors=True requires tempo_psr when "
+                    f"'{missing_scaled.join(', ')}' is not declared."
                 )
-            else:
-                omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
-                z1_half_width = NP_LONGDOUBLE_TYPE(omgc_dot_err / Z_OMGC_DOT)
-                prior_dict[omgc_dot_scaled_name] = ("u", -z1_half_width, z1_half_width)
+            # If the user did not declare scaled spin priors explicitly, derive weak
+            # defaults from the timing-model uncertainties so the sampler still has a sane box.
+            if omgc0_scaled_name not in defined:
+                if "delta_omgc_0" in defined:
+                    _do0_low, _do0_high = prior_dict["delta_omgc_0"][1:3]
+                    prior_dict[omgc0_scaled_name] = (
+                        "u",
+                        _do0_low / Z_OMGC0,
+                        _do0_high / Z_OMGC0,
+                    )
+                else:
+                    omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
+                    z0_half_width = NP_LONGDOUBLE_TYPE(omgc0_err / Z_OMGC0)
+                    prior_dict[omgc0_scaled_name] = (
+                        "u",
+                        -z0_half_width,
+                        z0_half_width,
+                    )
+
+            if omgc_dot_scaled_name not in defined:
+                if "delta_omgc_dot" in defined:
+                    _dod_low, _dod_high = prior_dict["delta_omgc_dot"][1:3]
+                    prior_dict[omgc_dot_scaled_name] = (
+                        "u",
+                        _dod_low / Z_OMGC_DOT,
+                        _dod_high / Z_OMGC_DOT,
+                    )
+                else:
+                    omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
+                    z1_half_width = NP_LONGDOUBLE_TYPE(omgc_dot_err / Z_OMGC_DOT)
+                    prior_dict[omgc_dot_scaled_name] = (
+                        "u",
+                        -z1_half_width,
+                        z1_half_width,
+                    )
 
         self.prior_specs = create_prior_specs(prior_dict)
         return self.prior_specs

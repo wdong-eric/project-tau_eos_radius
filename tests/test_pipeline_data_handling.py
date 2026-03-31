@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from timkf.constants import DEFAULT_RAW_SYSTEM_TAG, DEFAULT_SYSTEM_TAG
+from timkf.constants import DEFAULT_SYSTEM_TAG
 from timkf.kalman import KalmanFilterStandard
 from timkf.models import TwoComponentPhaseModelWithDM
 from timkf.pipeline.data_loader import PulsarDataLoader
@@ -41,7 +41,6 @@ def _phase_dm_params(system_tags_unique: tuple[str, ...]) -> dict[str, float]:
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.01,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
     }
     for system_tag in system_tags_unique:
@@ -69,7 +68,7 @@ def test_compute_epoch_times_inverse_variance_matches_weighted_mean():
     assert np.allclose(out, np.array([expected0, expected1], dtype=np.float64))
 
 
-def test_build_payload_ragged_and_phase_selection_and_system_fallback():
+def test_build_payload_ragged_and_phase_selection_with_explicit_system_tags():
     times = np.array([100.0, 0.0, 5.0, 101.0, 500.0], dtype=np.float64)
     phase_pn = np.array([1.0, 0.0, 0.2, 1.2, 2.5], dtype=np.float64)
     phase_res = np.array([0.8, -0.1, 0.1, 1.0, 2.2], dtype=np.float64)
@@ -82,6 +81,7 @@ def test_build_payload_ragged_and_phase_selection_and_system_fallback():
         phase_tempo_resid_rad=phase_res,
         var_phase_rad2=var,
         freq_mhz=freq,
+        system_tag_toa=np.array(["A", "A", "A", "B", "B"], dtype=object),
         omgc0_par=120.0,
         omgc_dot_par=-1e-10,
         gap_threshold_sec=30.0,
@@ -91,9 +91,8 @@ def test_build_payload_ragged_and_phase_selection_and_system_fallback():
     assert payload.times_epoch.shape == (3,)
     assert [arr.size for arr in payload.phase_pn_by_epoch] == [2, 2, 1]
     assert [arr.size for arr in payload.nu_by_epoch] == [2, 2, 1]
-    default_system_tag = normalize_system_tag(DEFAULT_RAW_SYSTEM_TAG)
-    assert all(tag == default_system_tag for tag in payload.system_tag)
-    assert payload.system_tags_unique == (default_system_tag,)
+    assert payload.system_tag.tolist() == ["A", "A", "A", "B", "B"]
+    assert payload.system_tags_unique == ("A", "B")
     assert payload.data_mode == "nb"
 
     inputs_pn = payload.to_model_inputs("pulse_number")
@@ -110,6 +109,20 @@ def test_build_payload_ragged_and_phase_selection_and_system_fallback():
     assert len(y_pn) == len(r_pn) == len(nu_pn) == 3
     assert len(y_rs) == len(r_rs) == len(nu_rs) == 3
     assert not np.allclose(np.concatenate(y_pn), np.concatenate(y_rs))
+
+
+def test_build_payload_requires_explicit_system_tags():
+    with pytest.raises(ValueError, match="System tags must be provided explicitly"):
+        build_narrowband_payload_from_toas(
+            times_toa_sec=np.array([100.0, 0.0, 5.0], dtype=np.float64),
+            phase_pn_rad=np.array([1.0, 0.0, 0.2], dtype=np.float64),
+            phase_tempo_resid_rad=np.array([0.8, -0.1, 0.1], dtype=np.float64),
+            var_phase_rad2=np.array([4.0, 1.0, 1.0], dtype=np.float64),
+            freq_mhz=np.array([1400.0, 800.0, 900.0], dtype=np.float64),
+            omgc0_par=120.0,
+            omgc_dot_par=-1e-10,
+            gap_threshold_sec=30.0,
+        )
 
 
 def test_build_narrowband_payload_can_force_global_system_tag():
@@ -194,6 +207,42 @@ def test_extract_narrowband_sorted_toa_arrays_from_psr_fake_object():
     assert arrays["system_tag_toa"].tolist() == ["A", "B", "A"]
 
 
+def test_extract_narrowband_sorted_toa_arrays_requires_system_tags():
+    class _Param:
+        def __init__(self, val):
+            self.val = val
+
+    class _FakePsr:
+        def __init__(self):
+            self._pets = np.array([2.0, 1.0, 1.01], dtype=np.float64)
+            self.pulse_number = np.array([102, 100, 101], dtype=np.float64)
+            self.toaerrs = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+            self.freqs = np.array([1400.0, 700.0, 900.0], dtype=np.float64)
+            self._time_res = np.array([0.02, 0.00, 0.01], dtype=np.float64)
+            self._params = {
+                "F0": _Param(10.0),
+                "F1": _Param(0.0),
+                "PEPOCH": _Param(0.0),
+            }
+
+        def pets(self):
+            return self._pets
+
+        def residuals(self, removemean=False):
+            assert removemean is False
+            return self._time_res
+
+        def flagvals(self, key):
+            del key
+            return None
+
+        def __getitem__(self, key):
+            return self._params[key]
+
+    with pytest.raises(ValueError, match="System-tag metadata is required"):
+        extract_narrowband_sorted_toa_arrays_from_psr(_FakePsr(), system_tag_flags=("sys",))
+
+
 def test_payload_to_model_inputs_integration_smoke():
     rng = np.random.default_rng(42)
 
@@ -225,6 +274,7 @@ def test_payload_to_model_inputs_integration_smoke():
         phase_tempo_resid_rad=np.concatenate(phase_res),
         var_phase_rad2=np.concatenate(var),
         freq_mhz=np.concatenate(freq),
+        system_tag_toa=np.full(np.concatenate(times).shape, DEFAULT_SYSTEM_TAG, dtype=object),
         omgc0_par=120.0,
         omgc_dot_par=-1e-10,
         gap_threshold_sec=30.0,
@@ -233,6 +283,7 @@ def test_payload_to_model_inputs_integration_smoke():
         **payload.to_model_inputs("pulse_number"),
         omega_ref=payload.omgc0_par,
         data_mode=payload.data_mode,
+        dm_process="rw",
         numeric_impl="numpy",
     )
     params = {
@@ -246,7 +297,6 @@ def test_payload_to_model_inputs_integration_smoke():
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.01,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
     }
     for system_tag in payload.system_tags_unique:
@@ -265,6 +315,7 @@ def test_payload_to_model_inputs_builds_narrowband_model():
         phase_tempo_resid_rad=np.array([1.0, 2.0, 3.0], dtype=np.float64),
         var_phase_rad2=np.array([10.0, 20.0, 30.0], dtype=np.float64),
         freq_mhz=np.array([1400.0, 800.0, 700.0], dtype=np.float64),
+        system_tag_toa=np.array([DEFAULT_SYSTEM_TAG] * 3, dtype=object),
         omgc0_par=120.0,
         omgc_dot_par=0.0,
         gap_threshold_sec=30.0,
@@ -274,6 +325,7 @@ def test_payload_to_model_inputs_builds_narrowband_model():
         **payload.to_model_inputs("tempo_residual"),
         omega_ref=payload.omgc0_par,
         data_mode=payload.data_mode,
+        dm_process="rw",
         numeric_impl="numpy",
     )
 
@@ -370,6 +422,7 @@ def test_wideband_payload_builds_per_system_phase_and_dm_noise_rows():
         **payload.to_model_inputs(),
         omega_ref=payload.omgc0_par,
         data_mode=payload.data_mode,
+        dm_process="rw",
         numeric_impl="numpy",
     )
     params = {
@@ -383,7 +436,6 @@ def test_wideband_payload_builds_per_system_phase_and_dm_noise_rows():
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.01,
-        "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
         "EFAC_rcvr1_2_guppi": 2.0,
         "EQUAD_rcvr1_2_guppi": 0.1,
@@ -476,6 +528,7 @@ def test_loader_real_wideband_file_optional_smoke():
         **payload.to_model_inputs(),
         omega_ref=payload.omgc0_par,
         data_mode=payload.data_mode,
+        dm_process="rw",
         numeric_impl="numpy",
     )
     ll = KalmanFilterStandard(

@@ -89,7 +89,11 @@ def main():
     parfile = cfg.get("data_spec", "parfile")
     timfile = cfg.get("data_spec", "timfile")
     data_mode = cfg.get("data_spec", "data_mode", fallback="nb")
+    dm_process = cfg.get("data_spec", "dm_process")
     use_tempo_residual = cfg.getboolean("data_spec", "tempo_residual", fallback=False)
+    tie_initial_spin_offsets = cfg.getboolean(
+        "data_spec", "tie_initial_spin_offsets", fallback=True
+    )
     force_global_system_tag = cfg.getboolean("data_spec", "force_global_system_tag")
     numeric_impl = cfg.get("data_spec", "numeric_impl")
     phase_source = (
@@ -107,7 +111,9 @@ def main():
         **model_kwargs,
         omega_ref=omgc0_ref,
         data_mode=data_mode,
+        dm_process=dm_process,
         numeric_impl=numeric_impl,
+        tie_initial_spin_offsets=tie_initial_spin_offsets,
     )
 
     print(f"Data mode: {data_mode}")
@@ -140,10 +146,16 @@ def main():
         )
 
     runner = AnalysisRunner()
-    runner.setup_priors(prior_dict_input=prior_dict, tempo_psr=payload.psr)
+    runner.setup_priors(
+        prior_dict_input=prior_dict,
+        tempo_psr=payload.psr,
+        derive_missing_spin_priors=True,
+    )
     transform_fn = build_two_component_dm_transform_fn(
         data_mode=data_mode,
         system_tags_unique=payload.system_tags_unique,
+        dm_process=dm_process,
+        tie_initial_spin_offsets=tie_initial_spin_offsets,
     )
 
     def evaluate_loglike(params: dict) -> jnp.ndarray:

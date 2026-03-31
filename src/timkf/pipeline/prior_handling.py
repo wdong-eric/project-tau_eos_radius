@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import configparser
 import ast
 from dataclasses import dataclass
-from typing import Callable
-import configparser
+from typing import Callable, Literal
 
 import jax
 import jax.numpy as jnp
@@ -295,6 +295,8 @@ def build_two_component_dm_transform_fn(
     *,
     data_mode: str = "nb",
     system_tags_unique: tuple[str, ...] = (),
+    dm_process: Literal["rw", "ou"] = "ou",
+    tie_initial_spin_offsets: bool = True,
 ):
     """Create latent->physical transform for two-component+DM model."""
     required_keys = [
@@ -307,6 +309,12 @@ def build_two_component_dm_transform_fn(
         "Qdm",
         "lag",
     ]
+    if dm_process == "ou":
+        required_keys.append("tau_dm")
+    elif dm_process != "rw":
+        raise ValueError("dm_process must be one of {'rw', 'ou'}")
+    if not tie_initial_spin_offsets:
+        required_keys.append("delta_omgs_0")
     # Seperate noise by backend system tags
     for system_tag in system_tags_unique:
         required_keys.extend((f"EFAC_{system_tag}", f"EQUAD_{system_tag}"))
@@ -320,6 +328,15 @@ def build_two_component_dm_transform_fn(
 
     def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
         p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+        missing_scaled = [
+            key for key in ("z_delta_omgc_0", "z_delta_omgc_dot") if key not in p
+        ]
+        if missing_scaled:
+            raise ValueError(
+                "Missing required scaled spin priors: "
+                + ", ".join(missing_scaled)
+                + ". Declare them explicitly, or enable derive_missing_spin_priors."
+            )
         # The sampler may expose positive parameters in log10-space, but the
         # Kalman/model code only consumes physical-space parameter names.
         for key in list(p.keys()):
@@ -350,6 +367,11 @@ def build_two_component_dm_transform_fn(
             x_s = p.get("x_s")
             fqs = jax.nn.sigmoid(eta + logit(x_s))
             p["fqs"] = fqs
+
+        if tie_initial_spin_offsets and "delta_omgs_0" in p:
+            raise ValueError(
+                "tie_initial_spin_offsets=True forbids delta_omgs_0 in the physical parameter set."
+            )
 
         missing = [k for k in required_keys if k not in p]
         if missing:
