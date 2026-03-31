@@ -16,6 +16,7 @@ class PipelineCLI:
         "data_mode": ("data_spec", "data_mode", str),
         "numeric_impl": ("data_spec", "numeric_impl", str),
         "tempo_residual": ("data_spec", "tempo_residual", bool),
+        "force_global_system_tag": ("data_spec", "force_global_system_tag", bool),
         "num_warmup": ("sampler_config", "num_warmup", int),
         "num_samples": ("sampler_config", "num_samples", int),
         "num_chains": ("sampler_config", "num_chains", int),
@@ -105,10 +106,18 @@ class PipelineCLI:
         )
         common.add_argument(
             "--tempo_residual",
-            "-tres",
-            default=None,
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
+            default=True,
             help="Use tempo phase residuals instead of pulse-number phase.",
+        )
+        common.add_argument(
+            "--force_global_system_tag",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help=(
+                "Force every TOA system tag to be GLOBAL instead of using "
+                "extracted backend/system flags."
+            ),
         )
 
     def _add_output_args(self):

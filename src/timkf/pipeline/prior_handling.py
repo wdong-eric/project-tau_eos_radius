@@ -11,6 +11,9 @@ import numpy as np
 import numpyro
 from jax.scipy.special import logit
 
+from ..constants import Z_OMGC0, Z_OMGC_DOT
+from .toa_proproc.toa_preprocessing import normalize_system_tag
+
 jax.config.update("jax_enable_x64", True)
 
 
@@ -29,6 +32,52 @@ _PRIOR_ALIASES = {
     "uniform": {"uniform", "unif", "u"},
     "loguniform": {"loguniform", "logunif", "logu"},
 }
+_WIDEBAND_BASE_PRIOR_NAME_MAP = {
+    "EFAC".lower(): "EFAC",
+    "log10EQUAD".lower(): "log10EQUAD",
+    "DMEFAC".lower(): "DMEFAC",
+    "log10DMEQUAD".lower(): "log10DMEQUAD",
+}
+
+_BASE_PRIOR_NAME_MAP = {
+    **_WIDEBAND_BASE_PRIOR_NAME_MAP,
+    "log10jitter": "log10jitter",
+    "log10qdm": "log10Qdm",
+    "log10qc": "log10Qc",
+    "log10qs": "log10Qs",
+    "log10qtot": "log10Qtot",
+}
+_SYSTEM_PRIOR_PREFIXES = {
+    "efac_": "EFAC_",
+    "log10equad_": "log10EQUAD_",
+    "dmefac_": "DMEFAC_",
+    "log10dmequad_": "log10DMEQUAD_",
+}
+
+
+def canonicalize_prior_name(name: str) -> str:
+    """Canonicalize config prior keys after ConfigParser lowercases them."""
+    raw = str(name).strip()
+    key = raw.lower()
+    if key in _BASE_PRIOR_NAME_MAP:
+        return _BASE_PRIOR_NAME_MAP[key]
+    for prefix, canonical_prefix in _SYSTEM_PRIOR_PREFIXES.items():
+        if key.startswith(prefix):
+            # Per-system prior names arrive lowercased from ConfigParser, so rebuild
+            # the canonical mixed-case parameter name before anything downstream uses it.
+            suffix = normalize_system_tag(key[len(prefix) :])
+            return f"{canonical_prefix}{suffix}"
+    return raw
+
+
+def _canonicalize_config_name(
+    key: str, name_map: dict[str, str] | Callable[[str], str] | None
+) -> str:
+    if name_map is None:
+        return key
+    if callable(name_map):
+        return name_map(key)
+    return name_map.get(key.lower(), key)
 
 
 def _split_prior_specs(
@@ -92,7 +141,7 @@ def parse_prior_section(
     config,
     *,
     section: str = "priors",
-    name_map: dict[str, str] | None = None,
+    name_map: dict[str, str] | Callable[[str], str] | None = None,
 ) -> dict[str, tuple]:
     """Parse `[priors]` into `create_prior_specs` input tuples."""
     if not config.has_section(section):
@@ -104,7 +153,7 @@ def parse_prior_section(
     if config.has_option(section, "spec"):
         literal = ast.literal_eval(config.get(section, "spec"))
         return {
-            (name_map.get(k.lower(), k) if name_map is not None else k): tuple(v)
+            _canonicalize_config_name(k, name_map): tuple(v)
             for k, v in dict(literal).items()
         }
 
@@ -115,7 +164,7 @@ def parse_prior_section(
         key = raw_name.strip()
         if not key:
             continue
-        name = name_map.get(key.lower(), key) if name_map is not None else key
+        name = _canonicalize_config_name(key, name_map)
         parts = [part.strip() for part in str(raw_value).split(",") if part.strip()]
         if not parts:
             continue
@@ -128,13 +177,46 @@ def load_prior_dict_from_config(
     *,
     default_prior_dict: dict[str, tuple] | None = None,
     section: str = "priors",
-    name_map: dict[str, str] | None = None,
+    name_map: dict[str, str] | Callable[[str], str] | None = None,
 ) -> dict[str, tuple]:
     """Load priors from config section; fall back to provided defaults."""
     parsed = parse_prior_section(cfg, section=section, name_map=name_map)
     if parsed:
         return parsed
     return {} if default_prior_dict is None else dict(default_prior_dict)
+
+
+def expand_noise_priors_by_system(
+    prior_dict: dict[str, tuple],
+    data_mode: str = "nb",
+    *,
+    system_tags_unique: tuple[str, ...],
+) -> dict[str, tuple]:
+    """Expand shared noise priors across discovered systems for a given data mode."""
+    out = dict(prior_dict)
+    if data_mode == "nb":
+        shared_to_per_system = {
+            "EFAC": "EFAC",
+            "log10EQUAD": "log10EQUAD",
+            "log10jitter": "log10jitter",
+        }
+    elif data_mode == "wb":
+        shared_to_per_system = {
+            "EFAC": "EFAC",
+            "log10EQUAD": "log10EQUAD",
+            "DMEFAC": "DMEFAC",
+            "log10DMEQUAD": "log10DMEQUAD",
+        }
+    else:
+        raise ValueError(f"Unknown data mode: {data_mode}")
+    for shared_name, prefix in shared_to_per_system.items():
+        if shared_name not in out:
+            continue
+        spec = out.pop(shared_name)
+        # Shared priors act as defaults; explicit per-system priors still win.
+        for system_tag in system_tags_unique:
+            out.setdefault(f"{prefix}_{system_tag}", spec)
+    return out
 
 
 def persist_priors_to_config(
@@ -211,11 +293,11 @@ def _sample_latent_parameters(
 
 def build_two_component_dm_transform_fn(
     *,
-    omgc0_scale: float,
-    omgc_dot_scale: float,
+    data_mode: str = "nb",
+    system_tags_unique: tuple[str, ...] = (),
 ):
     """Create latent->physical transform for two-component+DM model."""
-    required_keys = (
+    required_keys = [
         "delta_omgc_0",
         "delta_omgc_dot",
         "tau",
@@ -223,40 +305,30 @@ def build_two_component_dm_transform_fn(
         "Qtot",
         "fqs",
         "Qdm",
-        "EFAC",
-        "EQUAD",
-        "jitter",
         "lag",
-    )
+    ]
+    # Seperate noise by backend system tags
+    for system_tag in system_tags_unique:
+        required_keys.extend((f"EFAC_{system_tag}", f"EQUAD_{system_tag}"))
+    if data_mode == "wb":
+        for system_tag in system_tags_unique:
+            required_keys.extend((f"DMEFAC_{system_tag}", f"DMEQUAD_{system_tag}"))
+    required_keys = tuple(required_keys)
 
-    omgc0_scale = jnp.asarray(omgc0_scale, dtype=jnp.float64)
-    omgc_dot_scale = jnp.asarray(omgc_dot_scale, dtype=jnp.float64)
+    omgc0_scale = jnp.asarray(Z_OMGC0, dtype=jnp.float64)
+    omgc_dot_scale = jnp.asarray(Z_OMGC_DOT, dtype=jnp.float64)
 
     def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
         p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
-        # Handle log10 aliases:
+        # The sampler may expose positive parameters in log10-space, but the
+        # Kalman/model code only consumes physical-space parameter names.
         for key in list(p.keys()):
             if "log10" in key:
                 key_without_log10 = key.replace("log10", "")
                 p[key_without_log10] = jnp.power(10.0, p.pop(key))
 
-        if "z_delta_omgc0" in p:
-            p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc0")
-        elif "delta_omgc_0" in p:
-            p["delta_omgc_0"] = jnp.asarray(p["delta_omgc_0"], dtype=jnp.float64)
-        else:
-            raise ValueError(
-                "Missing omgc_0 parameter. Provide either z_delta_omgc0 or delta_omgc_0 in priors."
-            )
-
-        if "z_delta_omgc_dot" in p:
-            p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
-        elif "delta_omgc_dot" in p:
-            p["delta_omgc_dot"] = jnp.asarray(p["delta_omgc_dot"], dtype=jnp.float64)
-        else:
-            raise ValueError(
-                "Missing omgc_dot parameter. Provide either z_delta_omgc_dot or delta_omgc_dot in priors."
-            )
+        p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc_0")
+        p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
         # alternate alias for ratio/xs:
         ratio_keys = [k for k in ("ratio", "x_s") if k in p]
         if len(ratio_keys) > 1:
@@ -295,7 +367,8 @@ def make_numpyro_model_fn(
     *,
     prior_specs: dict[str, PriorSpec],
     loglike_fn: Callable[[dict[str, jnp.ndarray]], jnp.ndarray],
-    transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]],
+    transform_fn: Callable[[dict[str, jnp.ndarray]], dict[str, jnp.ndarray]]
+    | None = None,
     weak_prior_regularizer_fn: Callable[
         [dict[str, jnp.ndarray], dict[str, jnp.ndarray]], jnp.ndarray
     ]
@@ -307,6 +380,10 @@ def make_numpyro_model_fn(
     fixed_params = {
         name: jnp.asarray(value, dtype=jnp.float64) for name, value in fixed.items()
     }
+    if transform_fn is None:
+
+        def transform_fn(x):
+            return x
 
     def _model():
 

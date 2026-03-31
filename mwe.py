@@ -19,24 +19,18 @@ from timkf.pipeline import (
     get_fixed_param_items,
     load_prior_dict_from_config,
 )
-from timkf.pipeline.prior_handling import PriorSpec
+from timkf.pipeline.prior_handling import (
+    PriorSpec,
+    canonicalize_prior_name,
+    expand_noise_priors_by_system,
+)
 from timkf.sampling import format_nuts_diagnostics_summary
-
-
-# ConfigParser lower-cases option keys; map common entries back to canonical names.
-PRIOR_NAME_MAP = {
-    "efac": "EFAC",
-    "equad": "EQUAD",
-    "log10equad": "log10EQUAD",
-    "log10qdm": "log10Qdm",
-    "log10qc": "log10Qc",
-    "log10qs": "log10Qs",
-    "log10qtot": "log10Qtot",
-}
 
 LATEX_NAME_MAP = {
     "EFAC": r"$\rm{EFAC}$",
+    "DMEFAC": r"$\rm{DMEFAC}$",
     "log10EQUAD": r"$\log_{10}\rm{EQUAD}$",
+    "log10DMEQUAD": r"$\log_{10}\rm{DMEQUAD}$",
     "log10jitter": r"$\log_{10}{\rm{jitter}}$",
     "log10Qdm": r"$\log_{10}Q_{\rm{DM}}$",
     "log10Qtot": r"$\log_{10}Q_{\rm{tot}}$",
@@ -44,7 +38,7 @@ LATEX_NAME_MAP = {
     "log10tau_dm": r"$\log_{10}\tau_{\rm{DM}}$",
     "log10tau": r"$\log_{10}\tau$",
     "x_s": r"$x_{\rm{s}}$",
-    "z_delta_omgc0": r"$Z_{\delta\Omega_{\rm{c,0}}}$",
+    "z_delta_omgc_0": r"$Z_{\delta\Omega_{\rm{c,0}}}$",
     "z_delta_omgc_dot": r"$Z_{\delta\dot{\Omega}_{\rm{c}}}$",
 }
 
@@ -69,7 +63,6 @@ def diagnostic_summary(
     corner_path = f"{out_directory}/corner_plot.png"
     make_cornerplot(
         idata=idata,
-        sampled_names=sampled_names,
         out_path=corner_path,
         prior_support=None,
         latex_labels=LATEX_NAME_MAP,
@@ -95,47 +88,62 @@ def main():
 
     parfile = cfg.get("data_spec", "parfile")
     timfile = cfg.get("data_spec", "timfile")
+    data_mode = cfg.get("data_spec", "data_mode", fallback="nb")
     use_tempo_residual = cfg.getboolean("data_spec", "tempo_residual", fallback=False)
+    force_global_system_tag = cfg.getboolean("data_spec", "force_global_system_tag")
     numeric_impl = cfg.get("data_spec", "numeric_impl")
-    phase_source = "tempo_residual" if use_tempo_residual else "pulse_number"
+    phase_source = (
+        "tempo_residual"
+        if (data_mode == "wb" or use_tempo_residual)
+        else "pulse_number"
+    )
 
-    loader = PulsarDataLoader()
-    payload = loader.load(parfile=parfile, timfile=timfile)
-    times, y_by_epoch, var_by_epoch, nu_ep_mhz = payload.to_model_inputs(phase_source)
-
-    print(f"Loaded TOAs: {payload.times_toa.size}")
-    print(f"Epochs: {payload.times_epoch.size}")
-    print(f"Channels/epoch (first 5): {[len(x) for x in y_by_epoch[:5]]}")
-    print(f"Frequencies/epoch (first 5): {[x for x in nu_ep_mhz[:5]]}")
-    print(f"Associated pulse number: {payload.psr.pulse_number[:5]}")
+    loader = PulsarDataLoader(force_global_system_tag=force_global_system_tag)
+    payload = loader.load(parfile=parfile, timfile=timfile, data_mode=data_mode)
+    model_kwargs = payload.to_model_inputs(phase_source=phase_source)
 
     omgc0_ref = float(payload.omgc0_par)
     model = TwoComponentPhaseModelWithDM(
-        times=np.asarray(times, dtype=np.float64),
-        data=y_by_epoch,
-        measurement_cov_diag=var_by_epoch,
-        nu_ep_MHz=nu_ep_mhz,
+        **model_kwargs,
         omega_ref=omgc0_ref,
+        data_mode=data_mode,
         numeric_impl=numeric_impl,
     )
 
-    prior_dict = load_prior_dict_from_config(cfg, name_map=PRIOR_NAME_MAP)
+    print(f"Data mode: {data_mode}")
+    print(f"Loaded TOAs: {model_kwargs['times'].size}")
+    print(
+        f"Maximum channel count in an epoch: {max(len(x) for x in model_kwargs['data'])}"
+    )
+    if data_mode == "wb":
+        print("Wideband mode: one KF step per TOA with phase+DM rows")
+        print(f"Systems: {payload.system_tags_unique}")
+        print(f"Frequencies (first 5): {payload.freq_mhz[:5]}")
+    else:
+        print(f"Epochs: {model_kwargs['times'].size}")
+        print(f"Channels/epoch (first 5): {[len(x) for x in model_kwargs['data'][:5]]}")
+        print(
+            f"Frequencies/epoch (first 5): {[x for x in model_kwargs['nu_ep_MHz'][:5]]}"
+        )
+        print(f"System tags (first 5): {model_kwargs['system_tag_by_epoch'][:5]}")
+    print(f"Associated pulse number: {payload.psr.pulse_number[:5]}")
+
+    prior_dict = load_prior_dict_from_config(cfg, name_map=canonicalize_prior_name)
+    prior_dict = expand_noise_priors_by_system(
+        prior_dict,
+        data_mode=data_mode,
+        system_tags_unique=payload.system_tags_unique,
+    )
     if not prior_dict:
         raise ValueError(
             "No priors found in effective config. Declare all model parameters explicitly in [priors] or via --prior."
         )
 
-    omgc0_scale = cfg.getfloat("sampler_config", "omgc0_scale", fallback=1e-9)
-    omgc_dot_scale = cfg.getfloat("sampler_config", "omgc_dot_scale", fallback=1e-18)
     runner = AnalysisRunner()
-    runner.setup_priors(
-        prior_dict_input=prior_dict,
-        tempo_psr=payload.psr,
-        omgc0_scale=omgc0_scale,
-        omgc_dot_scale=omgc_dot_scale,
-    )
+    runner.setup_priors(prior_dict_input=prior_dict, tempo_psr=payload.psr)
     transform_fn = build_two_component_dm_transform_fn(
-        omgc0_scale=omgc0_scale, omgc_dot_scale=omgc_dot_scale
+        data_mode=data_mode,
+        system_tags_unique=payload.system_tags_unique,
     )
 
     def evaluate_loglike(params: dict) -> jnp.ndarray:
@@ -186,7 +194,7 @@ def main():
         corner_path, phase_plot_path = diagnostic_summary(
             out_directory=pcli.args.out_directory,
             model=model,
-            times_epoch_sec=times,
+            times_epoch_sec=model_kwargs["times"],
             idata=idata,
             sampled_names=sampled_names,
             transform_fn=transform_fn,
@@ -230,7 +238,7 @@ def main():
     corner_path, phase_plot_path = diagnostic_summary(
         out_directory=pcli.args.out_directory,
         model=model,
-        times_epoch_sec=times,
+        times_epoch_sec=model_kwargs["times"],
         idata=idata,
         sampled_names=sampled_names,
         transform_fn=transform_fn,

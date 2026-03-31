@@ -13,6 +13,8 @@ from .prior_handling import (
     make_numpyro_model_fn,
     sample_initial_values,
 )
+from ..constants import Z_OMGC0, Z_OMGC_DOT
+from timkf import NP_LONGDOUBLE_TYPE
 
 
 class AnalysisRunner:
@@ -24,28 +26,41 @@ class AnalysisRunner:
     def setup_priors(
         self,
         prior_dict_input: dict,
-        tempo_psr: Literal["libstempo.tempopulsar"],
+        tempo_psr: Literal["libstempo.tempopulsar"] = None,
         *,
         std_factor: float = 1e3,
-        omgc0_scale: float = 1e-9,
-        omgc_dot_scale: float = 1e-15,
-        omgc0_scaled_name: str = "z_delta_omgc0",
+        omgc0_scaled_name: str = "z_delta_omgc_0",
         omgc_dot_scaled_name: str = "z_delta_omgc_dot",
     ) -> dict:
         prior_dict = dict(prior_dict_input)
         defined = set(prior_dict)
-
-        omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
-        omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
-
-        z0_half_width = np.float64(omgc0_err / omgc0_scale)
-        z1_half_width = np.float64(omgc_dot_err / omgc_dot_scale)
         # If the user did not declare scaled spin priors explicitly, derive weak
         # defaults from the timing-model uncertainties so the sampler still has a sane box.
         if omgc0_scaled_name not in defined:
-            prior_dict[omgc0_scaled_name] = ("u", -z0_half_width, z0_half_width)
+            if "delta_omgc_0" in defined:
+                _do0_low, _do0_high = prior_dict["delta_omgc_0"][1:3]
+                prior_dict[omgc0_scaled_name] = (
+                    "u",
+                    _do0_low / Z_OMGC0,
+                    _do0_high / Z_OMGC0,
+                )
+            else:
+                omgc0_err = tempo_psr["F0"].err * 2 * np.pi * std_factor
+                z0_half_width = NP_LONGDOUBLE_TYPE(omgc0_err / Z_OMGC0)
+                prior_dict[omgc0_scaled_name] = ("u", -z0_half_width, z0_half_width)
+
         if omgc_dot_scaled_name not in defined:
-            prior_dict[omgc_dot_scaled_name] = ("u", -z1_half_width, z1_half_width)
+            if "delta_omgc_dot" in defined:
+                _dod_low, _dod_high = prior_dict["delta_omgc_dot"][1:3]
+                prior_dict[omgc_dot_scaled_name] = (
+                    "u",
+                    _dod_low / Z_OMGC_DOT,
+                    _dod_high / Z_OMGC_DOT,
+                )
+            else:
+                omgc_dot_err = tempo_psr["F1"].err * 2 * np.pi * std_factor
+                z1_half_width = NP_LONGDOUBLE_TYPE(omgc_dot_err / Z_OMGC_DOT)
+                prior_dict[omgc_dot_scaled_name] = ("u", -z1_half_width, z1_half_width)
 
         self.prior_specs = create_prior_specs(prior_dict)
         return self.prior_specs

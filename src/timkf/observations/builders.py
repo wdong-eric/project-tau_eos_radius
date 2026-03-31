@@ -6,125 +6,313 @@ from typing import Any, Sequence
 import jax.numpy as jnp
 import numpy as np
 
-from timkf.constants import K_DM
+from timkf import NP_LONGDOUBLE_TYPE
+from timkf.constants import (
+    DEFAULT_SYSTEM_TAG,
+    K_DM,
+    OBS_KIND_DM_ID,
+    OBS_KIND_PHASE_ID,
+    PADDED_R_DIAG,
+)
 
-# Placeholder variance for padded (invalid) channels in dense sampler tensors.
-# These channels are inert via H=0 and y=0, so this value contributes only
-# a parameter-independent constant to the likelihood while keeping S symmetric positive definite (SPD).
-PADDED_R_DIAG = 1.0
 
-
-def as_epoch_vectors(values) -> list[np.ndarray]:
-    """Normalize epoch data into a list of 1D float64 arrays."""
+def as_epoch_vectors(values, dtype=NP_LONGDOUBLE_TYPE) -> list[np.ndarray]:
+    """Normalize epoch data into a list of 1D arrays."""
     if isinstance(values, (list, tuple)):
-        return [np.asarray(v, dtype=np.float64).reshape(-1) for v in values]
+        return [np.asarray(v, dtype=dtype).reshape(-1) for v in values]
 
-    arr = np.asarray(values, dtype=np.float64)
+    arr = np.asarray(values, dtype=dtype)
     if arr.ndim == 1:
-        return [np.asarray([v], dtype=np.float64) for v in arr]
+        return [np.asarray([v], dtype=dtype) for v in arr]
     if arr.ndim == 2:
         return [arr[idx].reshape(-1) for idx in range(arr.shape[0])]
     raise ValueError(f"Expected 1D/2D array or list-of-arrays, got shape {arr.shape}")
 
 
 def _broadcast_epoch_vectors(
-    values, template: Sequence[np.ndarray]
+    values, template: Sequence[np.ndarray], dtype=NP_LONGDOUBLE_TYPE
 ) -> list[np.ndarray]:
-    vecs = as_epoch_vectors(values)
+    vecs = as_epoch_vectors(values, dtype=dtype)
     if len(vecs) != len(template):
         raise ValueError("Per-epoch inputs must match number of epochs")
 
     out: list[np.ndarray] = []
     for idx, (vec, target) in enumerate(zip(vecs, template)):
+        # Allow one scalar per epoch to stand in for "same value on every row"
+        # while still rejecting accidental mismatched vector lengths.
         if vec.size == 1 and target.size > 1:
-            out.append(np.full(target.shape, float(vec[0]), dtype=np.float64))
+            out.append(np.full(target.shape, vec.reshape(-1)[0], dtype=dtype))
             continue
         if vec.shape != target.shape:
             raise ValueError(
                 f"Epoch {idx}: expected shape {target.shape}, got {vec.shape}"
             )
-        out.append(vec.astype(np.float64, copy=False))
+        out.append(vec.astype(dtype, copy=False))
     return out
 
 
+def _normalize_system_tag_epoch_vectors(
+    system_tag_by_epoch,
+    template: Sequence[np.ndarray],
+) -> list[np.ndarray]:
+    if system_tag_by_epoch is None:
+        return [
+            np.full(target.shape, DEFAULT_SYSTEM_TAG, dtype=object)
+            for target in template
+        ]
+
+    raw = _broadcast_epoch_vectors(system_tag_by_epoch, template, dtype=object)
+    out: list[np.ndarray] = []
+    for vec in raw:
+        # Keep system tags row-aligned with the observation vectors so later
+        # noise lookups can stay entirely in padded index space.
+        out.append(
+            np.asarray(
+                [str(v).strip() or DEFAULT_SYSTEM_TAG for v in vec],
+                dtype=object,
+            ).reshape(vec.shape)
+        )
+    return out
+
+
+def _encode_system_vectors(
+    system_vectors: Sequence[np.ndarray],
+) -> tuple[tuple[str, ...], dict[str, int]]:
+    ordered: dict[str, None] = {}
+    for vec in system_vectors:
+        for value in np.asarray(vec, dtype=object).reshape(-1):
+            key = str(value).strip() or DEFAULT_SYSTEM_TAG
+            ordered.setdefault(key, None)
+    # Preserve first-seen order so parameter names stay stable across repeated loads.
+    system_tags_unique = tuple(ordered.keys())
+    return system_tags_unique, {
+        key: idx for idx, key in enumerate(system_tags_unique)
+    }
+
+
+def _get_backend_namespace(backend: str):
+    if backend not in {"numpy", "jax"}:
+        raise ValueError("backend must be one of {'numpy', 'jax'}")
+    return jnp if backend == "jax" else np
+
+
+def beta_dm_from_nu(nu_mhz: np.ndarray, omega_ref: float):
+    return NP_LONGDOUBLE_TYPE(omega_ref) * NP_LONGDOUBLE_TYPE(K_DM) / (nu_mhz**2)
+
+
 @dataclass(frozen=True)
-class PhaseDMObservationDenseCache:
-    """Dense observation template shared across parameter evaluations."""
+class PhaseDMObservationPaddedCache:
+    """Padded observation template shared across parameter evaluations."""
 
     backend: str
-    y_dense: np.ndarray
-    H_dense: np.ndarray
-    var_dense: np.ndarray
-    mask_dense: np.ndarray
+    data_mode: str
+    y_padded: np.ndarray
+    H_padded: np.ndarray
+    var_padded: np.ndarray
+    mask_padded: np.ndarray
+    obs_kind_padded: np.ndarray
+    system_index_padded: np.ndarray
     obs_dim_by_epoch: np.ndarray
     nu_by_epoch: tuple[np.ndarray, ...]
+    system_tags_unique: tuple[str, ...]
     n_states: int
     eye_m: Any
     mask_outer: Any
     pad_diag: float = PADDED_R_DIAG
 
 
-def prepare_phase_dm_observation_dense_cache(
-    data,
-    measurement_cov_diag,
-    nu_ep_MHz,
+def _finalize_padded_cache(
     *,
-    backend: str = "jax",
-    omega_ref: float,
-    n_states: int = 5,
-    phase_state_index: int = 0,
-    dm_state_index: int = 4,
-) -> PhaseDMObservationDenseCache:
-    """Precompute dense observation tensors once from epoch-local inputs."""
-    y_by_epoch = as_epoch_vectors(data)
-    if not y_by_epoch:
-        raise ValueError("Observation data cannot be empty")
-    var_by_epoch = _broadcast_epoch_vectors(measurement_cov_diag, y_by_epoch)
-    nu_by_epoch = _broadcast_epoch_vectors(nu_ep_MHz, y_by_epoch)
-
-    n_obs = len(y_by_epoch)
-    obs_dim_by_epoch = np.asarray([y.size for y in y_by_epoch], dtype=np.int32)
-    m_max = int(obs_dim_by_epoch.max())
-
-    y_dense = np.zeros((n_obs, m_max), dtype=np.float64)
-    H_dense = np.zeros((n_obs, m_max, n_states), dtype=np.float64)
-    var_dense = np.full((n_obs, m_max), PADDED_R_DIAG, dtype=np.float64)
-    mask_dense = np.zeros((n_obs, m_max), dtype=np.float64)
-
-    for epoch, (y_t, var_t, nu_t) in enumerate(
-        zip(y_by_epoch, var_by_epoch, nu_by_epoch)
-    ):
-        m_t = y_t.size
-        beta = np.float64(omega_ref) * np.float64(K_DM) / (nu_t**2)
-        y_dense[epoch, :m_t] = y_t
-        var_dense[epoch, :m_t] = var_t
-        mask_dense[epoch, :m_t] = 1.0
-        H_dense[epoch, :m_t, phase_state_index] = 1.0
-        H_dense[epoch, :m_t, dm_state_index] = beta
-
-    m = int(y_dense.shape[1])
-    if backend not in {"numpy", "jax"}:
-        raise ValueError("backend must be one of {'numpy', 'jax'}")
-    xp = jnp if backend == "jax" else np
-
-    mask_dense = xp.asarray(mask_dense, dtype=xp.float64)
-    return PhaseDMObservationDenseCache(
-        y_dense=xp.asarray(y_dense, dtype=xp.float64),
-        H_dense=xp.asarray(H_dense, dtype=xp.float64),
-        var_dense=xp.asarray(var_dense, dtype=xp.float64),
-        mask_dense=mask_dense,
-        obs_dim_by_epoch=obs_dim_by_epoch,
+    backend: str,
+    data_mode: str,
+    y_padded: np.ndarray,
+    H_padded: np.ndarray,
+    var_padded: np.ndarray,
+    mask_padded: np.ndarray,
+    obs_kind_padded: np.ndarray,
+    system_index_padded: np.ndarray,
+    obs_dim_by_epoch: np.ndarray,
+    nu_by_epoch: Sequence[np.ndarray],
+    system_tags_unique: tuple[str, ...],
+    n_states: int,
+) -> PhaseDMObservationPaddedCache:
+    xp = _get_backend_namespace(backend)
+    mask_padded_xp = xp.asarray(mask_padded, dtype=xp.float64)
+    m = int(y_padded.shape[1])
+    return PhaseDMObservationPaddedCache(
+        data_mode=data_mode,
+        y_padded=xp.asarray(y_padded, dtype=xp.float64),
+        H_padded=xp.asarray(H_padded, dtype=xp.float64),
+        var_padded=xp.asarray(var_padded, dtype=xp.float64),
+        mask_padded=mask_padded_xp,
+        obs_kind_padded=xp.asarray(obs_kind_padded, dtype=xp.int32),
+        system_index_padded=xp.asarray(system_index_padded, dtype=xp.int32),
+        obs_dim_by_epoch=np.asarray(obs_dim_by_epoch, dtype=np.int32),
         nu_by_epoch=tuple(xp.asarray(v, dtype=xp.float64) for v in nu_by_epoch),
+        system_tags_unique=system_tags_unique,
         n_states=int(n_states),
-        mask_outer=mask_dense[:, :, None] * mask_dense[:, None, :],
+        mask_outer=mask_padded_xp[:, :, None] * mask_padded_xp[:, None, :],
         eye_m=xp.eye(m, dtype=xp.float64),
         pad_diag=PADDED_R_DIAG,
         backend=backend,
     )
 
 
-def materialize_R_dense(
-    cache: PhaseDMObservationDenseCache,
+def prepare_phase_dm_observation_padded_cache_nb(
+    data,
+    meas_cov_diag,
+    nu_ep_MHz,
+    system_tag=None,
+    *,
+    backend: str = "jax",
+    omega_ref: float,
+    n_states: int = 5,
+    phase_state_index: int = 0,
+    dm_state_index: int = 4,
+) -> PhaseDMObservationPaddedCache:
+    """Precompute padded narrowband observation tensors from ragged epoch inputs."""
+    y_by_epoch = as_epoch_vectors(data)
+    if not y_by_epoch:
+        raise ValueError("Observation data cannot be empty")
+
+    var_by_epoch = _broadcast_epoch_vectors(meas_cov_diag, y_by_epoch)
+    nu_by_epoch = _broadcast_epoch_vectors(nu_ep_MHz, y_by_epoch)
+    system_tags_by_epoch = _normalize_system_tag_epoch_vectors(system_tag, y_by_epoch)
+    system_tags_unique, key_to_index = _encode_system_vectors(system_tags_by_epoch)
+
+    n_obs = len(y_by_epoch)
+    obs_dim_by_epoch = np.asarray([y.size for y in y_by_epoch], dtype=np.int32)
+    m_max = int(obs_dim_by_epoch.max())
+
+    # All epochs share one padded representation so the Kalman code can
+    # stay vectorized even when each epoch has a different number of channels.
+    y_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    H_padded = np.zeros((n_obs, m_max, n_states), dtype=NP_LONGDOUBLE_TYPE)
+    var_padded = np.full((n_obs, m_max), PADDED_R_DIAG, dtype=NP_LONGDOUBLE_TYPE)
+    mask_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    obs_kind_padded = np.full((n_obs, m_max), OBS_KIND_PHASE_ID, dtype=np.int8)
+    system_index_padded = np.zeros((n_obs, m_max), dtype=np.int32)
+
+    for epoch, (y_t, var_t, nu_t, system_t) in enumerate(
+        zip(y_by_epoch, var_by_epoch, nu_by_epoch, system_tags_by_epoch)
+    ):
+        m_t = y_t.size
+        # Narrowband rows are all phase residuals, so the only chromatic coupling
+        # is the usual beta(nu) coefficient in front of the latent DM state.
+        beta = beta_dm_from_nu(nu_t, omega_ref=omega_ref)
+        system_idx = np.asarray(
+            [key_to_index[str(v) or DEFAULT_SYSTEM_TAG] for v in system_t],
+            dtype=np.int32,
+        )
+
+        y_padded[epoch, :m_t] = y_t
+        var_padded[epoch, :m_t] = var_t
+        mask_padded[epoch, :m_t] = 1.0
+        H_padded[epoch, :m_t, phase_state_index] = 1.0
+        H_padded[epoch, :m_t, dm_state_index] = beta
+        system_index_padded[epoch, :m_t] = system_idx
+
+    return _finalize_padded_cache(
+        backend=backend,
+        data_mode="nb",
+        y_padded=y_padded,
+        H_padded=H_padded,
+        var_padded=var_padded,
+        mask_padded=mask_padded,
+        obs_kind_padded=obs_kind_padded,
+        system_index_padded=system_index_padded,
+        obs_dim_by_epoch=obs_dim_by_epoch,
+        nu_by_epoch=nu_by_epoch,
+        system_tags_unique=system_tags_unique,
+        n_states=n_states,
+    )
+
+
+def prepare_phase_dm_observation_padded_cache_wb(
+    phase_residual,
+    var_phase,
+    dm_residual,
+    var_dm,
+    nu_ep_MHz,
+    system_tag,
+    *,
+    backend: str = "jax",
+    omega_ref: float,
+    n_states: int = 5,
+    phase_state_index: int = 0,
+    dm_state_index: int = 4,
+) -> PhaseDMObservationPaddedCache:
+    """Precompute padded wideband observation tensors from TOA-native inputs."""
+    phase = np.asarray(phase_residual, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    phase_var = np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    dm = np.asarray(dm_residual, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    dm_var = np.asarray(var_dm, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    nu = np.asarray(nu_ep_MHz, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    system_tags = np.asarray(system_tag, dtype=object).reshape(-1)
+
+    n_obs = phase.shape[0]
+    if n_obs == 0:
+        raise ValueError("Wideband observation data cannot be empty")
+    if not (
+        phase_var.shape[0]
+        == dm.shape[0]
+        == dm_var.shape[0]
+        == nu.shape[0]
+        == system_tags.shape[0]
+        == n_obs
+    ):
+        raise ValueError("Wideband TOA inputs must share the same length")
+
+    system_tags = np.asarray(
+        [str(v).strip() or DEFAULT_SYSTEM_TAG for v in system_tags], dtype=object
+    )
+    system_tags_unique, key_to_index = _encode_system_vectors((system_tags,))
+    system_idx = np.asarray(
+        [key_to_index[str(v)] for v in system_tags], dtype=np.int32
+    )
+
+    y_padded = np.zeros((n_obs, 2), dtype=NP_LONGDOUBLE_TYPE)
+    H_padded = np.zeros((n_obs, 2, n_states), dtype=NP_LONGDOUBLE_TYPE)
+    var_padded = np.full((n_obs, 2), PADDED_R_DIAG, dtype=NP_LONGDOUBLE_TYPE)
+    mask_padded = np.ones((n_obs, 2), dtype=NP_LONGDOUBLE_TYPE)
+    obs_kind_padded = np.empty((n_obs, 2), dtype=np.int8)
+    system_index_padded = np.repeat(system_idx[:, None], 2, axis=1)
+    obs_dim_by_epoch = np.full(n_obs, 2, dtype=np.int32)
+
+    # Wideband TOAs become fixed [phase, DM] blocks, which removes the need for
+    # parity-based interpretation elsewhere in the pipeline.
+    beta = beta_dm_from_nu(nu, omega_ref=omega_ref)
+    y_padded[:, 0] = phase
+    y_padded[:, 1] = dm
+    var_padded[:, 0] = phase_var
+    var_padded[:, 1] = dm_var
+    H_padded[:, 0, phase_state_index] = 1.0
+    H_padded[:, 0, dm_state_index] = beta
+    H_padded[:, 1, dm_state_index] = 1.0
+    obs_kind_padded[:, 0] = OBS_KIND_PHASE_ID
+    obs_kind_padded[:, 1] = OBS_KIND_DM_ID
+
+    nu_by_epoch = tuple(
+        np.asarray([nu_i, nu_i], dtype=NP_LONGDOUBLE_TYPE) for nu_i in nu
+    )
+    return _finalize_padded_cache(
+        backend=backend,
+        data_mode="wb",
+        y_padded=y_padded,
+        H_padded=H_padded,
+        var_padded=var_padded,
+        mask_padded=mask_padded,
+        obs_kind_padded=obs_kind_padded,
+        system_index_padded=system_index_padded,
+        obs_dim_by_epoch=obs_dim_by_epoch,
+        nu_by_epoch=nu_by_epoch,
+        system_tags_unique=system_tags_unique,
+        n_states=n_states,
+    )
+
+
+def materialize_R_padded(
+    cache: PhaseDMObservationPaddedCache,
     *,
     efac,
     equad,
@@ -138,30 +326,32 @@ def materialize_R_dense(
         if jitter is None
         else xp.asarray(jitter, dtype=xp.float64) ** 2
     )
+    if getattr(jitter_sq, "ndim", 0) == 2:
+        jitter_sq = jitter_sq[:, :, None]
 
-    valid_diag = (cache.var_dense + equad_sq) * efac_sq
-    r_diag = valid_diag * cache.mask_dense + (1.0 - cache.mask_dense) * xp.asarray(
+    valid_diag = (cache.var_padded + equad_sq) * efac_sq
+    r_diag = valid_diag * cache.mask_padded + (1.0 - cache.mask_padded) * xp.asarray(
         cache.pad_diag, dtype=xp.float64
     )
-    R_dense = r_diag[:, :, None] * cache.eye_m[None, :, :]
-    if jitter is not None:
-        R_dense = R_dense + jitter_sq * cache.mask_outer
-    return R_dense
+    R_padded = r_diag[:, :, None] * cache.eye_m[None, :, :]
+    # add jitter. Note jitter_sq=0.0 if jitter is None
+    R_padded = R_padded + jitter_sq * cache.mask_outer
+    return R_padded
 
 
-def unpack_dense_epochs(values, obs_dim_by_epoch) -> list[np.ndarray]:
-    """Recover per-epoch valid slices from a padded dense tensor."""
+def unpack_padded_epochs(values, obs_dim_by_epoch) -> list[np.ndarray]:
+    """Recover per-epoch valid slices from a padded tensor."""
     arr = np.asarray(values)
     dims = np.asarray(obs_dim_by_epoch, dtype=np.int32)
     out: list[np.ndarray] = []
     for epoch, m_t in enumerate(dims):
         if arr.ndim == 2:
-            out.append(np.asarray(arr[epoch, :m_t], dtype=np.float64))
+            out.append(np.asarray(arr[epoch, :m_t], dtype=NP_LONGDOUBLE_TYPE))
         elif arr.ndim == 3:
             if arr.shape[1] == arr.shape[2]:
-                out.append(np.asarray(arr[epoch, :m_t, :m_t], dtype=np.float64))
+                out.append(np.asarray(arr[epoch, :m_t, :m_t], dtype=NP_LONGDOUBLE_TYPE))
             else:
-                out.append(np.asarray(arr[epoch, :m_t, :], dtype=np.float64))
+                out.append(np.asarray(arr[epoch, :m_t, :], dtype=NP_LONGDOUBLE_TYPE))
         else:
-            raise ValueError(f"Expected 2D or 3D dense tensor, got ndim={arr.ndim}")
+            raise ValueError(f"Expected 2D or 3D padded tensor, got ndim={arr.ndim}")
     return out

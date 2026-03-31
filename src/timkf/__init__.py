@@ -1,3 +1,17 @@
+"""Core package setup for the padded `timkf` timing and Kalman workflow.
+
+The package-level surface is intentionally small: it configures logging and
+exposes `NP_LONGDOUBLE_TYPE`, the NumPy dtype selected for high-precision array
+construction when the local platform supports it. Most runtime entry points live in the subpackages:
+
+- `timkf.models` for `TwoComponentPhaseModelWithDM`
+- `timkf.kalman` for `PreparedKFInputs` and `KalmanFilterStandard`
+- `timkf.observations` for padded observation-cache builders
+- `timkf.pipeline` for data loading and prior handling
+- `timkf.sampling`, `timkf.simulation`, and `timkf.diagnostics` for inference,
+  synthetic data, and analysis helpers
+"""
+
 import logging
 import numpy as np
 

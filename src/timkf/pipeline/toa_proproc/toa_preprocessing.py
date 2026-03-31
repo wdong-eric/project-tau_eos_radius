@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+from typing import Iterable
+
+import numpy as np
+
+from timkf import NP_LONGDOUBLE_TYPE
+
+from ...constants import (
+    DAY_TO_SECONDS,
+    DEFAULT_RAW_SYSTEM_TAG,
+    DEFAULT_SYSTEM_TAG,
+    DEFAULT_SYSTEM_TAG_FLAGS,
+)
+
+
+def normalize_system_tag(value: str) -> str:
+    """Convert arbitrary system tags into stable prior suffixes."""
+    text = str(value).strip()
+    if not text:
+        return DEFAULT_SYSTEM_TAG
+    return text
+
+
+def load_tempopulsar(parfile: str, timfile: str, **t2_kwargs) -> object:
+    """Load a libstempo pulsar without fitting model parameters."""
+    try:
+        import libstempo as t2
+    except Exception as exc:
+        raise ImportError(
+            "libstempo is required to load real pulsar data files."
+        ) from exc
+    return t2.tempopulsar(parfile=parfile, timfile=timfile, dofit=False, **t2_kwargs)
+
+
+def _extract_sorted_base_toa_arrays(
+    psr,
+    system_tag_flags: tuple[str, ...] = DEFAULT_SYSTEM_TAG_FLAGS,
+    *,
+    force_global_system_tag: bool = False,
+) -> dict[str, np.ndarray | float]:
+    """Extract sorted TOA-level arrays shared by narrowband and wideband modes."""
+    # sorted index
+    isort = np.asarray(psr.pets()).argsort()
+    # pulse emission times (pets) is in units of days
+    pets = np.asarray(psr.pets()[isort], dtype=NP_LONGDOUBLE_TYPE)
+    # time in seconds, shifted so that the first pet is 0
+    times_toa = (pets - pets[0]) * DAY_TO_SECONDS
+
+    # phase \propto pulse_number
+    pn = np.asarray(psr.pulse_number[isort], dtype=NP_LONGDOUBLE_TYPE)
+    # phase relative to the first pulse (i.e. set the phase of the first pulse to 0)
+    phase_pn = (pn - pn[0]) * (2 * np.pi)
+
+    # Use residuals() instead of phaseresiduals() to avoid implicit conversion by libstempo
+    # which uses residuals() * "F0".val internally.
+    time_res_s = np.asarray(
+        psr.residuals(removemean=False)[isort], dtype=NP_LONGDOUBLE_TYPE
+    )
+    # set the zero point of the residuals to the first TOA
+    time_res_s -= time_res_s[0]
+
+    # f_0 is in units of Hz
+    f_0 = NP_LONGDOUBLE_TYPE(psr["F0"].val)
+    # f_dot is in units of Hz/s
+    f_dot = NP_LONGDOUBLE_TYPE(psr["F1"].val)
+    # PEPOCH is in units of days (MJD)
+    pe_epoch = NP_LONGDOUBLE_TYPE(psr["PEPOCH"].val)
+    # update f_0 deterministically to all pets
+    f_0_at_all_toas = f_0 + f_dot * (pets - pe_epoch) * DAY_TO_SECONDS
+
+    # tempo residuals are in units of seconds -> convert to phase residuals (to second order)
+    phase_res = time_res_s * (2 * np.pi * f_0_at_all_toas)
+    # toaerrs are in units of us -> convert to seconds
+    toa_errors_sec = np.asarray(psr.toaerrs[isort], dtype=NP_LONGDOUBLE_TYPE) * 1e-6
+    # phase measurement error (to second order)
+    var_phase = (toa_errors_sec * f_0_at_all_toas * (2 * np.pi)) ** 2
+    # record the frequency channel
+    freq_mhz = np.asarray(psr.freqs[isort], dtype=NP_LONGDOUBLE_TYPE)
+
+    raw_system_tag = _extract_raw_system_tags_best_effort(
+        psr, isort=isort, preferred_flag_keys=system_tag_flags
+    )
+    system_tag = np.asarray(
+        [normalize_system_tag(v) for v in raw_system_tag], dtype=object
+    )
+    if force_global_system_tag:
+        system_tag = np.full(raw_system_tag.shape, DEFAULT_SYSTEM_TAG, dtype=object)
+
+    return {
+        "sort_index": np.asarray(isort, dtype=np.int32),
+        "pets_mjd": np.asarray(pets, dtype=NP_LONGDOUBLE_TYPE),
+        "times_toa_sec": np.asarray(times_toa, dtype=NP_LONGDOUBLE_TYPE),
+        "phase_pn_rad": np.asarray(phase_pn, dtype=NP_LONGDOUBLE_TYPE),
+        "phase_tempo_resid_rad": np.asarray(phase_res, dtype=NP_LONGDOUBLE_TYPE),
+        "var_phase_rad2": np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE),
+        "freq_mhz": np.asarray(freq_mhz, dtype=NP_LONGDOUBLE_TYPE),
+        "raw_system_tag_toa": np.asarray(raw_system_tag, dtype=object),
+        "system_tag_toa": np.asarray(system_tag, dtype=object),
+        "omgc0_par": float(f_0_at_all_toas[0] * (2 * np.pi)),
+        "omgc_dot_par": float(f_dot * (2 * np.pi)),
+    }
+
+
+def _extract_required_flagvals(
+    psr,
+    *,
+    flag_name: str,
+    isort: np.ndarray,
+) -> np.ndarray:
+    """Return a required numeric tim-file flag sorted into TOA order."""
+    # Wideband mode depends on explicit per-TOA DM measurements living in tim-file flags.
+    if not hasattr(psr, "flagvals"):
+        raise ValueError(
+            f"Wideband mode requires TOA flag '{flag_name}', but libstempo flag access is unavailable."
+        )
+    try:
+        vals = psr.flagvals(flag_name)
+    except Exception as exc:
+        raise ValueError(
+            f"Wideband mode requires TOA flag '{flag_name}', but it could not be read."
+        ) from exc
+
+    arr = np.asarray(vals, dtype=object).reshape(-1)
+    if arr.shape[0] != isort.shape[0]:
+        raise ValueError(
+            f"Wideband mode requires TOA flag '{flag_name}' for every TOA."
+        )
+    try:
+        out = np.asarray([float(v) for v in arr], dtype=NP_LONGDOUBLE_TYPE)
+    except Exception as exc:
+        raise ValueError(
+            f"Wideband mode requires numeric TOA flag '{flag_name}' for every TOA."
+        ) from exc
+    return out[isort]
+
+
+def _extract_raw_system_tags_best_effort(
+    psr, isort: np.ndarray, preferred_flag_keys: Iterable[str]
+) -> np.ndarray:
+    """Best-effort extraction of raw system tags from libstempo flags."""
+
+    def _norm(vals):
+        if vals is None:
+            return None
+        arr = np.asarray(vals, dtype=object).reshape(-1)
+        if arr.shape[0] != isort.shape[0]:
+            return None
+        out = np.array([str(v).strip() for v in arr], dtype=object)
+        out = np.where(out == "", DEFAULT_RAW_SYSTEM_TAG, out)
+        return out[isort]
+
+    # Common libstempo API path.
+    if hasattr(psr, "flagvals"):
+        for key in preferred_flag_keys:
+            vals = psr.flagvals(str(key))
+            norm = _norm(vals)
+            if norm is not None:
+                return norm
+
+    return np.full(isort.shape[0], DEFAULT_RAW_SYSTEM_TAG, dtype=object)
+
+
+def _normalize_sorted_raw_system_tags(
+    raw_system_tag_toa,
+    *,
+    n_toa: int,
+    isort: np.ndarray,
+    error_message: str,
+) -> np.ndarray:
+    if raw_system_tag_toa is None:
+        return np.full(n_toa, DEFAULT_RAW_SYSTEM_TAG, dtype=object)
+
+    raw_tags = np.asarray(raw_system_tag_toa, dtype=object).reshape(-1)
+    if raw_tags.shape[0] != n_toa:
+        raise ValueError(error_message)
+
+    raw_tags = np.asarray([str(v).strip() for v in raw_tags[isort]], dtype=object)
+    return np.where(raw_tags == "", DEFAULT_RAW_SYSTEM_TAG, raw_tags)
+
+
+def _normalize_sorted_system_tags(
+    system_tag_toa,
+    *,
+    raw_system_tag: np.ndarray,
+    n_toa: int,
+    isort: np.ndarray,
+    error_message: str,
+    force_global_system_tag: bool = False,
+) -> np.ndarray:
+    if force_global_system_tag:
+        return np.full(n_toa, DEFAULT_SYSTEM_TAG, dtype=object)
+
+    if system_tag_toa is None:
+        return np.asarray(
+            [normalize_system_tag(v) for v in raw_system_tag], dtype=object
+        )
+
+    tags = np.asarray(system_tag_toa, dtype=object).reshape(-1)
+    if tags.shape[0] != n_toa:
+        raise ValueError(error_message)
+    return np.asarray(
+        [normalize_system_tag(v) for v in tags[isort]],
+        dtype=object,
+    )
+
+
+def _ordered_system_tags(system_tag: np.ndarray) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(str(v) for v in system_tag.tolist()).keys())
+
+
+def _prepare_sorted_toa_inputs(
+    *,
+    times_toa_sec,
+    numeric_arrays: dict[str, object],
+    raw_system_tag_toa=None,
+    system_tag_toa=None,
+    rebase_to_zero: bool,
+    empty_message: str,
+    length_message: str,
+    raw_system_tag_length_message: str,
+    system_tag_length_message: str,
+    force_global_system_tag: bool = False,
+) -> dict[str, np.ndarray | tuple[str, ...]]:
+    """Sort parallel TOA arrays once and normalize optional system metadata."""
+    times = np.asarray(times_toa_sec, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+    coerced = {
+        name: np.asarray(values, dtype=NP_LONGDOUBLE_TYPE).reshape(-1)
+        for name, values in numeric_arrays.items()
+    }
+
+    n_toa = times.shape[0]
+    if n_toa == 0:
+        raise ValueError(empty_message)
+    if any(arr.shape[0] != n_toa for arr in coerced.values()):
+        raise ValueError(length_message)
+
+    isort = np.argsort(times)
+    times = times[isort]
+    if rebase_to_zero:
+        times = times - times[0]
+
+    raw_system_tag = _normalize_sorted_raw_system_tags(
+        raw_system_tag_toa,
+        n_toa=n_toa,
+        isort=isort,
+        error_message=raw_system_tag_length_message,
+    )
+    system_tag = _normalize_sorted_system_tags(
+        system_tag_toa,
+        raw_system_tag=raw_system_tag,
+        n_toa=n_toa,
+        isort=isort,
+        error_message=system_tag_length_message,
+        force_global_system_tag=force_global_system_tag,
+    )
+
+    out: dict[str, np.ndarray | tuple[str, ...]] = {
+        "times": times,
+        "raw_system_tag": raw_system_tag,
+        "system_tag": system_tag,
+        "system_tags_unique": _ordered_system_tags(system_tag),
+    }
+    for name, arr in coerced.items():
+        out[name] = arr[isort]
+    return out

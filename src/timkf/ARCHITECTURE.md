@@ -1,12 +1,16 @@
 # Package Architecture (Current)
 
 ## Data Flow
-1. `TwoComponentPhaseModelWithDM` builds a padded observation template once from epoch-local inputs.
-2. `model.prepare(params)` combines cached observations with dynamics and initial-state construction.
-3. `PreparedKFInputs` carries padded `y/H/R/F/B/Q/x0/P0` tensors into the filter.
-4. `KalmanFilterStandard` runs the padded KF loop or the JAX scan likelihood path.
+1. `PulsarDataLoader` dispatches real TOAs into `NarrowbandTOAPayload` or `WidebandTOAPayload`.
+2. `TwoComponentPhaseModelWithDM(...)` converts those epoch-local observations into one padded cache.
+3. `model.prepare(params)` combines the cached observation tensors with dynamics, process noise, and initial-state construction.
+4. `PreparedKFInputs` carries padded `y/H/R/F/B/Q/x0/P0` tensors into the filter.
+5. `KalmanFilterStandard` runs the padded KF loop or the JAX scan likelihood path.
+6. `timkf.sampling` wraps the resulting log-likelihood in a NumPyro NUTS workflow, and `timkf.diagnostics` consumes the resulting posterior/state outputs.
 
 ## Key Modules
+- `timkf/__init__.py`
+  - package-level dtype selection (`NP_LONGDOUBLE_TYPE`) after platform checks.
 - `timkf/observations/builders.py`
   - padded observation template/cache construction only.
 - `timkf/models/two_component/phase_dm/phase_dm.py`
@@ -14,16 +18,41 @@
 - `timkf/kalman/kalman.py`
   - padded Kalman execution and JAX scan helpers.
   - `PreparedKFInputs` immutable runtime pack.
+- `timkf/pipeline/data_loader.py`
+  - narrowband/wideband loading facade for real TOA data.
+- `timkf/pipeline/toa_proproc/narrowband.py`
+  - narrowband TOA preprocessing into epoch-local payloads.
+- `timkf/pipeline/toa_proproc/wideband.py`
+  - wideband TOA preprocessing into phase+DM payloads.
+- `timkf/pipeline/toa_proproc/toa_preprocessing.py`
+  - shared TOA sorting, system-tag normalization, and libstempo extraction helpers.
 - `timkf/pipeline/prior_handling.py`
   - canonical prior specs with direct parameter names.
+- `timkf/sampling/nuts.py`
+  - declarative NumPyro/NUTS runner and diagnostics summarizers.
+- `timkf/simulation/two_component_dm.py`
+  - synthetic latent-state and observation generation for the same model contract.
+- `timkf/diagnostics/plots.py`
+  - posterior/state plotting helpers built on padded-observation outputs.
 
 ## Canonical Parameter Names
-- `tau`, `lag`, `ratio`, `Qc`, `Qs`, `Qdm`
-- `EFAC`, `EQUAD`, `jitter`
-- `delta_phic_0`, `delta_phis_0`, `delta_omgc_0`, `delta_omgs_0`, `delta_dm_0`, `delta_omgc_dot`
+- Core dynamics:
+  - `tau`, `lag`, `x_s`, `Qtot`, `fqs`, `Qdm`
+- Initial-state terms:
+  - `delta_phic_0`, `delta_phis_0`, `delta_omgc_0`, `delta_omgs_0`, `delta_dm_0`, `delta_omgc_dot`
+- Noise terms:
+  - narrowband uses per-system `EFAC_<system>`, `EQUAD_<system>`, `jitter_<system>`
+  - wideband uses per-system `EFAC_<system>`, `EQUAD_<system>`, `DMEFAC_<system>`, `DMEQUAD_<system>`
 
-## Entry Point
-- Prepare once per parameter point:
+## Main Entry Points
+- Real data:
+  - `payload = PulsarDataLoader(...).load(..., data_mode="nb" | "wb")`
+- Package facade:
+  - `timkf.pipeline` re-exports the loader, CLI, prior helpers, TOA payload types, and Slurm helpers.
+  - `timkf.models`, `timkf.kalman`, `timkf.sampling`, `timkf.simulation`, and `timkf.diagnostics` each expose the primary public entry points for their area.
+- Likelihood evaluation:
+  - `model = TwoComponentPhaseModelWithDM(...)`
   - `prepared = model.prepare(params)`
-  - `kf = KalmanFilterStandard(prepared)`
-  - `ll = kf.get_likelihood()`
+  - `ll = KalmanFilterStandard(prepared).get_likelihood()`
+- Sampling:
+  - `idata = run_numpyro_model_nuts(model_fn, ...)`

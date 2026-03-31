@@ -12,62 +12,21 @@ from timkf.observations import unpack_padded_epochs
 
 
 def idata_theta_to_2d(
-    idata: az.InferenceData, *, expected_names: list[str] | None = None
+    idata: az.InferenceData, expected_names: list[str] | None = None
 ) -> np.ndarray:
-    """Extract posterior samples into shape (n_draw_total, n_param).
+    """Extract scalar posterior sites into shape ``(n_draw_total, n_param)``.
 
-    Supports two formats:
-    - Posterior contains deterministic vector site ``theta``.
-    - Posterior contains one scalar site per sampled parameter (using
-      ``expected_names`` order).
+    This helper reads one scalar posterior variable per sampled parameter and
+    stacks them column-wise using ``expected_names`` order. Each requested site
+    must therefore have shape ``(chain, draw)``. Vector-valued posterior sites
+    such as ``theta`` are not unpacked here and will raise ``ValueError``.
     """
     if not hasattr(idata, "posterior"):
         raise ValueError("InferenceData is missing posterior group.")
 
     posterior = idata.posterior
-
-    if "theta" in posterior:
-        theta = np.asarray(posterior["theta"].values, dtype=np.float64)
-        if theta.ndim == 2:
-            theta = theta[:, :, None]
-        if theta.ndim != 3:
-            raise ValueError(
-                "Unsupported posterior.theta shape "
-                f"{theta.shape}; expected (chain, draw, param)."
-            )
-
-        if expected_names is not None:
-            theta_da = posterior["theta"]
-            if "param" in theta_da.coords:
-                loaded = [str(v) for v in theta_da.coords["param"].values.tolist()]
-                if loaded != list(expected_names):
-                    raise ValueError(
-                        "InferenceData parameter names do not match requested sampled_names.\n"
-                        f"Saved:   {loaded}\n"
-                        f"Current: {list(expected_names)}"
-                    )
-            elif theta.shape[-1] != len(expected_names):
-                raise ValueError(
-                    "posterior.theta is missing 'param' labels and parameter count does not "
-                    "match expected_names."
-                )
-
-        n_chain, n_draw, n_dim = theta.shape
-        return theta.reshape(n_chain * n_draw, n_dim)
-
     if expected_names is None:
-        raise ValueError(
-            "Expected posterior.theta in InferenceData, or provide expected_names to "
-            "extract named posterior sites."
-        )
-
-    missing = [name for name in expected_names if name not in posterior]
-    if missing:
-        raise ValueError(
-            "InferenceData posterior is missing sampled parameters: "
-            + ", ".join(missing)
-        )
-
+        expected_names = list(posterior.data_vars)
     cols: list[np.ndarray] = []
     for name in expected_names:
         arr = np.asarray(posterior[name].values, dtype=np.float64)
@@ -89,13 +48,18 @@ def plot_phase_omgc_dm_diagnostics(
     P_filt,
     out_path: str | None,
 ):
-    """Create a 4-panel diagnostic figure using GridSpec.
+    """Create a four-panel phase/omgc/DM diagnostic figure.
 
     Panels:
     1) KF fit with 1-sigma band (plus observed phase)
     2) Residuals (obs - KF fit)
     3) Omega_c tracking from filtered state (index 2)
     4) DM tracking from filtered state (index 4)
+
+    The function plots one update per post-initial epoch, so ``residual_updates``,
+    ``innovation_cov_updates``, ``x_filt``, and ``P_filt`` are expected to align
+    with ``times_epoch_sec[1:]``. If ``out_path`` is provided, the figure is
+    saved and closed before returning; otherwise the live ``Figure`` is returned.
     """
     times_epoch_sec = np.asarray(times_epoch_sec, dtype=np.float64).reshape(-1)
     obs = [np.asarray(v, dtype=np.float64).reshape(-1) for v in obs_by_epoch]
@@ -267,7 +231,7 @@ def plot_phase_omgc_dm_diagnostics(
     ax_dm.set_ylabel("DM state")
     ax_dm.set_xlabel("Time since first TOA [days]")
     ax_dm.legend(loc="best")
-
+    print("Diagnostic plot created.")
     if out_path is not None:
         fig.savefig(out_path, dpi=300)
         plt.close(fig)
@@ -277,49 +241,53 @@ def plot_phase_omgc_dm_diagnostics(
 def make_cornerplot(
     *,
     idata: az.InferenceData,
-    sampled_names: list[str],
-    out_path: str,
+    out_path: str | None,
     prior_support: dict[str, tuple[float, float]] | None = None,
     latex_labels: dict[str, str] | None = None,
+    **corner_kwargs,
 ):
-    """Create and save a posterior corner plot."""
-    samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
-    n_dim = len(sampled_names)
-    sel = np.arange(n_dim)
+    """Create an ArviZ/corner posterior plot from scalar posterior variables.
+
+    The plotted variables are taken directly from ``idata.posterior.data_vars``.
+    ``prior_support`` and ``latex_labels`` are keyed by those same variable
+    names. Additional ``corner_kwargs`` are forwarded to ``corner.corner``.
+    """
+    posteriors = idata.posterior
+    sampled_names = posteriors.data_vars
     nbins = [
-        len(np.histogram_bin_edges(samples_2d[:, i], bins="auto")) - 1 for i in sel
+        len(np.histogram_bin_edges(posteriors[name].values, bins="auto")) - 1
+        for name in sampled_names
     ]
-    print(f"Corner plot bin counts: {nbins}")
     if prior_support is None:
         prior_support = {
-            name: (np.min(samples_2d[:, i]), np.max(samples_2d[:, i]))
-            for i, name in enumerate(sampled_names)
+            name: (np.min(posteriors[name].values), np.max(posteriors[name].values))
+            for name in sampled_names
         }
     corner_range = [
-        (prior_support.get(sampled_names[i])[0], prior_support.get(sampled_names[i])[1])
-        for i in sel
+        (prior_support.get(name)[0], prior_support.get(name)[1])
+        for name in sampled_names
     ]
-    labels = (
-        [latex_labels.get(name, name) for name in sampled_names]
-        if latex_labels
-        else sampled_names
-    )
+    if latex_labels is None:
+        latex_labels = {}
+    labels = [latex_labels.get(name, name) for name in sampled_names]
     default_corner_kwargs = dict(
         bins=nbins,
         range=corner_range,
-        color="tab:purple",
+        color="tab:blue",
         smooth=None,
         smooth1d=None,
         levels=[1 - np.exp(-0.5), 1 - np.exp(-2), 1 - np.exp(-9 / 2)],
         show_titles=True,
-        title_fmt=".2e",
+        title_fmt=".2f",
         title_kwargs={"fontsize": rcParams["axes.titlesize"]},
         quantiles=[0.16, 0.5, 0.84],
         labels=labels,
     )
-    fig = corner.corner(samples_2d, **default_corner_kwargs)
-    fig.savefig(out_path, dpi=300)
-    plt.close(fig)
+    default_corner_kwargs.update(corner_kwargs)
+    fig = corner.corner(idata.posterior, **default_corner_kwargs)
+    if out_path is not None:
+        fig.savefig(out_path, dpi=300)
+        plt.close(fig)
 
 
 def make_state_diagnostic_plot(
@@ -333,7 +301,14 @@ def make_state_diagnostic_plot(
     out_path: str | None,
     point: str = "median",
 ):
-    """Build state diagnostics from a posterior point estimate and plot/save figure."""
+    """Plot state diagnostics at a posterior mean or median point estimate.
+
+    ``sampled_names`` specifies which scalar posterior sites to read from
+    ``idata`` and in what order. Those values are reduced to a single point,
+    combined with ``fixed_params`` via ``transform_fn`` when provided, then fed
+    through ``model.prepare()`` and the Kalman filter before delegating to
+    :func:`plot_phase_omgc_dm_diagnostics`.
+    """
     samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
     if point == "median":
         point_values = np.median(samples_2d, axis=0)

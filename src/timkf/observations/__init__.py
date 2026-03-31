@@ -1,19 +1,19 @@
 from .builders import (
-    PADDED_R_DIAG,
-    PhaseDMObservationDenseCache,
-    materialize_R_dense,
-    prepare_phase_dm_observation_dense_cache,
-    unpack_dense_epochs,
+    PhaseDMObservationPaddedCache,
+    unpack_padded_epochs,
     as_epoch_vectors,
+    beta_dm_from_nu,
+    materialize_R_padded,
+    prepare_phase_dm_observation_padded_cache_nb,
+    prepare_phase_dm_observation_padded_cache_wb,
 )
 
 __all__ = [
-    "PADDED_R_DIAG",
-    "PhaseDMObservationDenseCache",
-    "PhaseDMObservationTemplate",
-    "make_phase_dm_static_pack",
-    "materialize_R_dense",
-    "prepare_phase_dm_observation_dense_cache",
-    "unpack_dense_epochs",
+    "PhaseDMObservationPaddedCache",
     "as_epoch_vectors",
+    "beta_dm_from_nu",
+    "materialize_R_padded",
+    "prepare_phase_dm_observation_padded_cache_nb",
+    "prepare_phase_dm_observation_padded_cache_wb",
+    "unpack_padded_epochs",
 ]
