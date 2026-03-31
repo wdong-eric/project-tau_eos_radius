@@ -54,7 +54,10 @@ class SubmitConfig:
     python_bin: str
     activate_venv_path: str | None
     numeric_impl: str | None
+    dm_process: str
     tempo_residual: bool
+    tie_initial_spin_offsets: bool
+    force_global_system_tag: bool
     prior_overrides: list[str]
     src_configs: list[str]
     dry_run: bool
@@ -99,26 +102,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--activate_venv_path", type=str, default=None)
     parser.add_argument("--mail_user", type=str, default=None)
     parser.add_argument("--numeric_impl", choices=["jax", "numpy"], default=None)
+    parser.add_argument("--dm_process", choices=["rw", "ou"], default=None)
     parser.add_argument(
         "--tempo_residual",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="Pass --tempo_residual to analysis script.",
     )
     parser.add_argument(
-        "--no_tempo_residual",
-        action="store_false",
-        dest="tempo_residual",
+        "--tie_initial_spin_offsets",
+        action=argparse.BooleanOptionalAction,
         default=None,
-        help="Do not pass --tempo_residual to analysis script.",
+        help="Pass --tie_initial_spin_offsets to analysis script.",
+    )
+    parser.add_argument(
+        "--force_global_system_tag",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Pass --force_global_system_tag to analysis script.",
     )
     parser.add_argument(
         "--prior",
         action="append",
         default=[],
         help=(
-            "Forward prior override to analysis script as 'name=kind,...'. "
-            "Repeatable."
+            "Forward prior override to analysis script as 'name=kind,...'. Repeatable."
         ),
     )
     parser.add_argument("--dry_run", action="store_true")
@@ -163,7 +171,8 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     )
     seed = _coalesce(args.seed, _cfg_get(cfg, [("sampler_config", "seed")], int))
     acceptance_prob = _coalesce(
-        args.acceptance_prob, _cfg_get(cfg, [("sampler_config", "acceptance_prob")], float)
+        args.acceptance_prob,
+        _cfg_get(cfg, [("sampler_config", "acceptance_prob")], float),
     )
     num_chains = _coalesce(
         args.num_chains, _cfg_get(cfg, [("sampler_config", "num_chains")], int)
@@ -183,10 +192,38 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     numeric_impl = _coalesce(
         args.numeric_impl, _cfg_get(cfg, [("data_spec", "numeric_impl")])
     )
+    dm_process = _coalesce(
+        args.dm_process, _cfg_get(cfg, [("data_spec", "dm_process")])
+    )
+    cfg_tempo_residual = _cfg_get(cfg, [("data_spec", "tempo_residual")], bool)
+    cfg_tie_initial_spin_offsets = _cfg_get(
+        cfg, [("data_spec", "tie_initial_spin_offsets")], bool
+    )
+    cfg_force_global_system_tag = _cfg_get(
+        cfg, [("data_spec", "force_global_system_tag")], bool
+    )
     tempo_residual = (
         args.tempo_residual
         if args.tempo_residual is not None
-        else bool(_cfg_get(cfg, [("data_spec", "tempo_residual")], bool) or False)
+        else bool(True if cfg_tempo_residual is None else cfg_tempo_residual)
+    )
+    tie_initial_spin_offsets = (
+        args.tie_initial_spin_offsets
+        if args.tie_initial_spin_offsets is not None
+        else bool(
+            True
+            if cfg_tie_initial_spin_offsets is None
+            else cfg_tie_initial_spin_offsets
+        )
+    )
+    force_global_system_tag = (
+        args.force_global_system_tag
+        if args.force_global_system_tag is not None
+        else bool(
+            False
+            if cfg_force_global_system_tag is None
+            else cfg_force_global_system_tag
+        )
     )
 
     required = {
@@ -197,6 +234,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         "time": run_time,
         "cpus_per_task": cpus_per_task,
         "numeric_impl": numeric_impl,
+        "dm_process": dm_process,
         "num_warmup": num_warmup,
         "num_samples": num_samples,
         "seed": seed,
@@ -247,14 +285,15 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         num_warmup=int(num_warmup),
         num_samples=int(num_samples),
         seed=int(seed),
-        acceptance_prob=None
-        if acceptance_prob is None
-        else float(acceptance_prob),
+        acceptance_prob=None if acceptance_prob is None else float(acceptance_prob),
         python_script=str(python_script),
         python_bin=str(python_bin),
         activate_venv_path=activate_venv_path,
         numeric_impl=numeric_impl,
+        dm_process=str(dm_process),
         tempo_residual=bool(tempo_residual),
+        tie_initial_spin_offsets=bool(tie_initial_spin_offsets),
+        force_global_system_tag=bool(force_global_system_tag),
         prior_overrides=list(args.prior or []),
         src_configs=list(cfg_paths),
         dry_run=bool(args.dry_run),
@@ -287,8 +326,18 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         parts.extend(["--acceptance_prob", str(cfg.acceptance_prob)])
     if cfg.numeric_impl:
         parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])
-    if cfg.tempo_residual:
-        parts.append("--tempo_residual")
+    parts.extend(["--dm_process", shlex.quote(cfg.dm_process)])
+    parts.append("--tempo_residual" if cfg.tempo_residual else "--no-tempo_residual")
+    parts.append(
+        "--tie_initial_spin_offsets"
+        if cfg.tie_initial_spin_offsets
+        else "--no-tie_initial_spin_offsets"
+    )
+    parts.append(
+        "--force_global_system_tag"
+        if cfg.force_global_system_tag
+        else "--no-force_global_system_tag"
+    )
     for prior in cfg.prior_overrides:
         parts.extend(["--prior", shlex.quote(prior)])
     for cpath in cfg.src_configs:

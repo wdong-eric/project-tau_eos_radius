@@ -92,6 +92,8 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
             "3G",
             "--numeric_impl",
             "jax",
+            "--dm_process",
+            "rw",
             "--num_warmup",
             "20",
             "--num_samples",
@@ -111,6 +113,10 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
     assert "--nuts_backend" not in cmd
     assert "--acceptance_prob 0.92" in cmd
     assert "--num_chains 4" in cmd
+    assert "--dm_process rw" in cmd
+    assert "--tempo_residual" in cmd
+    assert "--tie_initial_spin_offsets" in cmd
+    assert "--no-force_global_system_tag" in cmd
     assert f"--parfile {str(par)}" in cmd
     assert f"--timfile {str(tim)}" in cmd
 
@@ -145,6 +151,8 @@ def test_slurm_pipe_rejects_chain_mismatch_without_override(tmp_path: Path):
             "1G",
             "--numeric_impl",
             "jax",
+            "--dm_process",
+            "rw",
             "--num_warmup",
             "5",
             "--num_samples",
@@ -185,6 +193,8 @@ def test_slurm_pipe_forwards_prior_overrides(tmp_path: Path):
             "3G",
             "--numeric_impl",
             "jax",
+            "--dm_process",
+            "rw",
             "--num_warmup",
             "20",
             "--num_samples",
@@ -233,6 +243,8 @@ def test_slurm_pipe_rejects_invalid_acceptance_prob(tmp_path: Path):
             "1G",
             "--numeric_impl",
             "jax",
+            "--dm_process",
+            "rw",
             "--num_warmup",
             "5",
             "--num_samples",
@@ -245,3 +257,105 @@ def test_slurm_pipe_rejects_invalid_acceptance_prob(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="acceptance_prob"):
         slurm_pipe.resolve_submit_config(args)
+
+
+def test_slurm_pipe_respects_config_backed_boolean_defaults(tmp_path: Path):
+    par = tmp_path / "cfgbool.par"
+    tim = tmp_path / "cfgbool.tim"
+    script = tmp_path / "run_analysis.py"
+    cfg_path = tmp_path / "submit.ini"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+    _touch(
+        cfg_path,
+        text=(
+            "[data_spec]\n"
+            f"parfile = {par}\n"
+            f"timfile = {tim}\n"
+            "numeric_impl = jax\n"
+            "dm_process = rw\n"
+            "tempo_residual = false\n"
+            "tie_initial_spin_offsets = false\n"
+            "force_global_system_tag = true\n"
+            "[run_config]\n"
+            f"out_directory = {tmp_path / 'out'}\n"
+            "tag = cfgbool\n"
+            "[slurm]\n"
+            "time = 00:30:00\n"
+            f"python_script = {script}\n"
+            "cpus_per_task = 2\n"
+            "mem_per_cpu = 1G\n"
+            "[sampler_config]\n"
+            "num_warmup = 5\n"
+            "num_samples = 10\n"
+            "seed = 0\n"
+            "num_chains = 2\n"
+        ),
+    )
+
+    args = slurm_pipe.parse_args(["-c", str(cfg_path)])
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.tempo_residual is False
+    assert cfg.tie_initial_spin_offsets is False
+    assert cfg.force_global_system_tag is True
+    assert "--no-tempo_residual" in cmd
+    assert "--no-tie_initial_spin_offsets" in cmd
+    assert "--force_global_system_tag" in cmd
+
+
+def test_slurm_pipe_cli_boolean_overrides_config_both_directions(tmp_path: Path):
+    par = tmp_path / "override.par"
+    tim = tmp_path / "override.tim"
+    script = tmp_path / "run_analysis.py"
+    cfg_path = tmp_path / "submit.ini"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+    _touch(
+        cfg_path,
+        text=(
+            "[data_spec]\n"
+            f"parfile = {par}\n"
+            f"timfile = {tim}\n"
+            "numeric_impl = jax\n"
+            "dm_process = rw\n"
+            "tempo_residual = true\n"
+            "tie_initial_spin_offsets = true\n"
+            "force_global_system_tag = false\n"
+            "[run_config]\n"
+            f"out_directory = {tmp_path / 'out'}\n"
+            "tag = override\n"
+            "[slurm]\n"
+            "time = 00:30:00\n"
+            f"python_script = {script}\n"
+            "cpus_per_task = 2\n"
+            "mem_per_cpu = 1G\n"
+            "[sampler_config]\n"
+            "num_warmup = 5\n"
+            "num_samples = 10\n"
+            "seed = 0\n"
+            "num_chains = 2\n"
+        ),
+    )
+
+    args = slurm_pipe.parse_args(
+        [
+            "-c",
+            str(cfg_path),
+            "--no-tempo_residual",
+            "--no-tie_initial_spin_offsets",
+            "--force_global_system_tag",
+        ]
+    )
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.tempo_residual is False
+    assert cfg.tie_initial_spin_offsets is False
+    assert cfg.force_global_system_tag is True
+    assert "--no-tempo_residual" in cmd
+    assert "--no-tie_initial_spin_offsets" in cmd
+    assert "--force_global_system_tag" in cmd
