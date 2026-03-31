@@ -2,7 +2,7 @@ import jax
 import numpy as np
 
 from timkf.kalman import KalmanFilterStandard, PreparedKFInputs
-from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
+from timkf.models import TwoComponentPhaseModelWithDM
 
 
 def _prepared_inputs(*, numeric_impl: str = "numpy") -> PreparedKFInputs:
@@ -55,18 +55,14 @@ def _model() -> TwoComponentPhaseModelWithDM:
         np.array([1400.0, 800.0], dtype=np.float64),
         np.array([1400.0], dtype=np.float64),
     ]
-    cfg = ModelConfig(
-        numeric_impl="numpy",
-        IS_RESIDUAL=True,
-        Omega_ref=100.0,
-        Omega_dot_ref=-1e-10,
-    )
     return TwoComponentPhaseModelWithDM(
-        model_config=cfg,
         times=times,
         data=y_by_epoch,
-        measurement_cov_diag=var_by_epoch,
+        meas_cov_diag=var_by_epoch,
         nu_ep_MHz=nu_by_epoch,
+        omega_ref=100.0,
+        data_mode="nb",
+        numeric_impl="numpy",
     )
 
 
@@ -75,13 +71,13 @@ def _base_params() -> dict[str, float]:
         "tau": 1e6,
         "lag": 1e-5,
         "delta_omgc_dot": 0.0,
-        "ratio": 0.2,
-        "Qc": 1e-30,
-        "Qs": 1e-30,
+        "x_s": 0.2,
+        "Qtot": 2e-30,
+        "fqs": 0.5,
         "Qdm": 1e-26,
-        "EFAC": 1.0,
-        "EQUAD": 1e-5,
-        "jitter": 1e-6,
+        "EFAC_GLOBAL": 1.0,
+        "EQUAD_GLOBAL": 1e-5,
+        "jitter_GLOBAL": 1e-6,
         "delta_phic_0": 0.0,
         "delta_phis_0": 0.0,
         "delta_omgc_0": 0.0,
@@ -146,7 +142,7 @@ def test_kf_get_likelihood_jaxscan_matches_full_scan_burn_semantics():
         assert np.isclose(got_generic, expected)
 
 
-def test_kf_get_likelihood_jax_traceable_dense():
+def test_kf_get_likelihood_jax_traceable_padded():
     kf = KalmanFilterStandard(_prepared_inputs(numeric_impl="jax"))
 
     def scaled_ll(alpha):
@@ -156,14 +152,14 @@ def test_kf_get_likelihood_jax_traceable_dense():
     assert np.isfinite(float(g))
 
 
-def test_kf_run_parallelscan_fixed_dim_dense_smoke():
+def test_kf_run_parallelscan_fixed_dim_padded_smoke():
     kf = KalmanFilterStandard(_prepared_inputs(numeric_impl="jax"))
     bs, Cs = kf.run_parallelscan()
     assert tuple(np.asarray(bs).shape) == (4, 2)
     assert tuple(np.asarray(Cs).shape) == (4, 2, 2)
 
 
-def test_model_prepare_outputs_dense_inputs_for_kf():
+def test_model_prepare_outputs_padded_inputs_for_kf():
     model = _model()
     prepared = model.prepare(_base_params())
     ll = KalmanFilterStandard(prepared).get_likelihood()

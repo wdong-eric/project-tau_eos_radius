@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import configparser
 
-from timkf.pipeline.prior_config import (
+from timkf.pipeline.prior_handling import (
     load_prior_dict_from_config,
     persist_priors_to_config,
 )

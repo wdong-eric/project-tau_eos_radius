@@ -22,9 +22,7 @@ def test_make_numpyro_model_fn_injects_fixed_parameters():
     ).get_trace()
 
     assert "x" in trace
-    assert "EFAC" in trace
-    assert trace["EFAC"]["type"] == "deterministic"
-    assert "theta" in trace
+    assert "EFAC" not in trace
     assert "loglike" in trace
     assert jnp.isfinite(jnp.asarray(trace["loglike"]["fn"].log_factor))
 
@@ -96,7 +94,5 @@ def test_make_numpyro_model_fn_named_sites_and_theta_deterministic():
     samples = mcmc.get_samples(group_by_chain=True)
     assert "x" in samples
     assert "sigma" in samples
-    assert "theta" in samples
     assert samples["x"].shape == (1, 15)
     assert samples["sigma"].shape == (1, 15)
-    assert samples["theta"].shape == (1, 15, 2)

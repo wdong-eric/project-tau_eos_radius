@@ -1,7 +1,9 @@
 import configparser
 
 from timkf.pipeline.prior_handling import (
+    canonicalize_prior_name,
     create_prior_specs,
+    expand_noise_priors_by_system,
     get_sampled_param_names,
     parse_prior_section,
 )
@@ -61,3 +63,65 @@ def test_parse_prior_section_supports_literal_spec_dict():
     parsed = parse_prior_section(cfg)
     assert parsed["x"] == ("u", -1, 1)
     assert parsed["EFAC"] == ("fixed", 1.0)
+
+
+def test_canonicalize_prior_name_supports_shared_and_per_system_noise():
+    assert canonicalize_prior_name("efac") == "EFAC"
+    assert canonicalize_prior_name("dmefac") == "DMEFAC"
+    assert canonicalize_prior_name("log10dmequad") == "log10DMEQUAD"
+    assert (
+        canonicalize_prior_name("log10equad_rcvr1_2_guppi")
+        == "log10EQUAD_rcvr1_2_guppi"
+    )
+
+
+def test_expand_wideband_noise_priors_copies_shared_specs_to_each_system():
+    expanded = expand_noise_priors_by_system(
+        {
+            "EFAC": ("u", 0.5, 2.0),
+            "log10EQUAD": ("u", -10.0, -6.0),
+            "DMEFAC": ("fixed", 1.0),
+            "log10DMEQUAD": ("fixed", -4.0),
+            "EFAC_rcvr_800_guppi": ("fixed", 1.5),
+        },
+        data_mode="wb",
+        system_tags_unique=("rcvr1_2_guppi", "rcvr_800_guppi"),
+    )
+
+    assert "EFAC" not in expanded
+    assert expanded["EFAC_rcvr1_2_guppi"] == ("u", 0.5, 2.0)
+    assert expanded["EFAC_rcvr_800_guppi"] == ("fixed", 1.5)
+    assert expanded["log10EQUAD_rcvr1_2_guppi"] == ("u", -10.0, -6.0)
+    assert expanded["DMEFAC_rcvr_800_guppi"] == ("fixed", 1.0)
+    assert expanded["log10DMEQUAD_rcvr1_2_guppi"] == ("fixed", -4.0)
+
+
+def test_expand_wideband_noise_priors_accepts_legacy_system_keys_keyword():
+    expanded = expand_noise_priors_by_system(
+        {"EFAC": ("fixed", 1.0)},
+        data_mode="wb",
+        system_tags_unique=("rcvr1_2_guppi",),
+    )
+
+    assert expanded["EFAC_rcvr1_2_guppi"] == ("fixed", 1.0)
+
+
+def test_expand_noise_priors_by_system_supports_narrowband_jitter_defaults():
+    expanded = expand_noise_priors_by_system(
+        {
+            "EFAC": ("u", 0.5, 2.0),
+            "log10EQUAD": ("u", -10.0, -6.0),
+            "log10jitter": ("fixed", 0.0),
+            "log10jitter_rcvr_800_guppi": ("fixed", 1e-6),
+        },
+        data_mode="nb",
+        system_tags_unique=("rcvr1_2_guppi", "rcvr_800_guppi"),
+    )
+
+    assert "EFAC" not in expanded
+    assert "log10EQUAD" not in expanded
+    assert "log10jitter" not in expanded
+    assert expanded["EFAC_rcvr1_2_guppi"] == ("u", 0.5, 2.0)
+    assert expanded["log10EQUAD_rcvr_800_guppi"] == ("u", -10.0, -6.0)
+    assert expanded["log10jitter_rcvr1_2_guppi"] == ("fixed", 0.0)
+    assert expanded["log10jitter_rcvr_800_guppi"] == ("fixed", 1e-6)

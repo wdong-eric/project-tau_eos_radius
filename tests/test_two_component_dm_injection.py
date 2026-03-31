@@ -1,7 +1,7 @@
 import numpy as np
 
 from timkf.kalman import KalmanFilterStandard
-from timkf.models import ModelConfig, TwoComponentPhaseModelWithDM
+from timkf.models import TwoComponentPhaseModelWithDM
 from timkf.simulation import simulate_two_component_dm_epochs
 
 
@@ -15,50 +15,43 @@ def test_two_component_dm_injection_smoke():
         np.full(nu_fixed.shape[0], 5e-7, dtype=np.float64) for _ in range(n_obs)
     ]
 
-    cfg = ModelConfig(
-        numeric_impl="numpy",
-        subtract_linear_trend=False,
-        subtract_quadratic_trend=False,
-        Omega_ref=120.0,
-        Omega_dot_ref=0.0,
-        IS_RESIDUAL=False,
-    )
-
     # Parameters required by the current two-component + DM model contract.
     true_params = {
         "tau": 25.0,
         "lag": 2.5e-3,
         "delta_omgc_dot": -1e-10,
-        "ratio": 8.0,
-        "Qc": 2e-24,
-        "Qs": 1e-24,
+        "x_s": 1.0 / 9.0,
+        "Qtot": 3e-24,
+        "fqs": 1.0 / 3.0,
         "Qdm": 5e-8,
         "delta_omgc_0": 0.02,
         "delta_phic_0": 0.2,
         "delta_phis_0": 0.2,
         "delta_omgs_0": 0.0,
         "delta_dm_0": 0.0,
-        "EFAC": 1.0,
-        "EQUAD": 0.0,
-        "jitter": 0.0,
+        "EFAC_GLOBAL": 1.0,
+        "EQUAD_GLOBAL": 0.0,
+        "jitter_GLOBAL": 0.0,
     }
 
     sim = simulate_two_component_dm_epochs(
         times=times,
         nu_ep_MHz=nu_ep,
-        measurement_cov_diag=var_diag,
-        model_config=cfg,
+        meas_cov_diag=var_diag,
         params=true_params,
+        omega_ref=120.0,
         seed=20260303,
     )
 
     # Inference model on injected data.
     model = TwoComponentPhaseModelWithDM(
-        model_config=cfg,
         times=times,
         data=sim["y_by_epoch"],
-        measurement_cov_diag=var_diag,
+        meas_cov_diag=var_diag,
         nu_ep_MHz=nu_ep,
+        omega_ref=120.0,
+        data_mode="nb",
+        numeric_impl="numpy",
     )
     prepared = model.prepare(true_params)
     kf = KalmanFilterStandard(prepared)

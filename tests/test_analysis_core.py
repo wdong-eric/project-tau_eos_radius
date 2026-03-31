@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import configparser
 import math
 
 import pytest
 
 from timkf.pipeline.analysis_core import AnalysisRunner
+from timkf.constants import Z_OMGC0, Z_OMGC_DOT
 
 
 class _TempoParam:
@@ -31,14 +31,14 @@ def test_setup_priors_autofills_canonical_spin_parameters():
 
     specs = runner.setup_priors(prior_dict_input={}, tempo_psr=psr)
 
-    expected0 = 1.0e-8 * 2.0 * math.pi * 1.0e3
-    expected1 = 2.0e-16 * 2.0 * math.pi * 1.0e3
-    assert specs["delta_omgc_0"].kind == "uniform"
-    assert specs["delta_omgc_dot"].kind == "uniform"
-    assert specs["delta_omgc_0"].low == pytest.approx(-expected0)
-    assert specs["delta_omgc_0"].high == pytest.approx(expected0)
-    assert specs["delta_omgc_dot"].low == pytest.approx(-expected1)
-    assert specs["delta_omgc_dot"].high == pytest.approx(expected1)
+    expected0 = 1.0e-8 * 2.0 * math.pi * 1.0e3 / Z_OMGC0
+    expected1 = 2.0e-16 * 2.0 * math.pi * 1.0e3 / Z_OMGC_DOT
+    assert specs["z_delta_omgc_0"].kind == "uniform"
+    assert specs["z_delta_omgc_dot"].kind == "uniform"
+    assert specs["z_delta_omgc_0"].low == pytest.approx(-expected0)
+    assert specs["z_delta_omgc_0"].high == pytest.approx(expected0)
+    assert specs["z_delta_omgc_dot"].low == pytest.approx(-expected1)
+    assert specs["z_delta_omgc_dot"].high == pytest.approx(expected1)
 
 
 def test_setup_priors_preserves_explicit_spin_parameters():
@@ -52,4 +52,5 @@ def test_setup_priors_preserves_explicit_spin_parameters():
 
     assert specs["delta_omgc_0"].low == -1.0
     assert specs["delta_omgc_0"].high == 1.0
-    assert "delta_omgc_dot" in specs
+    assert "z_delta_omgc_0" in specs
+    assert "z_delta_omgc_dot" in specs

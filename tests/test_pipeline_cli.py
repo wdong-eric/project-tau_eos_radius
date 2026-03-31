@@ -207,6 +207,74 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
     assert cfg.getint("sampler_config", "num_samples") == 77
 
 
+def test_cli_data_mode_alias_is_canonicalized_and_persisted(tmp_path: Path):
+    par = tmp_path / "mode.par"
+    tim = tmp_path / "mode.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetMode",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--data_mode",
+            "wb",
+            *_required_runtime_args(),
+        ]
+    )
+
+    assert cli.args.data_mode == "wb"
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("data_spec", "data_mode") == "wb"
+
+
+def test_cli_force_global_system_tag_is_persisted_and_reused(tmp_path: Path):
+    par = tmp_path / "global.par"
+    tim = tmp_path / "global.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli1 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetGlobal",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--force_global_system_tag",
+            *_required_runtime_args(),
+        ]
+    )
+
+    assert cli1.args.force_global_system_tag is True
+    cfg = _read_cfg(Path(cli1.local_cfg_path))
+    assert cfg.getboolean("data_spec", "force_global_system_tag") is True
+
+    cli2 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "notargetGlobal",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            *_required_runtime_args(),
+        ]
+    )
+    assert cli2.args.force_global_system_tag is False
+
+
 def test_cli_diagnostics_only_does_not_require_sampler_args(tmp_path: Path):
     par = tmp_path / "diag.par"
     tim = tmp_path / "diag.tim"
