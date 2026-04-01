@@ -6,7 +6,7 @@ import arviz as az
 import jax.numpy as jnp
 import numpy as np
 
-from ..sampling import run_numpyro_model_nuts
+from ..sampling import run_numpyro_model_nested, run_numpyro_model_nuts
 from .prior_handling import (
     create_prior_specs,
     get_sampled_param_names,
@@ -153,4 +153,25 @@ class AnalysisRunner:
             model_kwargs=model_kwargs,
             init_values=init_values,
             progress_bar=progress_bar,
+        )
+
+    def run_nested(
+        self,
+        *,
+        model_fn: Callable[..., object],
+        num_samples: int = 1000,
+        seed: int = 0,
+        model_args: tuple[object, ...] = (),
+        model_kwargs: dict[str, object] | None = None,
+        constructor_kwargs: dict[str, object] | None = None,
+        termination_kwargs: dict[str, object] | None = None,
+    ) -> az.InferenceData:
+        return run_numpyro_model_nested(
+            model_fn=model_fn,
+            num_samples=num_samples,
+            seed=seed,
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+            constructor_kwargs=constructor_kwargs,
+            termination_kwargs=termination_kwargs,
         )

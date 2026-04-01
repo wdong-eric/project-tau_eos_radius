@@ -368,6 +368,107 @@ def test_cli_acceptance_prob_is_persisted(tmp_path: Path):
     assert cfg.getfloat("sampler_config", "acceptance_prob") == pytest.approx(0.93)
 
 
+def test_cli_nested_backend_requires_only_num_samples_and_seed(tmp_path: Path):
+    par = tmp_path / "nested.par"
+    tim = tmp_path / "nested.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetNested",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "20",
+            "--seed",
+            "0",
+        ]
+    )
+    assert cli.args.sampler_backend == "nested"
+
+
+def test_cli_nested_num_live_points_is_persisted(tmp_path: Path):
+    par = tmp_path / "nested_live.par"
+    tim = tmp_path / "nested_live.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetNestedLive",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "20",
+            "--seed",
+            "0",
+            "--num_live_points",
+            "128",
+        ]
+    )
+    assert cli.args.num_live_points == 128
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.getint("sampler_config", "num_live_points") == 128
+
+
+def test_cli_nested_dlogz_is_persisted(tmp_path: Path):
+    par = tmp_path / "nested_dlogz.par"
+    tim = tmp_path / "nested_dlogz.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetNestedDlogz",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "20",
+            "--seed",
+            "0",
+            "--nested_dlogz",
+            "0.01",
+        ]
+    )
+    assert cli.args.nested_dlogz == pytest.approx(0.01)
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.getfloat("sampler_config", "nested_dlogz") == pytest.approx(0.01)
+
+
 def test_cli_invalid_acceptance_prob_raises(tmp_path: Path):
     par = tmp_path / "acc2.par"
     tim = tmp_path / "acc2.tim"

@@ -45,8 +45,11 @@ class SubmitConfig:
     cpus_per_task: int
     mem: str | None
     mem_per_cpu: str | None
-    num_chains: int
-    num_warmup: int
+    sampler_backend: str
+    num_live_points: int | None
+    nested_dlogz: float | None
+    num_chains: int | None
+    num_warmup: int | None
     num_samples: int
     seed: int
     acceptance_prob: float | None
@@ -95,6 +98,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--num_warmup", type=int, default=None)
     parser.add_argument("--num_samples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--num_live_points", type=int, default=None)
+    parser.add_argument("--nested_dlogz", type=float, default=None)
+    parser.add_argument(
+        "--sampler_backend",
+        choices=["nuts", "nested"],
+        default=None,
+    )
     parser.add_argument("--acceptance_prob", type=float, default=None)
 
     parser.add_argument("--python_script", type=str, default=None)
@@ -170,6 +180,18 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         args.num_samples, _cfg_get(cfg, [("sampler_config", "num_samples")], int)
     )
     seed = _coalesce(args.seed, _cfg_get(cfg, [("sampler_config", "seed")], int))
+    num_live_points = _coalesce(
+        args.num_live_points, _cfg_get(cfg, [("sampler_config", "num_live_points")], int)
+    )
+    nested_dlogz = _coalesce(
+        args.nested_dlogz, _cfg_get(cfg, [("sampler_config", "nested_dlogz")], float)
+    )
+    sampler_backend = _coalesce(
+        args.sampler_backend,
+        _cfg_get(cfg, [("sampler_config", "sampler_backend")]),
+    )
+    if sampler_backend is None:
+        sampler_backend = "nuts"
     acceptance_prob = _coalesce(
         args.acceptance_prob,
         _cfg_get(cfg, [("sampler_config", "acceptance_prob")], float),
@@ -235,10 +257,12 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         "cpus_per_task": cpus_per_task,
         "numeric_impl": numeric_impl,
         "dm_process": dm_process,
-        "num_warmup": num_warmup,
+        "sampler_backend": sampler_backend,
         "num_samples": num_samples,
         "seed": seed,
     }
+    if sampler_backend == "nuts":
+        required["num_warmup"] = num_warmup
     missing = [k for k, v in required.items() if v is None]
     if missing:
         raise ValueError(f"Missing required submit options: {', '.join(missing)}")
@@ -246,20 +270,31 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     if (mem is None) == (mem_per_cpu is None):
         raise ValueError("Specify exactly one of --mem or --mem_per_cpu")
 
-    if num_chains is None:
-        num_chains = int(cpus_per_task)
-    if int(num_chains) <= 0:
-        raise ValueError("num_chains must be positive")
+    if sampler_backend == "nuts":
+        if num_chains is None:
+            num_chains = int(cpus_per_task)
+        if int(num_chains) <= 0:
+            raise ValueError("num_chains must be positive")
+    else:
+        num_chains = None
     if int(cpus_per_task) <= 0:
         raise ValueError("cpus_per_task must be positive")
-    if int(num_warmup) < 0:
+    if sampler_backend == "nuts" and int(num_warmup) < 0:
         raise ValueError("num_warmup must be non-negative")
     if int(num_samples) <= 0:
         raise ValueError("num_samples must be positive")
+    if num_live_points is not None and int(num_live_points) <= 0:
+        raise ValueError("num_live_points must be positive")
+    if nested_dlogz is not None and float(nested_dlogz) <= 0.0:
+        raise ValueError("nested_dlogz must be positive")
     if acceptance_prob is not None and not (0.0 < float(acceptance_prob) < 1.0):
         raise ValueError("acceptance_prob must be between 0 and 1 (exclusive)")
 
-    if (int(num_chains) != int(cpus_per_task)) and (not args.allow_chain_mismatch):
+    if (
+        sampler_backend == "nuts"
+        and (int(num_chains) != int(cpus_per_task))
+        and (not args.allow_chain_mismatch)
+    ):
         raise ValueError(
             f"num_chains ({num_chains}) must equal cpus_per_task ({cpus_per_task}) "
             "for v1 single-target parallel chains. Use --allow_chain_mismatch to bypass."
@@ -281,8 +316,11 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         cpus_per_task=int(cpus_per_task),
         mem=None if mem is None else str(mem),
         mem_per_cpu=None if mem_per_cpu is None else str(mem_per_cpu),
-        num_chains=int(num_chains),
-        num_warmup=int(num_warmup),
+        sampler_backend=str(sampler_backend),
+        num_live_points=None if num_live_points is None else int(num_live_points),
+        nested_dlogz=None if nested_dlogz is None else float(nested_dlogz),
+        num_chains=None if num_chains is None else int(num_chains),
+        num_warmup=None if num_warmup is None else int(num_warmup),
         num_samples=int(num_samples),
         seed=int(seed),
         acceptance_prob=None if acceptance_prob is None else float(acceptance_prob),
@@ -313,16 +351,27 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         shlex.quote(cfg.out_directory),
         "--tag",
         shlex.quote(cfg.tag),
-        "--num_warmup",
-        str(cfg.num_warmup),
+        "--sampler_backend",
+        shlex.quote(cfg.sampler_backend),
         "--num_samples",
         str(cfg.num_samples),
-        "--num_chains",
-        str(cfg.num_chains),
         "--seed",
         str(cfg.seed),
     ]
-    if cfg.acceptance_prob is not None:
+    if cfg.sampler_backend == "nuts":
+        parts.extend(
+            [
+                "--num_warmup",
+                str(cfg.num_warmup),
+                "--num_chains",
+                str(cfg.num_chains),
+            ]
+        )
+    elif cfg.num_live_points is not None:
+        parts.extend(["--num_live_points", str(cfg.num_live_points)])
+    if cfg.sampler_backend == "nested" and cfg.nested_dlogz is not None:
+        parts.extend(["--nested_dlogz", str(cfg.nested_dlogz)])
+    if cfg.sampler_backend == "nuts" and cfg.acceptance_prob is not None:
         parts.extend(["--acceptance_prob", str(cfg.acceptance_prob)])
     if cfg.numeric_impl:
         parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])

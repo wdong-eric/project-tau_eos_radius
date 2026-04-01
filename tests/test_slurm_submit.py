@@ -108,9 +108,11 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
     cfg = slurm_pipe.resolve_submit_config(args)
     assert cfg.num_chains == 4
     assert cfg.acceptance_prob == pytest.approx(0.92)
+    assert cfg.sampler_backend == "nuts"
 
     cmd = slurm_pipe.build_analysis_command(cfg)
     assert "--nuts_backend" not in cmd
+    assert "--sampler_backend nuts" in cmd
     assert "--acceptance_prob 0.92" in cmd
     assert "--num_chains 4" in cmd
     assert "--dm_process rw" in cmd
@@ -259,6 +261,198 @@ def test_slurm_pipe_rejects_invalid_acceptance_prob(tmp_path: Path):
         slurm_pipe.resolve_submit_config(args)
 
 
+def test_slurm_pipe_builds_nested_command_without_nuts_fields(tmp_path: Path):
+    par = tmp_path / "nested.par"
+    tim = tmp_path / "nested.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.sampler_backend == "nested"
+    assert cfg.num_chains is None
+    assert cfg.num_warmup is None
+    assert "--sampler_backend nested" in cmd
+    assert "--num_warmup" not in cmd
+    assert "--num_chains" not in cmd
+    assert "--acceptance_prob" not in cmd
+
+
+def test_slurm_pipe_nested_backend_does_not_require_chain_match(tmp_path: Path):
+    par = tmp_path / "nested2.par"
+    tim = tmp_path / "nested2.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--num_chains",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    assert cfg.sampler_backend == "nested"
+
+
+def test_slurm_pipe_forwards_nested_num_live_points(tmp_path: Path):
+    par = tmp_path / "nested_live.par"
+    tim = tmp_path / "nested_live.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--num_live_points",
+            "128",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.num_live_points == 128
+    assert "--num_live_points 128" in cmd
+
+
+def test_slurm_pipe_forwards_nested_dlogz(tmp_path: Path):
+    par = tmp_path / "nested_dlogz.par"
+    tim = tmp_path / "nested_dlogz.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--nested_dlogz",
+            "0.01",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.nested_dlogz == pytest.approx(0.01)
+    assert "--nested_dlogz 0.01" in cmd
+
+
 def test_slurm_pipe_respects_config_backed_boolean_defaults(tmp_path: Path):
     par = tmp_path / "cfgbool.par"
     tim = tmp_path / "cfgbool.tim"
@@ -287,6 +481,7 @@ def test_slurm_pipe_respects_config_backed_boolean_defaults(tmp_path: Path):
             "cpus_per_task = 2\n"
             "mem_per_cpu = 1G\n"
             "[sampler_config]\n"
+            "sampler_backend = nuts\n"
             "num_warmup = 5\n"
             "num_samples = 10\n"
             "seed = 0\n"
@@ -334,6 +529,7 @@ def test_slurm_pipe_cli_boolean_overrides_config_both_directions(tmp_path: Path)
             "cpus_per_task = 2\n"
             "mem_per_cpu = 1G\n"
             "[sampler_config]\n"
+            "sampler_backend = nuts\n"
             "num_warmup = 5\n"
             "num_samples = 10\n"
             "seed = 0\n"

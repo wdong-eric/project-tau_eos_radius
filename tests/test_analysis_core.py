@@ -69,3 +69,31 @@ def test_setup_priors_preserves_explicit_spin_parameters():
     assert specs["z_delta_omgc_0"].high == 1.0
     assert specs["z_delta_omgc_dot"].low == -2.0
     assert specs["z_delta_omgc_dot"].high == 2.0
+
+
+def test_run_nested_forwards_to_sampling_runner(monkeypatch):
+    runner = _runner()
+    captured = {}
+
+    def _fake_run_numpyro_model_nested(**kwargs):
+        captured.update(kwargs)
+        return "idata"
+
+    monkeypatch.setattr(
+        "timkf.pipeline.analysis_core.run_numpyro_model_nested",
+        _fake_run_numpyro_model_nested,
+    )
+
+    out = runner.run_nested(
+        model_fn=lambda: None,
+        num_samples=25,
+        seed=7,
+        constructor_kwargs={"num_live_points": 123},
+        termination_kwargs={"dlogZ": 1e-3},
+    )
+
+    assert out == "idata"
+    assert captured["num_samples"] == 25
+    assert captured["seed"] == 7
+    assert captured["constructor_kwargs"] == {"num_live_points": 123}
+    assert captured["termination_kwargs"] == {"dlogZ": 1e-3}

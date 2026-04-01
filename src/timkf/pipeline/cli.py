@@ -23,6 +23,9 @@ class PipelineCLI:
         "num_samples": ("sampler_config", "num_samples", int),
         "num_chains": ("sampler_config", "num_chains", int),
         "seed": ("sampler_config", "seed", int),
+        "sampler_backend": ("sampler_config", "sampler_backend", str),
+        "num_live_points": ("sampler_config", "num_live_points", int),
+        "nested_dlogz": ("sampler_config", "nested_dlogz", float),
         "acceptance_prob": ("sampler_config", "acceptance_prob", float),
     }
 
@@ -153,6 +156,13 @@ class PipelineCLI:
     def _add_sampler_args(self):
         sampler = self.parser.add_argument_group("Sampler Configuration")
         sampler.add_argument(
+            "--sampler_backend",
+            type=str,
+            default=None,
+            choices=["nuts", "nested"],
+            help="Sampler backend.",
+        )
+        sampler.add_argument(
             "--num_warmup", type=int, default=None, help="Number of warmup steps"
         )
         sampler.add_argument(
@@ -167,6 +177,18 @@ class PipelineCLI:
             type=float,
             default=None,
             help="Target NUTS acceptance probability (0 < value < 1).",
+        )
+        sampler.add_argument(
+            "--num_live_points",
+            type=int,
+            default=None,
+            help="Nested sampler live-point count.",
+        )
+        sampler.add_argument(
+            "--nested_dlogz",
+            type=float,
+            default=None,
+            help="Nested sampler termination threshold on remaining evidence uncertainty.",
         )
 
     def _add_prior_args(self):
@@ -266,6 +288,9 @@ class PipelineCLI:
             cfg_value = self._read_config_value(section, key, cast)
             if cfg_value is not None:
                 setattr(self.args, arg_name, cfg_value)
+        if self.args.sampler_backend is None:
+            self.args.sampler_backend = "nuts"
+            self._set_config_value("sampler_config", "sampler_backend", "nuts")
 
     def _validate_args(self, args):
         if args.parfile is None or args.timfile is None:
@@ -301,11 +326,12 @@ class PipelineCLI:
             )
 
         required_sampler = {
-            "num_warmup": args.num_warmup,
             "num_samples": args.num_samples,
-            "num_chains": args.num_chains,
             "seed": args.seed,
         }
+        if args.sampler_backend == "nuts":
+            required_sampler["num_warmup"] = args.num_warmup
+            required_sampler["num_chains"] = args.num_chains
         missing_runtime = [k for k, v in required_sampler.items() if v is None]
         if missing_runtime:
             raise ValueError(
@@ -316,6 +342,10 @@ class PipelineCLI:
 
         if args.acceptance_prob is not None and not (0.0 < args.acceptance_prob < 1.0):
             raise ValueError("--acceptance_prob must be between 0 and 1 (exclusive).")
+        if args.num_live_points is not None and args.num_live_points <= 0:
+            raise ValueError("--num_live_points must be positive.")
+        if args.nested_dlogz is not None and args.nested_dlogz <= 0.0:
+            raise ValueError("--nested_dlogz must be positive.")
 
     def load_config(self, config_path):
         """Load config from one file path or a list of file paths."""

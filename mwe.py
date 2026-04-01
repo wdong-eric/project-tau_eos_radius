@@ -167,33 +167,40 @@ def main():
         transform_fn=transform_fn,
     )
     sampled_names = list(runner.get_sampled_param_names())
-    num_warmup = cfg.getint("sampler_config", "num_warmup")
+    sampler_backend = cfg.get("sampler_config", "sampler_backend", fallback="nuts")
+    num_warmup = cfg.getint("sampler_config", "num_warmup", fallback=0)
     num_samples = cfg.getint("sampler_config", "num_samples")
-    num_chains = cfg.getint("sampler_config", "num_chains")
+    num_chains = cfg.getint("sampler_config", "num_chains", fallback=1)
     seed = cfg.getint("sampler_config", "seed")
+    num_live_points = cfg.getint("sampler_config", "num_live_points", fallback=None)
+    nested_dlogz = cfg.getfloat("sampler_config", "nested_dlogz", fallback=None)
     acceptance_prob = cfg.getfloat("sampler_config", "acceptance_prob", fallback=None)
     chain_method = cfg.get("sampler_config", "chain_method", fallback="parallel")
 
     rng = np.random.default_rng(seed)
     init_values = None
     init_params = None
-    if num_chains > 1:
-        chain_inits = [runner.draw_initial_values(rng) for _ in range(num_chains)]
-        init_params = {
-            name: np.asarray([draw[name] for draw in chain_inits], dtype=np.float64)
-            for name in sampled_names
-        }
-    else:
-        init_values = runner.draw_initial_values(rng)
+    if sampler_backend == "nuts":
+        if num_chains > 1:
+            chain_inits = [runner.draw_initial_values(rng) for _ in range(num_chains)]
+            init_params = {
+                name: np.asarray([draw[name] for draw in chain_inits], dtype=np.float64)
+                for name in sampled_names
+            }
+        else:
+            init_values = runner.draw_initial_values(rng)
 
     print("Sampled parameters:", sampled_names)
     print("Prior bounds:")
     for name, spec in runner.prior_specs.items():
         print(f"  {name:16s} : {spec}")
-    if init_values is not None:
-        print("Initial values:", init_values)
-    else:
-        print("Initial values (chain 0):", {k: v[0] for k, v in init_params.items()})
+    if sampler_backend == "nuts":
+        if init_values is not None:
+            print("Initial values:", init_values)
+        else:
+            print(
+                "Initial values (chain 0):", {k: v[0] for k, v in init_params.items()}
+            )
 
     if pcli.args.diagnostics_only:
         idata = load_saved_idata(
@@ -201,7 +208,7 @@ def main():
             samples_path=pcli.args.samples_path,
             expected_names=None,
         )
-        print("Diagnostics-only mode: skipping NUTS.")
+        print(f"Diagnostics-only mode: skipping {sampler_backend}.")
         print("Loaded saved posterior groups:", list(idata.groups()))
         corner_path, phase_plot_path = diagnostic_summary(
             out_directory=pcli.args.out_directory,
@@ -217,21 +224,40 @@ def main():
         print(f"Saved phase/omgc/dm diagnostic: {phase_plot_path}")
         return
 
-    idata = runner.run_nuts(
-        num_warmup=num_warmup,
-        num_samples=num_samples,
-        num_chains=num_chains,
-        seed=seed,
-        acceptance_prob=acceptance_prob,
-        chain_method=chain_method,
-        model_fn=model_fn,
-        init_values=init_values,
-        init_params=init_params,
-        progress_bar=True,
-    )
+    if sampler_backend == "nuts":
+        idata = runner.run_nuts(
+            num_warmup=num_warmup,
+            num_samples=num_samples,
+            num_chains=num_chains,
+            seed=seed,
+            acceptance_prob=acceptance_prob,
+            chain_method=chain_method,
+            model_fn=model_fn,
+            init_values=init_values,
+            init_params=init_params,
+            progress_bar=True,
+        )
+    elif sampler_backend == "nested":
+        constructor_kwargs = {}
+        termination_kwargs = {}
+        if num_live_points is not None:
+            constructor_kwargs["num_live_points"] = num_live_points
+        if nested_dlogz is not None:
+            termination_kwargs["dlogZ"] = nested_dlogz
+        idata = runner.run_nested(
+            model_fn=model_fn,
+            num_samples=num_samples,
+            seed=seed,
+            constructor_kwargs=constructor_kwargs or None,
+            termination_kwargs=termination_kwargs or None,
+        )
+    else:
+        raise ValueError(
+            f"Unknown sampler backend '{sampler_backend}'. Expected 'nuts' or 'nested'."
+        )
 
     samples_2d = idata_theta_to_2d(idata, expected_names=sampled_names)
-    print("NUTS backend:", idata.attrs.get("backend", "numpyro"))
+    print("Sampler backend:", idata.attrs.get("backend", sampler_backend))
     if "theta" in idata.posterior:
         print("Posterior theta shape:", tuple(idata.posterior["theta"].shape))
     elif sampled_names:
@@ -240,7 +266,8 @@ def main():
             tuple(idata.posterior[sampled_names[0]].shape),
         )
     print("Flattened samples shape:", samples_2d.shape)
-    print(format_nuts_diagnostics_summary(idata))
+    if sampler_backend == "nuts":
+        print(format_nuts_diagnostics_summary(idata))
     idata.to_netcdf(f"{pcli.args.out_directory}/samples.nc")
 
     print("\nPosterior means:")
