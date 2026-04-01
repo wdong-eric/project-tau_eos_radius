@@ -28,15 +28,15 @@ def run_numpyro_model_nested(
     numpyro.enable_x64()
     if model_kwargs is None:
         model_kwargs = {}
-    constructor_kwargs = (
-        {} if constructor_kwargs is None else dict(constructor_kwargs)
-    )
+    constructor_kwargs = {} if constructor_kwargs is None else dict(constructor_kwargs)
     constructor_kwargs.setdefault("verbose", True)
+    constructor_kwargs.setdefault("max_samples", 100000)
+    termination_kwargs = {} if termination_kwargs is None else dict(termination_kwargs)
 
     ns = NestedSampler(
         model_fn,
         constructor_kwargs=constructor_kwargs,
-        termination_kwargs=None if termination_kwargs is None else dict(termination_kwargs),
+        termination_kwargs=termination_kwargs,
     )
     ns.run(jax.random.PRNGKey(seed), *model_args, **model_kwargs)
     ns.print_summary()
