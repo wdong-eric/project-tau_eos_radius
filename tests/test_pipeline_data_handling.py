@@ -16,9 +16,12 @@ from timkf.pipeline.toa_proproc.narrowband import (
 )
 from timkf.pipeline.toa_proproc.wideband import (
     build_wideband_payload_from_toas,
-    write_wideband_global_dm_parfile,
+    load_wideband,
 )
-from timkf.pipeline.toa_proproc.toa_preprocessing import normalize_system_tag
+from timkf.pipeline.toa_proproc.toa_preprocessing import (
+    _extract_required_flagvals,
+    normalize_system_tag,
+)
 
 
 WB_PARFILE = Path(
@@ -207,6 +210,49 @@ def test_extract_narrowband_sorted_toa_arrays_from_psr_fake_object():
     assert arrays["system_tag_toa"].tolist() == ["A", "B", "A"]
 
 
+def test_extract_narrowband_sorted_toa_arrays_skips_missing_preferred_flag():
+    class _Param:
+        def __init__(self, val):
+            self.val = val
+
+    class _FakePsr:
+        def __init__(self):
+            self._pets = np.array([2.0, 1.0, 1.01], dtype=np.float64)
+            self.pulse_number = np.array([102, 100, 101], dtype=np.float64)
+            self.toaerrs = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+            self.freqs = np.array([1400.0, 700.0, 900.0], dtype=np.float64)
+            self._time_res = np.array([0.02, 0.00, 0.01], dtype=np.float64)
+            self._flag_f = np.array(["A", "A", "B"], dtype=object)
+            self._params = {
+                "F0": _Param(10.0),
+                "F1": _Param(0.0),
+                "PEPOCH": _Param(0.0),
+            }
+
+        def pets(self):
+            return self._pets
+
+        def residuals(self, removemean=False):
+            assert removemean is False
+            return self._time_res
+
+        def flagvals(self, key):
+            if key == "group":
+                raise KeyError(key)
+            if key == "f":
+                return self._flag_f
+            return None
+
+        def __getitem__(self, key):
+            return self._params[key]
+
+    arrays = extract_narrowband_sorted_toa_arrays_from_psr(
+        _FakePsr(), system_tag_flags=("group", "f")
+    )
+    assert arrays["raw_system_tag_toa"].tolist() == ["A", "B", "A"]
+    assert arrays["system_tag_toa"].tolist() == ["A", "B", "A"]
+
+
 def test_extract_narrowband_sorted_toa_arrays_requires_system_tags():
     class _Param:
         def __init__(self, val):
@@ -241,6 +287,29 @@ def test_extract_narrowband_sorted_toa_arrays_requires_system_tags():
 
     with pytest.raises(ValueError, match="System-tag metadata is required"):
         extract_narrowband_sorted_toa_arrays_from_psr(_FakePsr(), system_tag_flags=("sys",))
+
+
+def test_extract_required_flagvals_reports_unreadable_required_flag():
+    class _FakePsr:
+        def flagvals(self, key):
+            raise KeyError(key)
+
+    with pytest.raises(ValueError, match="could not be read"):
+        _extract_required_flagvals(
+            _FakePsr(), flag_name="pp_dm", isort=np.array([0, 1], dtype=np.int32)
+        )
+
+
+def test_extract_required_flagvals_requires_numeric_values():
+    class _FakePsr:
+        def flagvals(self, key):
+            assert key == "pp_dm"
+            return np.array(["1.0", "bad"], dtype=object)
+
+    with pytest.raises(ValueError, match="requires numeric TOA flag 'pp_dm'"):
+        _extract_required_flagvals(
+            _FakePsr(), flag_name="pp_dm", isort=np.array([0, 1], dtype=np.int32)
+        )
 
 
 def test_payload_to_model_inputs_integration_smoke():
@@ -471,44 +540,67 @@ def test_wideband_payload_builds_per_system_phase_and_dm_noise_rows():
     )
 
 
-def test_write_wideband_global_dm_parfile_strips_time_varying_dm_terms(tmp_path):
-    src = tmp_path / "input.par"
-    src.write_text(
-        "\n".join(
-            [
-                "PSR J0000+0000",
-                "DM 10.0",
-                "DM1 0.1",
-                "DMEPOCH 58000",
-                "DMX 6.5",
-                "DMX_0001 0.01",
-                "DMXR1_0001 58000",
-                "DMXR2_0001 58001",
-                "DMJUMP -sys A 0.1",
-                "DMDATA Y",
-                "F0 100.0",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    out_path = write_wideband_global_dm_parfile(str(src), directory=tmp_path)
-    text = Path(out_path).read_text(encoding="utf-8")
-
-    assert "DM 10.0" in text
-    assert "DMEPOCH 58000" in text
-    assert "F0 100.0" in text
-    assert "DM1" not in text
-    assert "DMX" not in text
-    assert "DMJUMP" not in text
-    assert "DMDATA" not in text
-
-
 def test_normalize_system_tag_preserves_case_and_punctuation():
     assert normalize_system_tag("Rcvr1_2.GUPPI") == "Rcvr1_2.GUPPI"
     assert normalize_system_tag("  ") == "GLOBAL"
     assert normalize_system_tag("  Rcvr1_2.GUPPI  ") == "Rcvr1_2.GUPPI"
+
+
+def test_load_wideband_uses_provided_parfile_path(monkeypatch):
+    seen = {}
+
+    def _fake_load_tempopulsar(*, parfile, timfile, **kwargs):
+        seen["parfile"] = parfile
+        seen["timfile"] = timfile
+        seen["kwargs"] = kwargs
+
+        class _Param:
+            def __init__(self, val):
+                self.val = val
+
+        class _FakePsr:
+            def __init__(self):
+                self._pets = np.array([1.0, 2.0], dtype=np.float64)
+                self.pulse_number = np.array([10.0, 11.0], dtype=np.float64)
+                self.toaerrs = np.array([1.0, 1.0], dtype=np.float64)
+                self.freqs = np.array([1400.0, 800.0], dtype=np.float64)
+                self._time_res = np.array([0.0, 0.1], dtype=np.float64)
+                self._flag_sys = np.array(["A", "A"], dtype=object)
+                self._flag_dm = np.array([1.0, 1.5], dtype=np.float64)
+                self._flag_dme = np.array([0.1, 0.2], dtype=np.float64)
+                self._params = {"DM": _Param(1.0), "F0": _Param(10.0), "F1": _Param(0.0), "PEPOCH": _Param(0.0)}
+
+            def pets(self):
+                return self._pets
+
+            def residuals(self, removemean=False):
+                assert removemean is False
+                return self._time_res
+
+            def flagvals(self, key):
+                if key == "group":
+                    return self._flag_sys
+                if key == "pp_dm":
+                    return self._flag_dm
+                if key == "pp_dme":
+                    return self._flag_dme
+                return None
+
+            def __getitem__(self, key):
+                return self._params[key]
+
+        return _FakePsr()
+
+    monkeypatch.setattr(
+        "timkf.pipeline.toa_proproc.wideband.load_tempopulsar",
+        _fake_load_tempopulsar,
+    )
+
+    payload = load_wideband(parfile="/tmp/user_supplied.par", timfile="/tmp/user_supplied.tim")
+
+    assert seen["parfile"] == "/tmp/user_supplied.par"
+    assert seen["timfile"] == "/tmp/user_supplied.tim"
+    assert payload.system_tags_unique == ("A",)
 
 
 @pytest.mark.skipif(

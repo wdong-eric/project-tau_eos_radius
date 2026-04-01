@@ -1,9 +1,4 @@
-import os
-from contextlib import contextmanager
-from pathlib import Path
 from dataclasses import dataclass
-import re
-import tempfile
 from typing import Literal
 
 import numpy as np
@@ -16,65 +11,6 @@ from .toa_preprocessing import (
     _prepare_sorted_toa_inputs,
     load_tempopulsar,
 )
-
-_DM_POLY_RE = re.compile(r"DM\d+")
-
-
-def _should_strip_wideband_dm_param(param_name: str) -> bool:
-    token = str(param_name).strip().upper()
-    if token in {"DMDATA", "DMX"}:
-        return True
-    if token.startswith(("DMX_", "DMXR1_", "DMXR2_", "DMJUMP")):
-        return True
-    # Remove DM polynomials as well so the stripped par leaves only a constant DM
-    # for the state-space model to subtract deterministically.
-    return _DM_POLY_RE.fullmatch(token) is not None
-
-
-def write_wideband_global_dm_parfile(
-    parfile: str, *, directory: str | Path | None = None
-) -> str:
-    """Create a temporary par copy that keeps only a constant deterministic DM."""
-    src = Path(parfile).expanduser()
-    if not src.exists():
-        raise FileNotFoundError(f"Par file not found: {parfile}")
-
-    with src.open("r", encoding="utf-8") as handle:
-        lines = handle.readlines()
-
-    kept_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            kept_lines.append(line)
-            continue
-        param_name = stripped.split()[0]
-        if _should_strip_wideband_dm_param(param_name):
-            continue
-        kept_lines.append(line)
-
-    with tempfile.NamedTemporaryFile(
-        "w",
-        encoding="utf-8",
-        suffix=".par",
-        prefix=f"{src.stem}_globaldm_",
-        dir=directory,
-        delete=False,
-    ) as handle:
-        handle.writelines(kept_lines)
-        return handle.name
-
-
-@contextmanager
-def temporary_wideband_global_dm_parfile(parfile: str):
-    tmp_par_path = write_wideband_global_dm_parfile(parfile)
-    try:
-        yield tmp_par_path
-    finally:
-        try:
-            os.unlink(tmp_par_path)
-        except FileNotFoundError:
-            pass
 
 
 def extract_wideband_sorted_toa_arrays_from_psr(
@@ -221,28 +157,25 @@ def load_wideband(
     system_tag_flags: tuple[str, ...] = WIDEBAND_SYSTEM_TAG_FLAGS,
     force_global_system_tag: bool = False,
 ) -> WidebandTOAPayload:
-    """Load real wideband TOAs into a TOA-native payload."""
-    # This stripped par is only for inference-time loading; the source par
-    # on disk is left untouched.
-    with temporary_wideband_global_dm_parfile(parfile) as tmp_par_path:
-        psr = load_tempopulsar(parfile=tmp_par_path, timfile=timfile)
-        arrays = extract_wideband_sorted_toa_arrays_from_psr(
-            psr=psr,
-            dm_global=float(psr["DM"].val),
-            system_tag_flags=system_tag_flags,
-            force_global_system_tag=force_global_system_tag,
-        )
-        return build_wideband_payload_from_toas(
-            times_toa_sec=arrays["times_toa_sec"],
-            phase_tempo_resid_rad=arrays["phase_tempo_resid_rad"],
-            var_phase_rad2=arrays["var_phase_rad2"],
-            dm_residual=arrays["dm_residual"],
-            var_dm=arrays["var_dm"],
-            freq_mhz=arrays["freq_mhz"],
-            omgc0_par=arrays["omgc0_par"],
-            omgc_dot_par=arrays["omgc_dot_par"],
-            psr=psr,
-            raw_system_tag_toa=arrays["raw_system_tag_toa"],
-            system_tag_toa=arrays.get("system_tag_toa"),
-            force_global_system_tag=force_global_system_tag,
-        )
+    """Load real wideband TOAs from a user-prepared parfile into a payload."""
+    psr = load_tempopulsar(parfile=parfile, timfile=timfile)
+    arrays = extract_wideband_sorted_toa_arrays_from_psr(
+        psr=psr,
+        dm_global=float(psr["DM"].val),
+        system_tag_flags=system_tag_flags,
+        force_global_system_tag=force_global_system_tag,
+    )
+    return build_wideband_payload_from_toas(
+        times_toa_sec=arrays["times_toa_sec"],
+        phase_tempo_resid_rad=arrays["phase_tempo_resid_rad"],
+        var_phase_rad2=arrays["var_phase_rad2"],
+        dm_residual=arrays["dm_residual"],
+        var_dm=arrays["var_dm"],
+        freq_mhz=arrays["freq_mhz"],
+        omgc0_par=arrays["omgc0_par"],
+        omgc_dot_par=arrays["omgc_dot_par"],
+        psr=psr,
+        raw_system_tag_toa=arrays["raw_system_tag_toa"],
+        system_tag_toa=arrays.get("system_tag_toa"),
+        force_global_system_tag=force_global_system_tag,
+    )

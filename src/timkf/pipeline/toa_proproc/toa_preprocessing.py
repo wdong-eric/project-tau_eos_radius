@@ -36,7 +36,7 @@ def load_tempopulsar(parfile: str, timfile: str, **t2_kwargs) -> object:
     """Load a libstempo pulsar without fitting model parameters."""
     try:
         import libstempo as t2
-    except Exception as exc:
+    except ImportError as exc:
         raise ImportError(
             "libstempo is required to load real pulsar data files."
         ) from exc
@@ -132,7 +132,7 @@ def _extract_required_flagvals(
         )
     try:
         vals = psr.flagvals(flag_name)
-    except Exception as exc:
+    except (KeyError, ValueError, RuntimeError) as exc:
         raise ValueError(
             f"Wideband mode requires TOA flag '{flag_name}', but it could not be read."
         ) from exc
@@ -144,7 +144,7 @@ def _extract_required_flagvals(
         )
     try:
         out = np.asarray([float(v) for v in arr], dtype=NP_LONGDOUBLE_TYPE)
-    except Exception as exc:
+    except (TypeError, ValueError) as exc:
         raise ValueError(
             f"Wideband mode requires numeric TOA flag '{flag_name}' for every TOA."
         ) from exc
@@ -156,7 +156,7 @@ def _extract_raw_system_tags_required(
 ) -> np.ndarray:
     """Extract raw system tags from libstempo flags or fail loudly."""
 
-    def _norm(vals):
+    def _normalize_candidate(vals) -> np.ndarray | None:
         if vals is None:
             return None
         arr = np.asarray(vals, dtype=object).reshape(-1)
@@ -180,8 +180,11 @@ def _extract_raw_system_tags_required(
     # Common libstempo API path.
     if hasattr(psr, "flagvals"):
         for key in preferred_flag_keys:
-            vals = psr.flagvals(str(key))
-            norm = _norm(vals)
+            try:
+                vals = psr.flagvals(str(key))
+            except (KeyError, ValueError, RuntimeError):
+                continue
+            norm = _normalize_candidate(vals)
             if norm is not None:
                 return norm
 

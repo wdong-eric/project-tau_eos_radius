@@ -15,7 +15,7 @@ OBS_KIND_DM_ID = 1
 DEFAULT_RAW_SYSTEM_TAG = "UNKNOWN"
 DEFAULT_SYSTEM_TAG = "GLOBAL"
 # Ordered list of tim-file flag names; early returned flags take precedence
-DEFAULT_SYSTEM_TAG_FLAGS: tuple[str, ...] = ("group",)
+DEFAULT_SYSTEM_TAG_FLAGS: tuple[str, ...] = ("group", "f")
 WIDEBAND_SYSTEM_TAG_FLAGS: tuple[str, ...] = ("f", "group")
 # DM measurement flags for wideband data
 WIDEBAND_DM_FLAG = ("pp_dm", "pp_dme")
