@@ -165,6 +165,7 @@ class AnalysisRunner:
         model_kwargs: dict[str, object] | None = None,
         constructor_kwargs: dict[str, object] | None = None,
         termination_kwargs: dict[str, object] | None = None,
+        results_path: str | None = None,
     ) -> az.InferenceData:
         return run_numpyro_model_nested(
             model_fn=model_fn,
@@ -174,4 +175,5 @@ class AnalysisRunner:
             model_kwargs=model_kwargs,
             constructor_kwargs=constructor_kwargs,
             termination_kwargs=termination_kwargs,
+            results_path=results_path,
         )

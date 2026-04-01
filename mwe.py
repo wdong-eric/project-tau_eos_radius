@@ -250,6 +250,7 @@ def main():
             seed=seed,
             constructor_kwargs=constructor_kwargs or None,
             termination_kwargs=termination_kwargs or None,
+            results_path=f"{pcli.args.out_directory}/ns_results.json",
         )
     else:
         raise ValueError(
@@ -269,6 +270,11 @@ def main():
     if sampler_backend == "nuts":
         print(format_nuts_diagnostics_summary(idata))
     idata.to_netcdf(f"{pcli.args.out_directory}/samples.nc")
+    if sampler_backend == "nested":
+        print(
+            "Saved raw nested results:",
+            idata.attrs.get("nested_results_path", f"{pcli.args.out_directory}/ns_results.json"),
+        )
 
     print("\nPosterior means:")
     for idx, name in enumerate(sampled_names):

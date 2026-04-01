@@ -90,6 +90,7 @@ def test_run_nested_forwards_to_sampling_runner(monkeypatch):
         seed=7,
         constructor_kwargs={"num_live_points": 123},
         termination_kwargs={"dlogZ": 1e-3},
+        results_path="nested_results.json",
     )
 
     assert out == "idata"
@@ -97,3 +98,4 @@ def test_run_nested_forwards_to_sampling_runner(monkeypatch):
     assert captured["seed"] == 7
     assert captured["constructor_kwargs"] == {"num_live_points": 123}
     assert captured["termination_kwargs"] == {"dlogZ": 1e-3}
+    assert captured["results_path"] == "nested_results.json"

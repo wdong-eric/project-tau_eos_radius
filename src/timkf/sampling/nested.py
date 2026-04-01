@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import arviz as az
@@ -15,11 +16,13 @@ def run_numpyro_model_nested(
     seed: int = 0,
     constructor_kwargs: Mapping[str, Any] | None = None,
     termination_kwargs: Mapping[str, Any] | None = None,
+    results_path: str | None = "ns_results.json",
 ) -> az.InferenceData:
     """Run NumPyro's nested sampler on an existing NumPyro model."""
     try:
         import numpyro
         from numpyro.contrib.nested_sampling import NestedSampler
+        from jaxns.utils import save_results
     except ImportError as exc:
         raise ImportError(
             "numpyro nested sampling requires numpyro.contrib.nested_sampling and jaxns."
@@ -40,6 +43,11 @@ def run_numpyro_model_nested(
     )
     ns.run(jax.random.PRNGKey(seed), *model_args, **model_kwargs)
     ns.print_summary()
+    results = getattr(ns, "_results", None)
+    if results_path is not None:
+        resolved = Path(results_path)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        save_results(results, str(resolved))
     samples = ns.get_samples(
         jax.random.PRNGKey(seed + 1),
         num_samples=num_samples,
@@ -47,4 +55,15 @@ def run_numpyro_model_nested(
     )
     idata = az.from_dict(posterior=samples)
     idata.attrs["backend"] = "numpyro_nested"
+    if results_path is not None:
+        idata.attrs["nested_results_path"] = str(Path(results_path))
+    if results is not None:
+        idata.attrs["log_z_mean"] = float(results.log_Z_mean)
+        idata.attrs["log_z_uncert"] = float(results.log_Z_uncert)
+        idata.attrs["ess"] = float(results.ESS)
+        idata.attrs["information"] = float(results.H_mean)
+        idata.attrs["total_num_samples"] = int(results.total_num_samples)
+        idata.attrs["total_num_likelihood_evaluations"] = int(
+            results.total_num_likelihood_evaluations
+        )
     return idata
