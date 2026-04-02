@@ -24,3 +24,6 @@ results-*/
 
 # ozstar specific files
 activate_venv.sh
+
+# legacy files on ozstar
+legacy/
