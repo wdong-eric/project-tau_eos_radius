@@ -42,11 +42,15 @@ def render_sbatch_script(
         lines.append(f"#SBATCH --mail-type={mail_type}")
         lines.append(f"#SBATCH --mail-user={mail_user}")
 
+    if activate_venv_path:
+        lines.append(f"source {activate_venv_path}")
     # Keep CPU-threading deterministic for parallel chains and avoid oversubscription.
     default_env = {
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
+        # Flush Python stdout/stderr promptly so Slurm logs update timely.
+        "PYTHONUNBUFFERED": "1",
         # Map JAX host devices to allocated SLURM CPU slots.
         "XLA_FLAGS": "--xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}",
     }
@@ -57,10 +61,10 @@ def render_sbatch_script(
         lines.append(f"export {key}={value}")
 
     # Make local src-layout importable when jobs are launched from repo root.
-    lines.append('if [ -d "src" ]; then export PYTHONPATH="$(pwd)/src:${PYTHONPATH}"; fi')
+    lines.append(
+        'if [ -d "src" ]; then export PYTHONPATH="$(pwd)/src:${PYTHONPATH}"; fi'
+    )
 
-    if activate_venv_path:
-        lines.append(f"source {activate_venv_path}")
     lines.append(python_cmd)
     return "\n".join(lines) + "\n"
 

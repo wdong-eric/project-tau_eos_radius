@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -116,6 +117,7 @@ def main():
         tie_initial_spin_offsets=tie_initial_spin_offsets,
     )
 
+    print(f"JAX local device count: {jax.local_device_count()}")
     print(f"Data mode: {data_mode}")
     print(f"Loaded TOAs: {model_kwargs['times'].size}")
     print(

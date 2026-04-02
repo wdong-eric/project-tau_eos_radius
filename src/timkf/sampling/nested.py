@@ -35,6 +35,8 @@ def run_numpyro_model_nested(
     constructor_kwargs = {} if constructor_kwargs is None else dict(constructor_kwargs)
     constructor_kwargs.setdefault("verbose", True)
     constructor_kwargs.setdefault("max_samples", 100000)
+    # more robust default settings
+    constructor_kwargs.setdefault("difficult_model", True)
     termination_kwargs = {} if termination_kwargs is None else dict(termination_kwargs)
 
     ns = NestedSampler(
