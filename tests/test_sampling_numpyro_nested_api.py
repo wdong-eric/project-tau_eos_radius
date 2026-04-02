@@ -6,6 +6,7 @@ import numpyro.contrib.nested_sampling as nested_sampling
 import pytest
 
 from timkf.sampling import run_numpyro_model_nested
+from timkf.sampling.nested import draw_from_nested_results, load_nested_results
 
 
 def test_run_numpyro_model_nested_smoke():
@@ -110,3 +111,53 @@ def test_run_numpyro_model_nested_saves_raw_results(monkeypatch, tmp_path):
     assert out.attrs["information"] == pytest.approx(3.0)
     assert out.attrs["total_num_samples"] == 123
     assert out.attrs["total_num_likelihood_evaluations"] == 456
+
+
+def test_load_nested_results_delegates_to_jaxns(monkeypatch, tmp_path):
+    captured = {}
+
+    def _fake_load_results(save_file):
+        captured["save_file"] = save_file
+        return {"ok": True}
+
+    import jaxns.utils as jaxns_utils
+
+    monkeypatch.setattr(jaxns_utils, "load_results", _fake_load_results)
+
+    target = tmp_path / "ns_results.json"
+    out = load_nested_results(str(target))
+
+    assert out == {"ok": True}
+    assert captured["save_file"] == str(target)
+
+
+def test_draw_from_nested_results_resamples_saved_weighted_samples(monkeypatch, tmp_path):
+    class _FakeResults:
+        samples = {"theta": np.arange(6, dtype=np.float64)}
+        log_dp_mean = np.zeros(6, dtype=np.float64)
+
+    captured = {}
+
+    def _fake_load_results(save_file):
+        captured["save_file"] = save_file
+        return _FakeResults()
+
+    def _fake_resample(key, samples, log_weights, S=None, replace=True):
+        captured["samples"] = samples
+        captured["log_weights"] = log_weights
+        captured["S"] = S
+        captured["replace"] = replace
+        return {"theta": np.asarray([1.0, 2.0, 3.0], dtype=np.float64)}
+
+    import jaxns.utils as jaxns_utils
+
+    monkeypatch.setattr(jaxns_utils, "load_results", _fake_load_results)
+    monkeypatch.setattr(jaxns_utils, "resample", _fake_resample)
+
+    target = tmp_path / "ns_results.json"
+    out = draw_from_nested_results(str(target), num_samples=3, seed=0)
+
+    assert captured["save_file"] == str(target)
+    assert captured["S"] == 3
+    assert captured["replace"] is True
+    assert tuple(out["theta"].shape) == (1, 3)

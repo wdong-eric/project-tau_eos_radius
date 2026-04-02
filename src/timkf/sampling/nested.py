@@ -5,6 +5,7 @@ from typing import Any, Callable, Mapping
 
 import arviz as az
 import jax
+from jaxns.nested_samplers.common.types import NestedSamplerResults
 
 
 def run_numpyro_model_nested(
@@ -44,7 +45,7 @@ def run_numpyro_model_nested(
     ns.run(jax.random.PRNGKey(seed), *model_args, **model_kwargs)
     ns.print_summary()
     results = getattr(ns, "_results", None)
-    if results_path is not None:
+    if results_path is not None and results is not None:
         resolved = Path(results_path)
         resolved.parent.mkdir(parents=True, exist_ok=True)
         save_results(results, str(resolved))
@@ -55,7 +56,7 @@ def run_numpyro_model_nested(
     )
     idata = az.from_dict(posterior=samples)
     idata.attrs["backend"] = "numpyro_nested"
-    if results_path is not None:
+    if results_path is not None and results is not None:
         idata.attrs["nested_results_path"] = str(Path(results_path))
     if results is not None:
         idata.attrs["log_z_mean"] = float(results.log_Z_mean)
@@ -67,3 +68,32 @@ def run_numpyro_model_nested(
             results.total_num_likelihood_evaluations
         )
     return idata
+
+
+def load_nested_results(results_path: str = "ns_results.json") -> NestedSamplerResults:
+    """Load saved raw nested-sampler results from disk."""
+    from jaxns.utils import load_results
+
+    return load_results(str(Path(results_path)))
+
+
+def draw_from_nested_results(
+    nested_results: NestedSamplerResults,
+    *,
+    num_samples: int = 1000,
+    seed: int = 0,
+    group_by_chain: bool = True,
+):
+    """Draw equal-weight posterior samples from saved weighted nested results."""
+    from jaxns.utils import resample
+
+    samples = resample(
+        jax.random.PRNGKey(seed),
+        nested_results.samples,
+        nested_results.log_dp_mean,
+        S=num_samples,
+        replace=True,
+    )
+    if group_by_chain:
+        samples = jax.tree.map(lambda x: x[None, ...], samples)
+    return samples
