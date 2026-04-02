@@ -13,6 +13,7 @@ construction when the local platform supports it. Most runtime entry points live
 """
 
 import logging
+import jax
 import numpy as np
 import jax.numpy as jnp
 
@@ -64,4 +65,5 @@ def _select_np_longdouble_type():
 
 NP_LONGDOUBLE_TYPE = _select_np_longdouble_type()
 src_logger.info("Using NP_LONGDOUBLE_TYPE for numpy arrays: %s", NP_LONGDOUBLE_TYPE)
+jax.config.update("jax_enable_x64", True)
 src_logger.info("Always using jnp.float64 for jax arrays: %s", jnp.float64)
