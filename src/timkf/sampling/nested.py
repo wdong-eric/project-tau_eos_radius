@@ -338,7 +338,9 @@ def _run_resumable_nested_sampler(
     )
     checkpoint_metadata = _build_checkpoint_metadata(
         seed=seed,
-        phase="initial_uniform" if nested_sampler.init_efficiency_threshold > 0.0 else "main_nested_sampling",
+        phase="initial_uniform"
+        if nested_sampler.init_efficiency_threshold > 0.0
+        else "main_nested_sampling",
         param_names=param_names,
         u_ndims=default_ns.model.U_ndims,
         constructor_kwargs=constructor_kwargs,
@@ -377,6 +379,12 @@ def _run_resumable_nested_sampler(
         termination_register = create_init_termination_register()
         phase = checkpoint_metadata.phase
         termination_reason = 0
+        if default_ns.verbose:
+            jax.debug.print(
+                "No checkpoint found at {path}. Starting nested sampling from scratch with phase '{phase}'.",
+                path=str(checkpoint_path),
+                phase=phase,
+            )
 
     last_checkpoint_samples = int(termination_register.num_samples_used)
     warmup_stop_condition = TerminationCondition(
@@ -408,6 +416,12 @@ def _run_resumable_nested_sampler(
             progress_now + checkpoint_every, nested_sampler.max_samples
         )
         if phase == "initial_uniform":
+            if default_ns.verbose:
+                jax.debug.print(
+                    "Phase: {phase}. Running uniform sampling until efficiency drops below {eff_threshold}.",
+                    phase=phase,
+                    eff_threshold=nested_sampler.init_efficiency_threshold,
+                )
             live_point_collection, state, termination_register = _run_chunk(
                 nested_sampler=nested_sampler,
                 live_point_collection=live_point_collection,
@@ -525,6 +539,11 @@ def run_numpyro_model_nested(
     )
     termination_kwargs = {} if termination_kwargs is None else dict(termination_kwargs)
     termination_kwargs.setdefault("dlogZ", 1e-4)
+    if constructor_kwargs["verbose"]:
+        jax.debug.print(
+            "Nested sampling constructor kwargs: {constructor_kwargs}",
+            constructor_kwargs=constructor_kwargs,
+        )
     default_ns = DefaultNestedSampler(
         model=execution_context.model,
         **constructor_kwargs,
