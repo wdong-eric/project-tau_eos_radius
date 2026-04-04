@@ -44,15 +44,13 @@ def render_sbatch_script(
 
     if activate_venv_path:
         lines.append(f"source {activate_venv_path}")
-    # Keep CPU-threading deterministic for parallel chains and avoid oversubscription.
+    # Keep CPU-threading deterministic and avoid oversubscription.
     default_env = {
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         # Flush Python stdout/stderr promptly so Slurm logs update timely.
         "PYTHONUNBUFFERED": "1",
-        # Map JAX host devices to allocated SLURM CPU slots.
-        "XLA_FLAGS": "--xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}",
     }
     if extra_env:
         default_env.update(extra_env)

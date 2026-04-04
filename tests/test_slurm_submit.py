@@ -28,7 +28,7 @@ def test_render_sbatch_script_includes_ozstar_env_and_resources():
     assert "export OMP_NUM_THREADS=1" in script
     assert "export MKL_NUM_THREADS=1" in script
     assert "export OPENBLAS_NUM_THREADS=1" in script
-    assert "xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}" in script
+    assert "export XLA_FLAGS=" not in script
     assert 'if [ -d "src" ]; then export PYTHONPATH=' in script
 
 
@@ -62,6 +62,98 @@ def test_sbatch_temp_job_on_ozstar_dry_run_returns_script():
     assert out.script_path is None
     assert "python mwe.py --tag J0437" in out.script
     assert "#SBATCH --job-name=J0437" in out.script
+
+
+def test_submit_single_target_forces_host_devices_for_nuts(tmp_path: Path):
+    par = tmp_path / "nuts.par"
+    tim = tmp_path / "nuts.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--dry_run",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    result = slurm_pipe.submit_single_target(cfg)
+
+    assert "xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}" in result.script
+
+
+def test_submit_single_target_does_not_force_host_devices_for_nested(tmp_path: Path):
+    par = tmp_path / "nested.par"
+    tim = tmp_path / "nested.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--dry_run",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    result = slurm_pipe.submit_single_target(cfg)
+
+    assert "export XLA_FLAGS=" not in result.script
 
 
 def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path):

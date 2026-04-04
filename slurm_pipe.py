@@ -402,6 +402,12 @@ def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
     err_file = str(log_dir / f"{cfg.tag}_%j.err")
 
     cmd = build_analysis_command(cfg)
+    extra_env = None
+    if cfg.sampler_backend == "nuts":
+        # Parallel NUTS maps one host CPU device per requested chain/core.
+        extra_env = {
+            "XLA_FLAGS": "--xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}"
+        }
     result = sbatch_temp_job_on_ozstar(
         python_cmd=cmd,
         job_name=cfg.tag,
@@ -413,6 +419,7 @@ def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
         mem_per_cpu=cfg.mem_per_cpu,
         activate_venv_path=cfg.activate_venv_path,
         mail_user=cfg.mail_user,
+        extra_env=extra_env,
         dry_run=cfg.dry_run,
     )
     return result
