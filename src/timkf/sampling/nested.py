@@ -70,6 +70,30 @@ class _NSExecutionContext(NamedTuple):
     deterministics: tuple[str, ...]
 
 
+def _default_nested_devices(devices: tuple[Any, ...] | None = None) -> tuple[Any, ...]:
+    """Choose a stable default device set for jaxns.
+
+    jaxns' sharded static nested sampler uses collectives across the provided devices. 
+    On CPU clusters those devices are often synthetic host devices created via XLA flags for other workflows, and sharding nested sampling across them can hang in CPU collectives. Prefer all visible GPUs when available, otherwise default to a single CPU device.
+    """
+    resolved_devices = tuple(jax.devices() if devices is None else devices)
+    gpu_devices = tuple(
+        device
+        for device in resolved_devices
+        if getattr(device, "platform", None) == "gpu"
+    )
+    if gpu_devices:
+        return gpu_devices
+    cpu_devices = tuple(
+        device
+        for device in resolved_devices
+        if getattr(device, "platform", None) == "cpu"
+    )
+    if cpu_devices:
+        return (cpu_devices[0],)
+    return (resolved_devices[0],)
+
+
 def _default_checkpoint_path(
     *, results_path: str | None, checkpoint_path: str | None
 ) -> Path:
@@ -530,7 +554,7 @@ def run_numpyro_model_nested(
     )
     # set up jaxns DefaultNestedSampler
     constructor_kwargs = {} if constructor_kwargs is None else dict(constructor_kwargs)
-    constructor_kwargs.setdefault("devices", jax.devices())
+    constructor_kwargs.setdefault("devices", _default_nested_devices())
     constructor_kwargs.setdefault("verbose", True)
     constructor_kwargs.setdefault("max_samples", 1e6)
     constructor_kwargs.setdefault("difficult_model", True)

@@ -3,6 +3,7 @@ import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import pytest
+from types import SimpleNamespace
 
 from timkf.sampling import run_numpyro_model_nested
 from timkf.sampling import nested as nested_mod
@@ -16,6 +17,25 @@ from timkf.sampling.nested import (
 def _toy_model():
     theta = numpyro.sample("theta", dist.Normal(0.0, 1.0))
     numpyro.factor("ll", -0.5 * theta**2)
+
+
+def test_default_nested_devices_uses_single_cpu_device():
+    cpu0 = SimpleNamespace(platform="cpu")
+    cpu1 = SimpleNamespace(platform="cpu")
+
+    out = nested_mod._default_nested_devices((cpu0, cpu1))
+
+    assert out == (cpu0,)
+
+
+def test_default_nested_devices_prefers_all_visible_gpus():
+    cpu0 = SimpleNamespace(platform="cpu")
+    gpu0 = SimpleNamespace(platform="gpu")
+    gpu1 = SimpleNamespace(platform="gpu")
+
+    out = nested_mod._default_nested_devices((cpu0, gpu0, gpu1))
+
+    assert out == (gpu0, gpu1)
 
 
 def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path):
