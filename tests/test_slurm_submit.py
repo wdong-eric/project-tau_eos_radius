@@ -21,9 +21,11 @@ def test_render_sbatch_script_includes_ozstar_env_and_resources():
         error_file_path="/tmp/err.err",
         run_time="01:00:00",
         cpus_per_task=4,
+        gpus=1,
         mem_per_cpu="2G",
     )
     assert "#SBATCH --cpus-per-task=4" in script
+    assert "#SBATCH --gres=gpu:1" in script
     assert "#SBATCH --mem-per-cpu=2G" in script
     assert "export OMP_NUM_THREADS=1" in script
     assert "export MKL_NUM_THREADS=1" in script
@@ -107,6 +109,7 @@ def test_submit_single_target_forces_host_devices_for_nuts(tmp_path: Path):
     cfg = slurm_pipe.resolve_submit_config(args)
     result = slurm_pipe.submit_single_target(cfg)
 
+    assert "#SBATCH --gres=gpu:1" not in result.script
     assert "xla_force_host_platform_device_count=${SLURM_CPUS_PER_TASK}" in result.script
 
 
@@ -571,6 +574,7 @@ def test_slurm_pipe_respects_config_backed_boolean_defaults(tmp_path: Path):
             "time = 00:30:00\n"
             f"python_script = {script}\n"
             "cpus_per_task = 2\n"
+            "gpus = 1\n"
             "mem_per_cpu = 1G\n"
             "[sampler_config]\n"
             "sampler_backend = nuts\n"
@@ -585,6 +589,7 @@ def test_slurm_pipe_respects_config_backed_boolean_defaults(tmp_path: Path):
     cfg = slurm_pipe.resolve_submit_config(args)
     cmd = slurm_pipe.build_analysis_command(cfg)
 
+    assert cfg.gpus == 1
     assert cfg.tempo_residual is False
     assert cfg.tie_initial_spin_offsets is False
     assert cfg.force_global_system_tag is True
@@ -619,6 +624,7 @@ def test_slurm_pipe_cli_boolean_overrides_config_both_directions(tmp_path: Path)
             "time = 00:30:00\n"
             f"python_script = {script}\n"
             "cpus_per_task = 2\n"
+            "gpus = 1\n"
             "mem_per_cpu = 1G\n"
             "[sampler_config]\n"
             "sampler_backend = nuts\n"
@@ -647,3 +653,52 @@ def test_slurm_pipe_cli_boolean_overrides_config_both_directions(tmp_path: Path)
     assert "--no-tempo_residual" in cmd
     assert "--no-tie_initial_spin_offsets" in cmd
     assert "--force_global_system_tag" in cmd
+
+
+def test_submit_single_target_requests_gpu_when_configured(tmp_path: Path):
+    par = tmp_path / "gpu.par"
+    tim = tmp_path / "gpu.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "GPUJOB",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--gpus",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--dry_run",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    result = slurm_pipe.submit_single_target(cfg)
+
+    assert cfg.gpus == 1
+    assert "#SBATCH --gres=gpu:1" in result.script

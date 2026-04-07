@@ -43,6 +43,7 @@ class SubmitConfig:
     tag: str
     run_time: str
     cpus_per_task: int
+    gpus: int | None
     mem: str | None
     mem_per_cpu: str | None
     sampler_backend: str
@@ -86,6 +87,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     parser.add_argument("--time", dest="run_time", type=str, default=None)
     parser.add_argument("--cpus_per_task", type=int, default=None)
+    parser.add_argument("--gpus", type=int, default=None)
     parser.add_argument("--mem", type=str, default=None)
     parser.add_argument("--mem_per_cpu", type=str, default=None)
     parser.add_argument(
@@ -170,6 +172,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     cpus_per_task = _coalesce(
         args.cpus_per_task, _cfg_get(cfg, [("slurm", "cpus_per_task")], int)
     )
+    gpus = _coalesce(args.gpus, _cfg_get(cfg, [("slurm", "gpus")], int))
     mem = _coalesce(args.mem, _cfg_get(cfg, [("slurm", "mem"), ("slurm", "total_mem")]))
     mem_per_cpu = _coalesce(args.mem_per_cpu, _cfg_get(cfg, [("slurm", "mem_per_cpu")]))
 
@@ -279,6 +282,8 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         num_chains = None
     if int(cpus_per_task) <= 0:
         raise ValueError("cpus_per_task must be positive")
+    if gpus is not None and int(gpus) <= 0:
+        raise ValueError("gpus must be positive")
     if sampler_backend == "nuts" and int(num_warmup) < 0:
         raise ValueError("num_warmup must be non-negative")
     if int(num_samples) <= 0:
@@ -314,6 +319,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         tag=str(tag),
         run_time=str(run_time),
         cpus_per_task=int(cpus_per_task),
+        gpus=None if gpus is None else int(gpus),
         mem=None if mem is None else str(mem),
         mem_per_cpu=None if mem_per_cpu is None else str(mem_per_cpu),
         sampler_backend=str(sampler_backend),
@@ -415,6 +421,7 @@ def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
         error_file_path=err_file,
         run_time=cfg.run_time,
         cpus_per_task=cfg.cpus_per_task,
+        gpus=cfg.gpus,
         total_mem=cfg.mem,
         mem_per_cpu=cfg.mem_per_cpu,
         activate_venv_path=cfg.activate_venv_path,

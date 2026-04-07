@@ -14,6 +14,7 @@ def render_sbatch_script(
     error_file_path: str,
     run_time: str,
     cpus_per_task: int,
+    gpus: int | None = None,
     total_mem: str | None = None,
     mem_per_cpu: str | None = None,
     activate_venv_path: str | None = None,
@@ -34,6 +35,8 @@ def render_sbatch_script(
         f"#SBATCH --time={run_time}",
         f"#SBATCH --cpus-per-task={cpus_per_task}",
     ]
+    if gpus is not None:
+        lines.append(f"#SBATCH --gres=gpu:{gpus}")
     if total_mem:
         lines.append(f"#SBATCH --mem={total_mem}")
     if mem_per_cpu:
@@ -82,6 +85,7 @@ def sbatch_temp_job_on_ozstar(
     error_file_path: str,
     run_time: str,
     cpus_per_task: int = 1,
+    gpus: int | None = None,
     total_mem: str | None = None,
     mem_per_cpu: str | None = None,
     activate_venv_path: str | None = None,
@@ -102,6 +106,7 @@ def sbatch_temp_job_on_ozstar(
         error_file_path=error_file_path,
         run_time=run_time,
         cpus_per_task=cpus_per_task,
+        gpus=gpus,
         total_mem=total_mem,
         mem_per_cpu=mem_per_cpu,
         activate_venv_path=activate_venv_path,
