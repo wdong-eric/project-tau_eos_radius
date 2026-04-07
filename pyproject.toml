@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "arviz>=0.16.0",
     "corner>=2.2.3",
+    # Base JAX stays CPU-friendly so local development on macOS works.
     "jax>=0.9.0.1",
     "jaxns>=2.6.9",
     "libstempo>=2.5.1",
@@ -25,14 +26,24 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional extras are project features that are installed only when requested.
+# Use `uv sync --extra cuda` on Linux HPC machines to pull the CUDA-enabled JAX stack.
 cuda = [
+    # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
 ]
 
 [tool.uv]
 package = true
+# Require the lockfile to resolve for both local development and OzStar.
+# This helps keep one committed `uv.lock` stable across the two environments.
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [dependency-groups]
+# Dependency groups are for local workflow tooling rather than optional runtime features.
 dev = [
     "ipykernel>=7.2.0",
 ]
