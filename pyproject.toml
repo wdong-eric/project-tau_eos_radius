@@ -24,6 +24,11 @@ dependencies = [
     "xarray>=2024.1.0",
 ]
 
+[project.optional-dependencies]
+cuda = [
+    "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
+]
+
 [tool.uv]
 package = true
 
