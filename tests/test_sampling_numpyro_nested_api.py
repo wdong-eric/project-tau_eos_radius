@@ -134,6 +134,49 @@ def test_run_numpyro_model_nested_resumes_from_checkpoint(monkeypatch, tmp_path)
     )
 
 
+def test_completed_checkpoint_reuses_saved_results_json(monkeypatch, tmp_path):
+    checkpoint_path = tmp_path / "nested_checkpoint.json"
+    results_path = tmp_path / "nested_results.json"
+
+    run_numpyro_model_nested(
+        _toy_model,
+        num_samples=8,
+        seed=0,
+        constructor_kwargs={"max_samples": 500},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+    )
+
+    real_load_results = nested_mod.load_results
+    captured = {}
+
+    def _capturing_load_results(save_file):
+        captured["save_file"] = save_file
+        return real_load_results(save_file)
+
+    def _unexpected_save_results(*args, **kwargs):
+        raise AssertionError("save_results should not run when reusing saved results")
+
+    monkeypatch.setattr(nested_mod, "load_results", _capturing_load_results)
+    monkeypatch.setattr(nested_mod, "save_results", _unexpected_save_results)
+
+    rerun = run_numpyro_model_nested(
+        _toy_model,
+        num_samples=8,
+        seed=0,
+        constructor_kwargs={"max_samples": 500},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+    )
+
+    assert captured["save_file"] == str(results_path)
+    assert rerun.attrs["nested_resumed_from_checkpoint"] == 1
+
+
 def test_run_numpyro_model_nested_rejects_incompatible_checkpoint(tmp_path):
     checkpoint_path = tmp_path / "nested_checkpoint.json"
 

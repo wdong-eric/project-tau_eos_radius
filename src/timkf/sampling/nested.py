@@ -73,7 +73,7 @@ class _NSExecutionContext(NamedTuple):
 def _default_nested_devices(devices: tuple[Any, ...] | None = None) -> tuple[Any, ...]:
     """Choose a stable default device set for jaxns.
 
-    jaxns' sharded static nested sampler uses collectives across the provided devices. 
+    jaxns' sharded static nested sampler uses collectives across the provided devices.
     On CPU clusters those devices are often synthetic host devices created via XLA flags for other workflows, and sharding nested sampling across them can hang in CPU collectives. Prefer all visible GPUs when available, otherwise default to a single CPU device.
     """
     resolved_devices = tuple(jax.devices() if devices is None else devices)
@@ -585,29 +585,35 @@ def run_numpyro_model_nested(
         checkpoint_path=checkpoint_file,
         checkpoint_every=checkpoint_every,
     )
-    results = default_ns.to_results(
-        termination_reason=termination_reason,
-        state=state,
-        trim=True,
+    resolved_results_path = Path(results_path) if results_path is not None else None
+    reuse_saved_results = (
+        resolved_results_path is not None and resolved_results_path.exists()
     )
-    # transform base samples back to original domains
-    results = _transform_results_samples(
-        reparam_model=execution_context.reparam_model,
-        results=results,
-        param_names=execution_context.param_names,
-        deterministics=execution_context.deterministics,
-        rng_key=rng_predictive,
-        model_args=model_args,
-        model_kwargs=model_kwargs,
-    )
+    if reuse_saved_results:
+        results = load_results(str(resolved_results_path))
+    else:
+        results = default_ns.to_results(
+            termination_reason=termination_reason,
+            state=state,
+            trim=True,
+        )
+        # transform base samples back to original domains
+        results = _transform_results_samples(
+            reparam_model=execution_context.reparam_model,
+            results=results,
+            param_names=execution_context.param_names,
+            deterministics=execution_context.deterministics,
+            rng_key=rng_predictive,
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+        )
     # Print summary of the result.
     default_ns.summary(results)
     # Save nested sampling results.
     # Note that the samples are weighted samples and not directly usable as posterior samples until we resample them.
-    if results_path is not None:
-        resolved = Path(results_path)
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        save_results(results, str(resolved))
+    if resolved_results_path is not None and not reuse_saved_results:
+        resolved_results_path.parent.mkdir(parents=True, exist_ok=True)
+        save_results(results, str(resolved_results_path))
     # Draw posterior samples by resampling from the weighted samples obtained from jaxns.
     samples = draw_from_nested_results(
         results,
