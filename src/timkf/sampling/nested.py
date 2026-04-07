@@ -620,7 +620,9 @@ def run_numpyro_model_nested(
     idata = az.from_dict(posterior=samples)
     idata.attrs["backend"] = "numpyro_nested"
     idata.attrs["nested_checkpoint_path"] = str(checkpoint_file)
-    idata.attrs["nested_resumed_from_checkpoint"] = resumed_from_checkpoint
+    # NetCDF attributes cannot use boolean dtype with h5netcdf engine,
+    # store checkpoint-resume state as an integer flag instead.
+    idata.attrs["nested_resumed_from_checkpoint"] = int(resumed_from_checkpoint)
     if results_path is not None:
         idata.attrs["nested_results_path"] = str(Path(results_path))
     idata.attrs["log_z_mean"] = float(results.log_Z_mean)

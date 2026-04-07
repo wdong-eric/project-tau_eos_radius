@@ -56,12 +56,16 @@ def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path)
     assert out.attrs["backend"] == "numpyro_nested"
     assert out.attrs["nested_results_path"] == str(results_path)
     assert out.attrs["nested_checkpoint_path"] == str(checkpoint_path)
-    assert out.attrs["nested_resumed_from_checkpoint"] is False
+    assert out.attrs["nested_resumed_from_checkpoint"] == 0
     assert checkpoint_path.exists()
     assert results_path.exists()
     theta = np.asarray(out.posterior["theta"])
     assert theta.shape == (1, 8)
     assert np.isfinite(theta).all()
+
+    netcdf_path = tmp_path / "samples.nc"
+    out.to_netcdf(netcdf_path)
+    assert netcdf_path.exists()
 
 
 def test_run_numpyro_model_nested_resumes_from_checkpoint(monkeypatch, tmp_path):
@@ -120,7 +124,7 @@ def test_run_numpyro_model_nested_resumes_from_checkpoint(monkeypatch, tmp_path)
         checkpoint_every=20,
     )
 
-    assert resumed.attrs["nested_resumed_from_checkpoint"] is True
+    assert resumed.attrs["nested_resumed_from_checkpoint"] == 1
     assert resumed.attrs["total_num_samples"] == fresh.attrs["total_num_samples"]
     assert resumed.attrs["log_z_mean"] == pytest.approx(fresh.attrs["log_z_mean"])
     assert resumed.attrs["log_z_uncert"] == pytest.approx(fresh.attrs["log_z_uncert"])
