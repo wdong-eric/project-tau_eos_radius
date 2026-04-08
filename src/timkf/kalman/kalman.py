@@ -57,18 +57,23 @@ class PreparedKFInputs:
 class KalmanFilterStandard:
     """Standard padded Kalman filter fed by PreparedKFInputs."""
 
-    AVAILABLE_NUMERIC_IMPLS = ["numpy", "jax"]
+    _NUMERIC_BACKENDS = {
+        "numpy": (NP_LONGDOUBLE_TYPE, np.asarray, NumpyKalmanFilterBasics),
+        "jax": (jnp.float64, jnp.asarray, JaxKalmanFilterBasics),
+    }
+    AVAILABLE_NUMERIC_IMPLS = list(_NUMERIC_BACKENDS)
 
     def __init__(self, prepared: PreparedKFInputs):
         self.numeric_impl = prepared.numeric_impl
-        if self.numeric_impl not in self.AVAILABLE_NUMERIC_IMPLS:
+        try:
+            self.op_dtype, self._array_cast, self._kf_backend_type = (
+                self._NUMERIC_BACKENDS[self.numeric_impl]
+            )
+        except KeyError as exc:
             raise ValueError(
                 f"Invalid numeric implementation: {self.numeric_impl}. "
                 f"Available options are: {self.AVAILABLE_NUMERIC_IMPLS}"
-            )
-        self.op_dtype = (
-            jnp.float64 if self.numeric_impl == "jax" else NP_LONGDOUBLE_TYPE
-        )
+            ) from exc
         self._load_prepared(prepared)
         self._set_backend()
 
@@ -106,19 +111,13 @@ class KalmanFilterStandard:
         )
 
     def _set_backend(self) -> None:
-        if self.numeric_impl == "numpy":
-            self._kf = NumpyKalmanFilterBasics(self.n_states)
-        else:
-            self._kf = JaxKalmanFilterBasics(self.n_states)
-
+        self._kf = self._kf_backend_type(self.n_states)
         self.store_dtype = self._kf.store_dtype
         self.predict = self._kf.predict
         self.update = self._kf.update
 
     def _cast_array(self, values):
-        if self.numeric_impl == "numpy":
-            return np.asarray(values, dtype=self.op_dtype)
-        return jnp.asarray(values, dtype=self.op_dtype)
+        return self._array_cast(values, dtype=self.op_dtype)
 
     def get_likelihood(self, loglikelihood_burn: int = 0):
         if self.numeric_impl == "jax":
@@ -262,11 +261,5 @@ class KalmanFilterStandard:
 
 
 def set_device(model, device):
-    model.F = jax.device_put(model.F, device=device)
-    model.B = jax.device_put(model.B, device=device)
-    model.Q = jax.device_put(model.Q, device=device)
-    model.x0 = jax.device_put(model.x0, device=device)
-    model.P0 = jax.device_put(model.P0, device=device)
-    model.y = jax.device_put(model.y, device=device)
-    model.H = jax.device_put(model.H, device=device)
-    model.R = jax.device_put(model.R, device=device)
+    for attr in ("F", "B", "Q", "x0", "P0", "y", "H", "R"):
+        setattr(model, attr, jax.device_put(getattr(model, attr), device=device))
