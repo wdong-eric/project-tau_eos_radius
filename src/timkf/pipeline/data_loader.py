@@ -46,10 +46,13 @@ class PulsarDataLoader:
         self,
         parfile: str,
         timfile: str,
+        *,
+        dmx_parfile: str | None = None,
     ) -> NarrowbandTOAPayload:
         return _load_narrowband(
             parfile=parfile,
             timfile=timfile,
+            dmx_parfile=dmx_parfile,
             system_tag_flags=self.narrowband_system_tag_flags,
             gap_threshold_sec=self.gap_threshold_sec,
             force_global_system_tag=self.force_global_system_tag,
@@ -59,10 +62,13 @@ class PulsarDataLoader:
         self,
         parfile: str,
         timfile: str,
+        *,
+        dmx_parfile: str | None = None,
     ) -> WidebandTOAPayload:
         return _load_wideband(
             parfile=parfile,
             timfile=timfile,
+            dmx_parfile=dmx_parfile,
             system_tag_flags=self.wideband_system_tag_flags,
             force_global_system_tag=self.force_global_system_tag,
         )
@@ -73,10 +79,19 @@ class PulsarDataLoader:
         timfile: str,
         *,
         data_mode: str = "nb",
+        dmx_parfile: str | None = None,
     ) -> NarrowbandTOAPayload | WidebandTOAPayload:
         """Load real TOAs and dispatch to the requested payload type."""
         if data_mode in {"nb", "narrowband"}:
-            return self.load_narrowband(parfile=parfile, timfile=timfile)
+            return self.load_narrowband(
+                parfile=parfile,
+                timfile=timfile,
+                dmx_parfile=dmx_parfile,
+            )
         if data_mode in {"wb", "wideband"}:
-            return self.load_wideband(parfile=parfile, timfile=timfile)
+            return self.load_wideband(
+                parfile=parfile,
+                timfile=timfile,
+                dmx_parfile=dmx_parfile,
+            )
         raise ValueError("data_mode must be one of {'nb', 'wb'}")

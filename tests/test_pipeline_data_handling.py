@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from timkf.constants import DEFAULT_SYSTEM_TAG
+from timkf.constants import DAY_TO_SECONDS, DEFAULT_SYSTEM_TAG
 from timkf.kalman import KalmanFilterStandard
 from timkf.models import TwoComponentPhaseModelWithDM
 from timkf.pipeline.data_loader import PulsarDataLoader
@@ -19,8 +19,10 @@ from timkf.pipeline.toa_proproc.wideband import (
     load_wideband,
 )
 from timkf.pipeline.toa_proproc.toa_preprocessing import (
+    DMXBin,
     _extract_required_flagvals,
     normalize_system_tag,
+    parse_dmx_metadata_from_parfile,
 )
 
 
@@ -54,6 +56,21 @@ def _phase_dm_params(system_tags_unique: tuple[str, ...]) -> dict[str, float]:
     return params
 
 
+def _sample_dmx_metadata():
+    return (
+        DMXBin(
+            label="0001",
+            dmx_value=0.12,
+            dmx_sigma=0.01,
+            dmxr1_mjd=58000.0,
+            dmxr2_mjd=58001.0,
+            center_time_sec=0.5 * DAY_TO_SECONDS,
+            start_time_sec=0.0,
+            end_time_sec=1.0 * DAY_TO_SECONDS,
+        ),
+    )
+
+
 def test_assign_epoch_ids_gap_mixed_spacing():
     times = np.array([0.0, 8.0, 15.0, 1200.0, 1205.0, 5000.0], dtype=np.float64)
     epoch_id = assign_epoch_ids_gap(times, gap_threshold_sec=60.0)
@@ -71,12 +88,77 @@ def test_compute_epoch_times_inverse_variance_matches_weighted_mean():
     assert np.allclose(out, np.array([expected0, expected1], dtype=np.float64))
 
 
+def test_parse_dmx_metadata_from_parfile_normalizes_relative_times(tmp_path):
+    parfile = tmp_path / "with_dmx.par"
+    parfile.write_text(
+        "\n".join(
+            [
+                "PSR J0000+0000",
+                "DMX_0001 0.12 1 0.01",
+                "DMXR1_0001 58000.0",
+                "DMXR2_0001 58001.0",
+                "DMX_0002 -0.03 1 0.02",
+                "DMXR1_0002 58010.5",
+                "DMXR2_0002 58012.0",
+            ]
+        )
+    )
+
+    dmx = parse_dmx_metadata_from_parfile(parfile, reference_mjd=57999.5)
+
+    assert dmx is not None
+    assert [entry.label for entry in dmx] == ["0001", "0002"]
+    assert np.isclose(dmx[0].start_time_sec, 0.5 * DAY_TO_SECONDS)
+    assert np.isclose(dmx[0].end_time_sec, 1.5 * DAY_TO_SECONDS)
+    assert np.isclose(dmx[0].center_time_sec, 1.0 * DAY_TO_SECONDS)
+    assert np.isclose(dmx[1].center_time_sec, 11.75 * DAY_TO_SECONDS)
+
+
+def test_parse_dmx_metadata_from_parfile_requires_uncertainty(tmp_path):
+    parfile = tmp_path / "missing_sigma.par"
+    parfile.write_text(
+        "\n".join(
+            [
+                "DMX_0001 0.12 1",
+                "DMXR1_0001 58000.0",
+                "DMXR2_0001 58001.0",
+            ]
+        )
+    )
+
+    with pytest.raises(ValueError, match="missing its uncertainty"):
+        parse_dmx_metadata_from_parfile(parfile, reference_mjd=58000.0)
+
+
+def test_parse_dmx_metadata_from_parfile_requires_complete_triplets(tmp_path):
+    parfile = tmp_path / "missing_boundary.par"
+    parfile.write_text(
+        "\n".join(
+            [
+                "DMX_0001 0.12 1 0.01",
+                "DMXR1_0001 58000.0",
+            ]
+        )
+    )
+
+    with pytest.raises(ValueError, match="incomplete"):
+        parse_dmx_metadata_from_parfile(parfile, reference_mjd=58000.0)
+
+
+def test_parse_dmx_metadata_from_parfile_returns_none_when_absent(tmp_path):
+    parfile = tmp_path / "no_dmx.par"
+    parfile.write_text("PSR J0000+0000\nF0 100.0\n")
+
+    assert parse_dmx_metadata_from_parfile(parfile, reference_mjd=58000.0) is None
+
+
 def test_build_payload_ragged_and_phase_selection_with_explicit_system_tags():
     times = np.array([100.0, 0.0, 5.0, 101.0, 500.0], dtype=np.float64)
     phase_pn = np.array([1.0, 0.0, 0.2, 1.2, 2.5], dtype=np.float64)
     phase_res = np.array([0.8, -0.1, 0.1, 1.0, 2.2], dtype=np.float64)
     var = np.array([4.0, 1.0, 1.0, 4.0, 2.0], dtype=np.float64)
     freq = np.array([1400.0, 800.0, 900.0, 1600.0, 700.0], dtype=np.float64)
+    dmx_metadata = _sample_dmx_metadata()
 
     payload = build_narrowband_payload_from_toas(
         times_toa_sec=times,
@@ -88,6 +170,7 @@ def test_build_payload_ragged_and_phase_selection_with_explicit_system_tags():
         omgc0_par=120.0,
         omgc_dot_par=-1e-10,
         gap_threshold_sec=30.0,
+        dmx_metadata=dmx_metadata,
     )
 
     assert np.all(np.diff(payload.times_toa) >= 0.0)
@@ -97,6 +180,7 @@ def test_build_payload_ragged_and_phase_selection_with_explicit_system_tags():
     assert payload.system_tag.tolist() == ["A", "A", "A", "B", "B"]
     assert payload.system_tags_unique == ("A", "B")
     assert payload.data_mode == "nb"
+    assert payload.dmx_metadata == dmx_metadata
 
     inputs_pn = payload.to_model_inputs("pulse_number")
     inputs_rs = payload.to_model_inputs("tempo_residual")
@@ -403,6 +487,7 @@ def test_payload_to_model_inputs_builds_narrowband_model():
 
 
 def test_build_wideband_payload_keeps_toa_alignment_and_has_no_epoch_fields():
+    dmx_metadata = _sample_dmx_metadata()
     payload = build_wideband_payload_from_toas(
         times_toa_sec=np.array([120.0, 0.0, 1.0], dtype=np.float64),
         phase_tempo_resid_rad=np.array([3.0, 1.0, 2.0], dtype=np.float64),
@@ -418,6 +503,7 @@ def test_build_wideband_payload_keeps_toa_alignment_and_has_no_epoch_fields():
         ),
         omgc0_par=120.0,
         omgc_dot_par=0.0,
+        dmx_metadata=dmx_metadata,
     )
 
     assert payload.data_mode == "wb"
@@ -434,6 +520,7 @@ def test_build_wideband_payload_keeps_toa_alignment_and_has_no_epoch_fields():
         "rcvr1_2_guppi",
     ]
     assert payload.system_tags_unique == ("rcvr1_2_guppi", "rcvr_800_guppi")
+    assert payload.dmx_metadata == dmx_metadata
 
 
 def test_build_wideband_payload_can_force_global_system_tag():
@@ -462,16 +549,24 @@ def test_loader_dispatches_to_typed_entrypoints(monkeypatch):
     monkeypatch.setattr(
         loader,
         "load_narrowband",
-        lambda parfile, timfile: narrowband_token,
+        lambda parfile, timfile, dmx_parfile=None: (
+            narrowband_token
+            if dmx_parfile == "dmx.par"
+            else None
+        ),
     )
     monkeypatch.setattr(
         loader,
         "load_wideband",
-        lambda parfile, timfile: wideband_token,
+        lambda parfile, timfile, dmx_parfile=None: (
+            wideband_token
+            if dmx_parfile == "dmx.par"
+            else None
+        ),
     )
 
-    assert loader.load("a.par", "a.tim", data_mode="nb") is narrowband_token
-    assert loader.load("a.par", "a.tim", data_mode="wb") is wideband_token
+    assert loader.load("a.par", "a.tim", data_mode="nb", dmx_parfile="dmx.par") is narrowband_token
+    assert loader.load("a.par", "a.tim", data_mode="wb", dmx_parfile="dmx.par") is wideband_token
 
 
 def test_wideband_payload_builds_per_system_phase_and_dm_noise_rows():
@@ -546,7 +641,7 @@ def test_normalize_system_tag_preserves_case_and_punctuation():
     assert normalize_system_tag("  Rcvr1_2.GUPPI  ") == "Rcvr1_2.GUPPI"
 
 
-def test_load_wideband_uses_provided_parfile_path(monkeypatch):
+def test_load_wideband_uses_provided_parfile_path(monkeypatch, tmp_path):
     seen = {}
 
     def _fake_load_tempopulsar(*, parfile, timfile, **kwargs):
@@ -595,12 +690,95 @@ def test_load_wideband_uses_provided_parfile_path(monkeypatch):
         "timkf.pipeline.toa_proproc.wideband.load_tempopulsar",
         _fake_load_tempopulsar,
     )
+    monkeypatch.setattr(
+        "timkf.pipeline.toa_proproc.wideband.parse_dmx_metadata_from_parfile",
+        lambda parfile, *, reference_mjd: (
+            seen.setdefault("dmx_parfile", parfile),
+            None,
+        )[1],
+    )
 
-    payload = load_wideband(parfile="/tmp/user_supplied.par", timfile="/tmp/user_supplied.tim")
+    parfile = tmp_path / "user_supplied.par"
+    parfile.write_text("PSR J0000+0000\n")
+    payload = load_wideband(parfile=str(parfile), timfile="/tmp/user_supplied.tim")
 
-    assert seen["parfile"] == "/tmp/user_supplied.par"
+    assert seen["parfile"] == str(parfile)
+    assert seen["dmx_parfile"] == str(parfile)
     assert seen["timfile"] == "/tmp/user_supplied.tim"
     assert payload.system_tags_unique == ("A",)
+    assert payload.dmx_metadata is None
+
+
+def test_load_wideband_uses_dmx_parfile_only_for_dmx_metadata(monkeypatch, tmp_path):
+    seen = {}
+
+    def _fake_load_tempopulsar(*, parfile, timfile, **kwargs):
+        seen["parfile"] = parfile
+        seen["timfile"] = timfile
+
+        class _Param:
+            def __init__(self, val):
+                self.val = val
+
+        class _FakePsr:
+            def __init__(self):
+                self._pets = np.array([1.0, 2.0], dtype=np.float64)
+                self.pulse_number = np.array([10.0, 11.0], dtype=np.float64)
+                self.toaerrs = np.array([1.0, 1.0], dtype=np.float64)
+                self.freqs = np.array([1400.0, 800.0], dtype=np.float64)
+                self._time_res = np.array([0.0, 0.1], dtype=np.float64)
+                self._flag_sys = np.array(["A", "A"], dtype=object)
+                self._flag_dm = np.array([1.0, 1.5], dtype=np.float64)
+                self._flag_dme = np.array([0.1, 0.2], dtype=np.float64)
+                self._params = {"DM": _Param(1.0), "F0": _Param(10.0), "F1": _Param(0.0), "PEPOCH": _Param(0.0)}
+
+            def pets(self):
+                return self._pets
+
+            def residuals(self, removemean=False):
+                assert removemean is False
+                return self._time_res
+
+            def flagvals(self, key):
+                if key == "group":
+                    return self._flag_sys
+                if key == "pp_dm":
+                    return self._flag_dm
+                if key == "pp_dme":
+                    return self._flag_dme
+                return None
+
+            def __getitem__(self, key):
+                return self._params[key]
+
+        return _FakePsr()
+
+    monkeypatch.setattr(
+        "timkf.pipeline.toa_proproc.wideband.load_tempopulsar",
+        _fake_load_tempopulsar,
+    )
+    monkeypatch.setattr(
+        "timkf.pipeline.toa_proproc.wideband.parse_dmx_metadata_from_parfile",
+        lambda parfile, *, reference_mjd: (
+            seen.setdefault("dmx_parfile", parfile),
+            _sample_dmx_metadata(),
+        )[1],
+    )
+
+    parfile = tmp_path / "model.par"
+    dmx_parfile = tmp_path / "dmx_only.par"
+    parfile.write_text("PSR J0000+0000\n")
+    dmx_parfile.write_text("PSR J0000+0000\n")
+
+    payload = load_wideband(
+        parfile=str(parfile),
+        timfile="/tmp/user_supplied.tim",
+        dmx_parfile=str(dmx_parfile),
+    )
+
+    assert seen["parfile"] == str(parfile)
+    assert seen["dmx_parfile"] == str(dmx_parfile)
+    assert payload.dmx_metadata == _sample_dmx_metadata()
 
 
 @pytest.mark.skipif(
@@ -615,6 +793,9 @@ def test_loader_real_wideband_file_optional_smoke():
     payload = loader.load_wideband(parfile=str(WB_PARFILE), timfile=str(WB_TIMFILE))
     assert payload.times_toa.size > 1
     assert not hasattr(payload, "times_epoch")
+    assert payload.dmx_metadata is not None
+    assert payload.dmx_metadata[0].start_time_sec <= payload.dmx_metadata[0].center_time_sec
+    assert payload.dmx_metadata[0].center_time_sec <= payload.dmx_metadata[0].end_time_sec
 
     model = TwoComponentPhaseModelWithDM(
         **payload.to_model_inputs(),

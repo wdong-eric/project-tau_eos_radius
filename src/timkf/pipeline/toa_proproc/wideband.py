@@ -6,10 +6,12 @@ import numpy as np
 from timkf import NP_LONGDOUBLE_TYPE
 from timkf.constants import WIDEBAND_SYSTEM_TAG_FLAGS, WIDEBAND_DM_FLAG
 from .toa_preprocessing import (
+    DMXMetadata,
     _extract_sorted_base_toa_arrays,
     _extract_required_flagvals,
     _prepare_sorted_toa_inputs,
     load_tempopulsar,
+    parse_dmx_metadata_from_parfile,
 )
 
 
@@ -41,6 +43,7 @@ def extract_wideband_sorted_toa_arrays_from_psr(
 
     arrays.update(
         {
+            "first_toa_mjd": float(arrays["pets_mjd"][0]),
             # The latent DM state models residual DM about a global deterministic
             # reference, so subtract that reference immediately at load time.
             "dm_residual": np.asarray(
@@ -67,6 +70,7 @@ class WidebandTOAPayload:
     omgc0_par: float
     omgc_dot_par: float
     psr: object | None
+    dmx_metadata: DMXMetadata | None = None
     phase_unit: Literal["radian"] = "radian"
     data_mode: Literal["wb"] = "wb"
 
@@ -104,6 +108,7 @@ def build_wideband_payload_from_toas(
     omgc0_par,
     omgc_dot_par,
     psr=None,
+    dmx_metadata: DMXMetadata | None = None,
     raw_system_tag_toa=None,
     system_tag_toa=None,
     force_global_system_tag: bool = False,
@@ -147,6 +152,7 @@ def build_wideband_payload_from_toas(
         omgc0_par=float(omgc0_par),
         omgc_dot_par=float(omgc_dot_par),
         psr=psr,
+        dmx_metadata=dmx_metadata,
     )
 
 
@@ -156,6 +162,7 @@ def load_wideband(
     *,
     system_tag_flags: tuple[str, ...] = WIDEBAND_SYSTEM_TAG_FLAGS,
     force_global_system_tag: bool = False,
+    dmx_parfile: str | None = None,
 ) -> WidebandTOAPayload:
     """Load real wideband TOAs from a user-prepared parfile into a payload."""
     psr = load_tempopulsar(parfile=parfile, timfile=timfile)
@@ -164,6 +171,10 @@ def load_wideband(
         dm_global=float(psr["DM"].val),
         system_tag_flags=system_tag_flags,
         force_global_system_tag=force_global_system_tag,
+    )
+    dmx_metadata = parse_dmx_metadata_from_parfile(
+        dmx_parfile if dmx_parfile is not None else parfile,
+        reference_mjd=float(arrays["first_toa_mjd"]),
     )
     return build_wideband_payload_from_toas(
         times_toa_sec=arrays["times_toa_sec"],
@@ -175,6 +186,7 @@ def load_wideband(
         omgc0_par=arrays["omgc0_par"],
         omgc_dot_par=arrays["omgc_dot_par"],
         psr=psr,
+        dmx_metadata=dmx_metadata,
         raw_system_tag_toa=arrays["raw_system_tag_toa"],
         system_tag_toa=arrays.get("system_tag_toa"),
         force_global_system_tag=force_global_system_tag,

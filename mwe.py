@@ -49,6 +49,7 @@ def diagnostic_summary(
     out_directory: str,
     model,
     times_epoch_sec,
+    dmx_metadata,
     idata,
     sampled_names: list[str],
     transform_fn,
@@ -77,6 +78,7 @@ def diagnostic_summary(
         sampled_names=sampled_names,
         transform_fn=transform_fn,
         fixed_params=fixed_params,
+        dmx_metadata=dmx_metadata,
         out_path=phase_path,
         point=point,
     )
@@ -88,6 +90,7 @@ def main():
     cfg = pcli.src_config
 
     parfile = cfg.get("data_spec", "parfile")
+    dmx_parfile = cfg.get("data_spec", "dmx_parfile", fallback=None)
     timfile = cfg.get("data_spec", "timfile")
     data_mode = cfg.get("data_spec", "data_mode", fallback="nb")
     dm_process = cfg.get("data_spec", "dm_process")
@@ -104,7 +107,12 @@ def main():
     )
 
     loader = PulsarDataLoader(force_global_system_tag=force_global_system_tag)
-    payload = loader.load(parfile=parfile, timfile=timfile, data_mode=data_mode)
+    payload = loader.load(
+        parfile=parfile,
+        timfile=timfile,
+        data_mode=data_mode,
+        dmx_parfile=dmx_parfile,
+    )
     model_kwargs = payload.to_model_inputs(phase_source=phase_source)
 
     omgc0_ref = float(payload.omgc0_par)
@@ -216,6 +224,7 @@ def main():
             out_directory=pcli.args.out_directory,
             model=model,
             times_epoch_sec=model_kwargs["times"],
+            dmx_metadata=payload.dmx_metadata,
             idata=idata,
             sampled_names=sampled_names,
             transform_fn=transform_fn,
@@ -286,6 +295,7 @@ def main():
         out_directory=pcli.args.out_directory,
         model=model,
         times_epoch_sec=model_kwargs["times"],
+        dmx_metadata=payload.dmx_metadata,
         idata=idata,
         sampled_names=sampled_names,
         transform_fn=transform_fn,

@@ -133,6 +133,47 @@ def test_cli_override_precedence_cli_over_tag_cfg(tmp_path: Path):
     assert cfg.get("data_spec", "timfile") == str(tim1)
 
 
+def test_cli_dmx_parfile_is_persisted_and_reused(tmp_path: Path):
+    out_dir = tmp_path / "out"
+    tag = "target_dmx"
+    par = tmp_path / "base.par"
+    dmx_par = tmp_path / "dmx.par"
+    tim = tmp_path / "base.tim"
+    _touch(par)
+    _touch(dmx_par)
+    _touch(tim)
+
+    cli1 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+            "--parfile",
+            str(par),
+            "--dmx_parfile",
+            str(dmx_par),
+            "--timfile",
+            str(tim),
+            *_required_runtime_args(seed=21),
+        ]
+    )
+    assert cli1.args.dmx_parfile == str(dmx_par)
+
+    cfg = _read_cfg(Path(cli1.local_cfg_path))
+    assert cfg.get("data_spec", "dmx_parfile") == str(dmx_par)
+
+    cli2 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(out_dir),
+            "--tag",
+            tag,
+        ]
+    )
+    assert cli2.args.dmx_parfile == str(dmx_par)
+
+
 def test_cli_src_config_order_last_wins(tmp_path: Path):
     par = tmp_path / "c.par"
     tim = tmp_path / "c.tim"
@@ -209,6 +250,30 @@ def test_cli_missing_sections_do_not_crash_with_cli_overrides(tmp_path: Path):
     assert cli.args.num_samples == 77
     cfg = _read_cfg(Path(cli.local_cfg_path))
     assert cfg.getint("sampler_config", "num_samples") == 77
+
+
+def test_cli_rejects_missing_dmx_parfile(tmp_path: Path):
+    par = tmp_path / "base.par"
+    tim = tmp_path / "base.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(FileNotFoundError, match="DMX par file not found"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "target_missing_dmx",
+                "--parfile",
+                str(par),
+                "--dmx_parfile",
+                str(tmp_path / "missing_dmx.par"),
+                "--timfile",
+                str(tim),
+                *_required_runtime_args(),
+            ]
+        )
 
 
 def test_cli_data_mode_alias_is_canonicalized_and_persisted(tmp_path: Path):

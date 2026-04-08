@@ -9,6 +9,8 @@ import corner
 
 from timkf.kalman import KalmanFilterStandard
 from timkf.observations import unpack_padded_epochs
+from timkf.pipeline.toa_proproc.toa_preprocessing import DMXMetadata
+from timkf.constants import DAY_TO_SECONDS
 
 
 def idata_theta_to_2d(
@@ -46,6 +48,7 @@ def plot_phase_omgc_dm_diagnostics(
     innovation_cov_updates,
     x_filt,
     P_filt,
+    dmx_metadata: DMXMetadata | None = None,
     out_path: str | None,
 ):
     """Create a four-panel phase/omgc/DM diagnostic figure.
@@ -54,7 +57,7 @@ def plot_phase_omgc_dm_diagnostics(
     1) KF fit with 1-sigma band (plus observed phase)
     2) Residuals (obs - KF fit)
     3) Omega_c tracking from filtered state (index 2)
-    4) DM tracking from filtered state (index 4)
+    4) DM tracking from filtered state (index 4), optionally overlaid with DMX
 
     The function plots one update per post-initial epoch, so ``residual_updates``,
     ``innovation_cov_updates``, ``x_filt``, and ``P_filt`` are expected to align
@@ -228,7 +231,54 @@ def plot_phase_omgc_dm_diagnostics(
         linewidth=0.0,
         label="1-sigma",
     )
-    ax_dm.set_ylabel("DM state")
+    if dmx_metadata:
+        dmx_times_days = (
+            np.asarray(
+                [entry.center_time_sec for entry in dmx_metadata], dtype=np.float64
+            )
+            / DAY_TO_SECONDS
+        )
+        dmx_start_days = (
+            np.asarray(
+                [entry.start_time_sec for entry in dmx_metadata], dtype=np.float64
+            )
+            / DAY_TO_SECONDS
+        )
+        dmx_end_days = (
+            np.asarray([entry.end_time_sec for entry in dmx_metadata], dtype=np.float64)
+            / DAY_TO_SECONDS
+        )
+        dmx_values = np.asarray(
+            [entry.dmx_value for entry in dmx_metadata], dtype=np.float64
+        )
+        dmx_sigmas = np.asarray(
+            [entry.dmx_sigma for entry in dmx_metadata], dtype=np.float64
+        )
+        ax_dm.hlines(
+            dmx_values,
+            dmx_start_days,
+            dmx_end_days,
+            color="tab:orange",
+            lw=2.0,
+            alpha=0.65,
+            label="DMX bin span",
+        )
+        ax_dm.errorbar(
+            dmx_times_days,
+            dmx_values,
+            yerr=dmx_sigmas,
+            fmt="o",
+            ms=4,
+            color="tab:orange",
+            ecolor="tab:orange",
+            elinewidth=1.1,
+            capsize=2,
+            label="Parfile DMX",
+        )
+        ax_dm.set_title("Filtered DM vs parfile DMX")
+    else:
+        ax_dm.set_title("Filtered DM state")
+    ax_dm.set_ylabel("DM residual")
     ax_dm.set_xlabel("Time since first TOA [days]")
     ax_dm.legend(loc="best")
     print("Diagnostic plot created.")
@@ -298,6 +348,7 @@ def make_state_diagnostic_plot(
     sampled_names: list[str],
     fixed_params: dict[str, float],
     transform_fn: callable | None,
+    dmx_metadata: DMXMetadata | None = None,
     out_path: str | None,
     point: str = "median",
 ):
@@ -336,5 +387,6 @@ def make_state_diagnostic_plot(
         innovation_cov_updates=states_point.S_hphr,
         x_filt=states_point.x_filt,
         P_filt=states_point.P_filt,
+        dmx_metadata=dmx_metadata,
         out_path=out_path,
     )

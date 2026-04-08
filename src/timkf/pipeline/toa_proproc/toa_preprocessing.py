@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
+import re
 from typing import Iterable
 
 import numpy as np
@@ -11,7 +14,28 @@ from ...constants import (
     DEFAULT_RAW_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG_FLAGS,
+    DMX_PARAM_RE_MATCH,
 )
+
+
+@dataclass(frozen=True)
+class DMXBin:
+    """One DMX bin normalized onto the run's relative-time axis."""
+
+    label: str
+    dmx_value: float
+    dmx_sigma: float
+    dmxr1_mjd: float
+    dmxr2_mjd: float
+    center_time_sec: float
+    start_time_sec: float
+    end_time_sec: float
+
+
+DMXMetadata = tuple[DMXBin, ...]
+
+
+_DMX_PARAM_RE = re.compile(DMX_PARAM_RE_MATCH)
 
 
 def normalize_system_tag(value: str) -> str:
@@ -41,6 +65,89 @@ def load_tempopulsar(parfile: str, timfile: str, **t2_kwargs) -> object:
             "libstempo is required to load real pulsar data files."
         ) from exc
     return t2.tempopulsar(parfile=parfile, timfile=timfile, dofit=False, **t2_kwargs)
+
+
+def parse_dmx_metadata_from_parfile(
+    parfile: str | Path,
+    *,
+    reference_mjd: float,
+) -> DMXMetadata | None:
+    """Parse DMX bins from a parfile and align them to the run's time origin."""
+
+    grouped: dict[str, dict[str, float]] = {}
+    for lineno, raw_line in enumerate(Path(parfile).read_text().splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        fields = line.split()
+        match = _DMX_PARAM_RE.match(fields[0])
+        if match is None:
+            continue
+
+        kind, suffix = match.groups()
+        if kind == "DMX":
+            if len(fields) < 4:
+                raise ValueError(
+                    f"DMX parameter '{fields[0]}' on line {lineno} is missing its uncertainty."
+                )
+            value = float(fields[1])
+            sigma = float(fields[3])
+            if not np.isfinite(sigma) or sigma <= 0.0:
+                raise ValueError(
+                    f"DMX parameter '{fields[0]}' on line {lineno} requires a positive finite uncertainty."
+                )
+            grouped.setdefault(suffix, {})["dmx_value"] = value
+            grouped[suffix]["dmx_sigma"] = sigma
+            continue
+
+        if len(fields) < 2:
+            raise ValueError(
+                f"DMX boundary parameter '{fields[0]}' on line {lineno} is missing its value."
+            )
+        key = "dmxr1_mjd" if kind == "DMXR1" else "dmxr2_mjd"
+        grouped.setdefault(suffix, {})[key] = float(fields[1])
+
+    if not grouped:
+        return None
+
+    bins: list[DMXBin] = []
+    required_keys = ("dmx_value", "dmx_sigma", "dmxr1_mjd", "dmxr2_mjd")
+    ref = float(reference_mjd)
+    for suffix in sorted(grouped):
+        payload = grouped[suffix]
+        missing = [key for key in required_keys if key not in payload]
+        if missing:
+            raise ValueError(
+                f"DMX bin '{suffix}' in {parfile} is incomplete; missing {missing}."
+            )
+
+        start_mjd = float(payload["dmxr1_mjd"])
+        end_mjd = float(payload["dmxr2_mjd"])
+        if (
+            not np.isfinite(start_mjd)
+            or not np.isfinite(end_mjd)
+            or end_mjd < start_mjd
+        ):
+            raise ValueError(
+                f"DMX bin '{suffix}' in {parfile} has invalid DMXR1/DMXR2 bounds."
+            )
+
+        start_sec = (start_mjd - ref) * DAY_TO_SECONDS
+        end_sec = (end_mjd - ref) * DAY_TO_SECONDS
+        bins.append(
+            DMXBin(
+                label=suffix,
+                dmx_value=float(payload["dmx_value"]),
+                dmx_sigma=float(payload["dmx_sigma"]),
+                dmxr1_mjd=start_mjd,
+                dmxr2_mjd=end_mjd,
+                center_time_sec=0.5 * (start_sec + end_sec),
+                start_time_sec=start_sec,
+                end_time_sec=end_sec,
+            )
+        )
+    return tuple(bins)
 
 
 def _extract_sorted_base_toa_arrays(

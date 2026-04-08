@@ -19,6 +19,8 @@ DEFAULT_SYSTEM_TAG_FLAGS: tuple[str, ...] = ("group", "f")
 WIDEBAND_SYSTEM_TAG_FLAGS: tuple[str, ...] = ("f", "group")
 # DM measurement flags for wideband data
 WIDEBAND_DM_FLAG = ("pp_dm", "pp_dme")
+# Regular expression pattern for matching DMX
+DMX_PARAM_RE_MATCH = r"^(DMX|DMXR1|DMXR2)_(\d{4})$"
 
 # Default gap threshold for segmenting pulsar time series data for multi-channel DM estimation.
 DEFAULT_GAP_THRESHOLD_SEC = 180.0

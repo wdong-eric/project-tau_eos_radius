@@ -9,9 +9,11 @@ from timkf.constants import (
 )
 from timkf import NP_LONGDOUBLE_TYPE
 from .toa_preprocessing import (
+    DMXMetadata,
     _extract_sorted_base_toa_arrays,
     _prepare_sorted_toa_inputs,
     load_tempopulsar,
+    parse_dmx_metadata_from_parfile,
 )
 
 
@@ -39,6 +41,7 @@ class NarrowbandTOAPayload:
     omgc_dot_par: float
     psr: object | None
     gap_threshold_sec: float
+    dmx_metadata: DMXMetadata | None = None
     phase_unit: Literal["radian"] = "radian"
     data_mode: Literal["nb"] = "nb"
 
@@ -142,6 +145,7 @@ def extract_narrowband_sorted_toa_arrays_from_psr(
     )
     return {
         "times_toa_sec": arrays["times_toa_sec"],
+        "first_toa_mjd": float(arrays["pets_mjd"][0]),
         "phase_pn_rad": arrays["phase_pn_rad"],
         "phase_tempo_resid_rad": arrays["phase_tempo_resid_rad"],
         "var_phase_rad2": arrays["var_phase_rad2"],
@@ -164,6 +168,7 @@ def build_narrowband_payload_from_toas(
     omgc_dot_par,
     psr=None,
     gap_threshold_sec: float = DEFAULT_GAP_THRESHOLD_SEC,
+    dmx_metadata: DMXMetadata | None = None,
     raw_system_tag_toa=None,
     system_tag_toa=None,
     data_mode: str = "nb",
@@ -240,6 +245,7 @@ def build_narrowband_payload_from_toas(
         omgc_dot_par=float(omgc_dot_par),
         psr=psr,
         gap_threshold_sec=float(gap_threshold_sec),
+        dmx_metadata=dmx_metadata,
         data_mode=data_mode,
     )
 
@@ -251,6 +257,7 @@ def load_narrowband(
     system_tag_flags: tuple[str, ...] = DEFAULT_SYSTEM_TAG_FLAGS,
     gap_threshold_sec: float = DEFAULT_GAP_THRESHOLD_SEC,
     force_global_system_tag: bool = False,
+    dmx_parfile: str | None = None,
 ) -> NarrowbandTOAPayload:
     """Load real narrowband TOAs into an epoch-local payload."""
     psr = load_tempopulsar(parfile=parfile, timfile=timfile)
@@ -258,6 +265,10 @@ def load_narrowband(
         psr=psr,
         system_tag_flags=system_tag_flags,
         force_global_system_tag=force_global_system_tag,
+    )
+    dmx_metadata = parse_dmx_metadata_from_parfile(
+        dmx_parfile if dmx_parfile is not None else parfile,
+        reference_mjd=float(arrays["first_toa_mjd"]),
     )
     return build_narrowband_payload_from_toas(
         times_toa_sec=arrays["times_toa_sec"],
@@ -269,6 +280,7 @@ def load_narrowband(
         omgc_dot_par=arrays["omgc_dot_par"],
         psr=psr,
         gap_threshold_sec=gap_threshold_sec,
+        dmx_metadata=dmx_metadata,
         raw_system_tag_toa=arrays["raw_system_tag_toa"],
         system_tag_toa=arrays.get("system_tag_toa"),
         force_global_system_tag=force_global_system_tag,

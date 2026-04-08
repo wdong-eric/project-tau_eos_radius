@@ -12,6 +12,7 @@ class PipelineCLI:
     # Map CLI argument names to (section, key, cast_type)
     CONFIG_MAPPABLES: dict[str, tuple[str, str, type]] = {
         "parfile": ("data_spec", "parfile", str),
+        "dmx_parfile": ("data_spec", "dmx_parfile", str),
         "timfile": ("data_spec", "timfile", str),
         "data_mode": ("data_spec", "data_mode", str),
         "dm_process": ("data_spec", "dm_process", str),
@@ -89,6 +90,15 @@ class PipelineCLI:
             type=str,
             default=None,
             help="Path to the parameter par file (required on first run per target).",
+        )
+        common.add_argument(
+            "--dmx_parfile",
+            type=str,
+            default=None,
+            help=(
+                "Optional path to a DMX-bearing par file used only for DMX metadata "
+                "parsing. Defaults to --parfile."
+            ),
         )
         common.add_argument(
             "--timfile",
@@ -301,6 +311,8 @@ class PipelineCLI:
 
         if not Path(args.parfile).expanduser().exists():
             raise FileNotFoundError(f"Par file not found: {args.parfile}")
+        if args.dmx_parfile is not None and not Path(args.dmx_parfile).expanduser().exists():
+            raise FileNotFoundError(f"DMX par file not found: {args.dmx_parfile}")
         if not Path(args.timfile).expanduser().exists():
             raise FileNotFoundError(f"Tim file not found: {args.timfile}")
 
