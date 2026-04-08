@@ -86,8 +86,6 @@ class JaxTwoComponentPhaseWithDM:
         d_omgc0 = self.dtype(d_omgc0)
         d_omgs0 = self.dtype(d_omgs0)
         d_dm0 = self.dtype(d_dm0)
-        d_omgc0 = self.dtype(d_omgc0)
-        d_omgs0 = self.dtype(d_omgs0)
         beta_MHz = self.dtype(beta_MHz)
 
         phase_cov_arr = asarray(measurement_R, dtype=self.dtype)
@@ -125,6 +123,7 @@ class JaxTwoComponentPhaseWithDM:
         return 0.5 * Qdm * tau_dm * (-expm1(-2.0 * dt_pos / tau_dm))
 
     def _construct_dm_torques_B(self, dts, tau_dm=None):
+        # del tau_dm since currently we don't have a model driving DM, but we keep the argument for potential future use
         dts = asarray(dts, dtype=self.dtype)
         return zeros(dts.shape, dtype=self.dtype)
 

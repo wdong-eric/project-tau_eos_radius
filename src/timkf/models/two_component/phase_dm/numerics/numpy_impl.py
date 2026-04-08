@@ -74,8 +74,6 @@ class NumpyTwoComponentPhaseWithDM:
         d_omgc0 = NP_LONGDOUBLE_TYPE(d_omgc0)
         d_omgs0 = NP_LONGDOUBLE_TYPE(d_omgs0)
         d_dm0 = NP_LONGDOUBLE_TYPE(d_dm0)
-        d_omgc0 = NP_LONGDOUBLE_TYPE(d_omgc0)
-        d_omgs0 = NP_LONGDOUBLE_TYPE(d_omgs0)
 
         phase_cov_arr = np.asarray(measurement_R, dtype=self.dtype)
         if phase_cov_arr.ndim == 0:

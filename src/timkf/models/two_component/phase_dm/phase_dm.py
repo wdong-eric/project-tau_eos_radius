@@ -24,6 +24,10 @@ class TwoComponentPhaseModelWithDM:
     """
 
     N_STATES = 5
+    _NUMERIC_BACKENDS = {
+        "numpy": (NumpyTwoComponentPhaseWithDM, np.float64, np.asarray),
+        "jax": (JaxTwoComponentPhaseWithDM, jnp.float64, jnp.asarray),
+    }
 
     def __init__(
         self,
@@ -56,6 +60,11 @@ class TwoComponentPhaseModelWithDM:
         self.data_mode = data_mode
 
         nu_ready = as_epoch_vectors(nu_ep_MHz)
+        cache_kwargs = {
+            "omega_ref": self.omega_ref,
+            "n_states": self.n_states,
+            "backend": self.numeric_impl,
+        }
         if data_mode == "nb":
             # Normalize ragged epoch inputs once so the padded builder can assume
             # list-of-vectors semantics regardless of how the caller packaged them.
@@ -70,9 +79,7 @@ class TwoComponentPhaseModelWithDM:
                 noise_ready,
                 nu_ready,
                 system_tag_by_epoch,
-                omega_ref=self.omega_ref,
-                n_states=self.n_states,
-                backend=self.numeric_impl,
+                **cache_kwargs,
             )
         else:
             obs_padded_cache = prepare_phase_dm_observation_padded_cache_wb(
@@ -82,9 +89,7 @@ class TwoComponentPhaseModelWithDM:
                 meas_cov_diag[:, 1],  # DM variances only
                 nu_ready,
                 system_tag_by_epoch,
-                omega_ref=self.omega_ref,
-                n_states=self.n_states,
-                backend=self.numeric_impl,
+                **cache_kwargs,
             )
         if obs_padded_cache.y_padded.shape[0] != self.n_obs:
             raise ValueError("Observation template must match the number of time steps")
@@ -95,18 +100,15 @@ class TwoComponentPhaseModelWithDM:
 
     def _configure_numeric_backend(self, numeric_impl: str) -> None:
         self.numeric_impl = numeric_impl
-        if self.numeric_impl == "numpy":
-            self.impl = NumpyTwoComponentPhaseWithDM()
-            self.op_dtype = np.float64
-            self.asarray = np.asarray
-        elif self.numeric_impl == "jax":
-            self.impl = JaxTwoComponentPhaseWithDM()
-            self.op_dtype = jnp.float64
-            self.asarray = jnp.asarray
-        else:
+        try:
+            impl_type, op_dtype, asarray = self._NUMERIC_BACKENDS[self.numeric_impl]
+        except KeyError as exc:
             raise ValueError(
                 "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy', 'jax'}"
-            )
+            ) from exc
+        self.impl = impl_type()
+        self.op_dtype = op_dtype
+        self.asarray = asarray
 
     def _resolve_tau_dm(self, params: dict):
         tau_dm = params.get("tau_dm")
@@ -133,9 +135,10 @@ class TwoComponentPhaseModelWithDM:
 
     def build_efac_equad_jitter_vectors(self, params: dict):
         xp = jnp if self.numeric_impl == "jax" else np
+        is_wideband = self.data_mode == "wb"
         efac_vec = xp.ones_like(self._obs_padded_cache.var_padded, dtype=xp.float64)
         equad_vec = xp.zeros_like(self._obs_padded_cache.var_padded, dtype=xp.float64)
-        if self.data_mode == "wb":
+        if is_wideband:
             jitter_vec = None
         else:
             jitter_vec = xp.zeros_like(
@@ -172,7 +175,7 @@ class TwoComponentPhaseModelWithDM:
                 ),
                 equad_vec,
             )
-            if self.data_mode == "wb":
+            if is_wideband:
                 efac_vec = xp.where(
                     epoch_sys_and_dm_mask,
                     xp.asarray(
@@ -189,7 +192,7 @@ class TwoComponentPhaseModelWithDM:
                     ),
                     equad_vec,
                 )
-            if self.data_mode == "nb":
+            if not is_wideband:
                 jitter_vec = xp.where(
                     epoch_sys_and_phase_mask,
                     xp.asarray(params[f"jitter_{system_tag}"], dtype=xp.float64),
