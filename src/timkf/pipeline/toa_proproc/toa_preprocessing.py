@@ -86,6 +86,7 @@ def parse_dmx_metadata_from_parfile(
             continue
 
         kind, suffix = match.groups()
+        slot = grouped.setdefault(suffix, {})
         if kind == "DMX":
             if len(fields) < 4:
                 raise ValueError(
@@ -97,8 +98,8 @@ def parse_dmx_metadata_from_parfile(
                 raise ValueError(
                     f"DMX parameter '{fields[0]}' on line {lineno} requires a positive finite uncertainty."
                 )
-            grouped.setdefault(suffix, {})["dmx_value"] = value
-            grouped[suffix]["dmx_sigma"] = sigma
+            slot["dmx_value"] = value
+            slot["dmx_sigma"] = sigma
             continue
 
         if len(fields) < 2:
@@ -106,7 +107,7 @@ def parse_dmx_metadata_from_parfile(
                 f"DMX boundary parameter '{fields[0]}' on line {lineno} is missing its value."
             )
         key = "dmxr1_mjd" if kind == "DMXR1" else "dmxr2_mjd"
-        grouped.setdefault(suffix, {})[key] = float(fields[1])
+        slot[key] = float(fields[1])
 
     if not grouped:
         return None
@@ -212,14 +213,14 @@ def _extract_sorted_base_toa_arrays(
 
     return {
         "sort_index": np.asarray(isort, dtype=np.int32),
-        "pets_mjd": np.asarray(pets, dtype=NP_LONGDOUBLE_TYPE),
-        "times_toa_sec": np.asarray(times_toa, dtype=NP_LONGDOUBLE_TYPE),
-        "phase_pn_rad": np.asarray(phase_pn, dtype=NP_LONGDOUBLE_TYPE),
-        "phase_tempo_resid_rad": np.asarray(phase_res, dtype=NP_LONGDOUBLE_TYPE),
-        "var_phase_rad2": np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE),
-        "freq_mhz": np.asarray(freq_mhz, dtype=NP_LONGDOUBLE_TYPE),
-        "raw_system_tag_toa": np.asarray(raw_system_tag, dtype=object),
-        "system_tag_toa": np.asarray(system_tag, dtype=object),
+        "pets_mjd": pets,
+        "times_toa_sec": times_toa,
+        "phase_pn_rad": phase_pn,
+        "phase_tempo_resid_rad": phase_res,
+        "var_phase_rad2": var_phase,
+        "freq_mhz": freq_mhz,
+        "raw_system_tag_toa": raw_system_tag,
+        "system_tag_toa": system_tag,
         "omgc0_par": float(f_0_at_all_toas[0] * (2 * np.pi)),
         "omgc_dot_par": float(f_dot * (2 * np.pi)),
     }
@@ -250,7 +251,7 @@ def _extract_required_flagvals(
             f"Wideband mode requires TOA flag '{flag_name}' for every TOA."
         )
     try:
-        out = np.asarray([float(v) for v in arr], dtype=NP_LONGDOUBLE_TYPE)
+        out = np.asarray(arr, dtype=NP_LONGDOUBLE_TYPE)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             f"Wideband mode requires numeric TOA flag '{flag_name}' for every TOA."
@@ -370,7 +371,7 @@ def _normalize_sorted_system_tags(
 
 
 def _ordered_system_tags(system_tag: np.ndarray) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(str(v) for v in system_tag.tolist()).keys())
+    return tuple(dict.fromkeys(str(v) for v in system_tag.tolist()))
 
 
 def _prepare_sorted_toa_inputs(
@@ -420,13 +421,10 @@ def _prepare_sorted_toa_inputs(
         error_message=system_tag_length_message,
         force_global_system_tag=force_global_system_tag,
     )
-
-    out: dict[str, np.ndarray | tuple[str, ...]] = {
+    return {
         "times": times,
         "raw_system_tag": raw_system_tag,
         "system_tag": system_tag,
         "system_tags_unique": _ordered_system_tags(system_tag),
+        **{name: arr[isort] for name, arr in coerced.items()},
     }
-    for name, arr in coerced.items():
-        out[name] = arr[isort]
-    return out

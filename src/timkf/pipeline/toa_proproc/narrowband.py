@@ -78,10 +78,9 @@ def _ragged_by_epoch(
     arr = np.asarray(values)
     eid = np.asarray(epoch_id, dtype=np.int32)
     n_epoch = int(eid.max()) + 1
-    out: list[np.ndarray] = []
-    for e in range(n_epoch):
-        out.append(np.asarray(arr[eid == e], dtype=dtype).reshape(-1))
-    return tuple(out)
+    return tuple(
+        np.asarray(arr[eid == e], dtype=dtype).reshape(-1) for e in range(n_epoch)
+    )
 
 
 def assign_epoch_ids_gap(
@@ -95,11 +94,7 @@ def assign_epoch_ids_gap(
         raise ValueError("gap_threshold_sec must be positive")
 
     epoch_id = np.zeros(times.shape[0], dtype=np.int32)
-    current = 0
-    for i in range(1, times.shape[0]):
-        if (times[i] - times[i - 1]) > float(gap_threshold_sec):
-            current += 1
-        epoch_id[i] = current
+    epoch_id[1:] = np.cumsum(np.diff(times) > float(gap_threshold_sec), dtype=np.int32)
     return epoch_id
 
 
@@ -198,12 +193,12 @@ def build_narrowband_payload_from_toas(
         system_tag_length_message="system_tag_toa must have the same length as TOA arrays",
         force_global_system_tag=force_global_system_tag,
     )
-    times = np.asarray(prepared["times"], dtype=NP_LONGDOUBLE_TYPE)
-    phase_pn = np.asarray(prepared["phase_pn"], dtype=NP_LONGDOUBLE_TYPE)
-    phase_res = np.asarray(prepared["phase_res"], dtype=NP_LONGDOUBLE_TYPE)
-    var = np.asarray(prepared["var"], dtype=NP_LONGDOUBLE_TYPE)
-    nu = np.asarray(prepared["nu"], dtype=NP_LONGDOUBLE_TYPE)
-    system_tag = np.asarray(prepared["system_tag"], dtype=object)
+    times = prepared["times"]
+    phase_pn = prepared["phase_pn"]
+    phase_res = prepared["phase_res"]
+    var = prepared["var"]
+    nu = prepared["nu"]
+    system_tag = prepared["system_tag"]
 
     epoch_id = assign_epoch_ids_gap(times, gap_threshold_sec=float(gap_threshold_sec))
     # Narrowband keeps the historical "epoch of channels" abstraction because each
@@ -214,33 +209,22 @@ def build_narrowband_payload_from_toas(
     phase_res_by_epoch = _ragged_by_epoch(phase_res, epoch_id)
     var_by_epoch = _ragged_by_epoch(var, epoch_id)
     nu_by_epoch = _ragged_by_epoch(nu, epoch_id)
-    system_tag_by_epoch = tuple(
-        np.asarray(v, dtype=object).reshape(-1)
-        for v in _ragged_by_epoch(system_tag, epoch_id, dtype=object)
-    )
-    system_tags_unique = tuple(prepared["system_tags_unique"])
-
+    system_tag_by_epoch = _ragged_by_epoch(system_tag, epoch_id, dtype=object)
     return NarrowbandTOAPayload(
-        times_toa=np.asarray(times, dtype=NP_LONGDOUBLE_TYPE),
-        phase_pn=np.asarray(phase_pn, dtype=NP_LONGDOUBLE_TYPE),
-        phase_tempo_resid=np.asarray(phase_res, dtype=NP_LONGDOUBLE_TYPE),
-        var_phase=np.asarray(var, dtype=NP_LONGDOUBLE_TYPE),
-        freq_mhz=np.asarray(nu, dtype=NP_LONGDOUBLE_TYPE),
-        epoch_id=np.asarray(epoch_id, dtype=np.int32),
-        system_tag=np.asarray(system_tag, dtype=object),
-        times_epoch=np.asarray(times_epoch, dtype=NP_LONGDOUBLE_TYPE),
-        phase_pn_by_epoch=tuple(
-            np.asarray(v, dtype=NP_LONGDOUBLE_TYPE) for v in phase_pn_by_epoch
-        ),
-        phase_tempo_resid_by_epoch=tuple(
-            np.asarray(v, dtype=NP_LONGDOUBLE_TYPE) for v in phase_res_by_epoch
-        ),
-        var_by_epoch=tuple(
-            np.asarray(v, dtype=NP_LONGDOUBLE_TYPE) for v in var_by_epoch
-        ),
-        nu_by_epoch=tuple(np.asarray(v, dtype=NP_LONGDOUBLE_TYPE) for v in nu_by_epoch),
+        times_toa=times,
+        phase_pn=phase_pn,
+        phase_tempo_resid=phase_res,
+        var_phase=var,
+        freq_mhz=nu,
+        epoch_id=epoch_id,
+        system_tag=system_tag,
+        times_epoch=times_epoch,
+        phase_pn_by_epoch=phase_pn_by_epoch,
+        phase_tempo_resid_by_epoch=phase_res_by_epoch,
+        var_by_epoch=var_by_epoch,
+        nu_by_epoch=nu_by_epoch,
         system_tag_by_epoch=system_tag_by_epoch,
-        system_tags_unique=system_tags_unique,
+        system_tags_unique=tuple(prepared["system_tags_unique"]),
         omgc0_par=float(omgc0_par),
         omgc_dot_par=float(omgc_dot_par),
         psr=psr,

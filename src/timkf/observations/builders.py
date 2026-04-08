@@ -23,7 +23,7 @@ def as_epoch_vectors(values, dtype=NP_LONGDOUBLE_TYPE) -> list[np.ndarray]:
 
     arr = np.asarray(values, dtype=dtype)
     if arr.ndim == 1:
-        return [np.asarray([v], dtype=dtype) for v in arr]
+        return [arr[idx : idx + 1].copy() for idx in range(arr.shape[0])]
     if arr.ndim == 2:
         return [arr[idx].reshape(-1) for idx in range(arr.shape[0])]
     raise ValueError(f"Expected 1D/2D array or list-of-arrays, got shape {arr.shape}")
@@ -41,13 +41,14 @@ def _broadcast_epoch_vectors(
         # Allow one scalar per epoch to stand in for "same value on every row"
         # while still rejecting accidental mismatched vector lengths.
         if vec.size == 1 and target.size > 1:
-            out.append(np.full(target.shape, vec.reshape(-1)[0], dtype=dtype))
-            continue
+            vec = np.full(target.shape, vec.reshape(-1)[0], dtype=dtype)
+        else:
+            vec = vec.astype(dtype, copy=False)
         if vec.shape != target.shape:
             raise ValueError(
                 f"Epoch {idx}: expected shape {target.shape}, got {vec.shape}"
             )
-        out.append(vec.astype(dtype, copy=False))
+        out.append(vec)
     return out
 
 
@@ -87,7 +88,7 @@ def _encode_system_vectors(
                 raise ValueError("System tags must be explicit and non-empty.")
             ordered.setdefault(key, None)
     # Preserve first-seen order so parameter names stay stable across repeated loads.
-    system_tags_unique = tuple(ordered.keys())
+    system_tags_unique = tuple(ordered)
     return system_tags_unique, {key: idx for idx, key in enumerate(system_tags_unique)}
 
 
@@ -154,7 +155,7 @@ def _finalize_padded_cache(
         n_states=int(n_states),
         mask_outer=mask_padded_xp[:, :, None] * mask_padded_xp[:, None, :],
         eye_m=xp.eye(m, dtype=xp.float64),
-        pad_diag=PADDED_R_DIAG,
+        pad_diag=xp.asarray(PADDED_R_DIAG, dtype=xp.float64),
         backend=backend,
     )
 
@@ -325,7 +326,7 @@ def materialize_R_padded(
     equad,
     jitter=None,
 ):
-    xp = jnp if cache.backend == "jax" else np
+    xp = _get_backend_namespace(cache.backend)
     efac_sq = xp.asarray(efac, dtype=xp.float64) ** 2
     equad_sq = xp.asarray(equad, dtype=xp.float64) ** 2
     jitter_sq = (
@@ -337,9 +338,7 @@ def materialize_R_padded(
         jitter_sq = jitter_sq[:, :, None]
 
     valid_diag = (cache.var_padded + equad_sq) * efac_sq
-    r_diag = valid_diag * cache.mask_padded + (1.0 - cache.mask_padded) * xp.asarray(
-        cache.pad_diag, dtype=xp.float64
-    )
+    r_diag = valid_diag * cache.mask_padded + (1.0 - cache.mask_padded) * cache.pad_diag
     R_padded = r_diag[:, :, None] * cache.eye_m[None, :, :]
     # add jitter. Note jitter_sq=0.0 if jitter is None
     R_padded = R_padded + jitter_sq * cache.mask_outer
@@ -350,15 +349,19 @@ def unpack_padded_epochs(values, obs_dim_by_epoch) -> list[np.ndarray]:
     """Recover per-epoch valid slices from a padded tensor."""
     arr = np.asarray(values)
     dims = np.asarray(obs_dim_by_epoch, dtype=np.int32)
-    out: list[np.ndarray] = []
-    for epoch, m_t in enumerate(dims):
-        if arr.ndim == 2:
-            out.append(np.asarray(arr[epoch, :m_t], dtype=NP_LONGDOUBLE_TYPE))
-        elif arr.ndim == 3:
-            if arr.shape[1] == arr.shape[2]:
-                out.append(np.asarray(arr[epoch, :m_t, :m_t], dtype=NP_LONGDOUBLE_TYPE))
-            else:
-                out.append(np.asarray(arr[epoch, :m_t, :], dtype=NP_LONGDOUBLE_TYPE))
-        else:
-            raise ValueError(f"Expected 2D or 3D padded tensor, got ndim={arr.ndim}")
-    return out
+    if arr.ndim == 2:
+        return [
+            np.asarray(arr[epoch, :m_t], dtype=NP_LONGDOUBLE_TYPE)
+            for epoch, m_t in enumerate(dims)
+        ]
+    if arr.ndim == 3:
+        if arr.shape[1] == arr.shape[2]:
+            return [
+                np.asarray(arr[epoch, :m_t, :m_t], dtype=NP_LONGDOUBLE_TYPE)
+                for epoch, m_t in enumerate(dims)
+            ]
+        return [
+            np.asarray(arr[epoch, :m_t, :], dtype=NP_LONGDOUBLE_TYPE)
+            for epoch, m_t in enumerate(dims)
+        ]
+    raise ValueError(f"Expected 2D or 3D padded tensor, got ndim={arr.ndim}")

@@ -36,7 +36,7 @@ def extract_wideband_sorted_toa_arrays_from_psr(
         raise ValueError(
             f"Wideband mode requires finite '{WIDEBAND_DM_FLAG[0]}' values for every TOA."
         )
-    if not np.all(np.isfinite(pp_dme)) or np.any(pp_dme <= 0):
+    if not np.all(np.isfinite(pp_dme) & (pp_dme > 0)):
         raise ValueError(
             f"Wideband mode requires positive finite '{WIDEBAND_DM_FLAG[1]}' values for every TOA."
         )
@@ -132,22 +132,14 @@ def build_wideband_payload_from_toas(
         system_tag_length_message="system_tag_toa must have the same length as wideband TOA arrays",
         force_global_system_tag=force_global_system_tag,
     )
-    times = np.asarray(prepared["times"], dtype=NP_LONGDOUBLE_TYPE)
-    phase_res = np.asarray(prepared["phase_res"], dtype=NP_LONGDOUBLE_TYPE)
-    var_phase = np.asarray(prepared["var_phase"], dtype=NP_LONGDOUBLE_TYPE)
-    dm = np.asarray(prepared["dm"], dtype=NP_LONGDOUBLE_TYPE)
-    dm_var = np.asarray(prepared["dm_var"], dtype=NP_LONGDOUBLE_TYPE)
-    nu = np.asarray(prepared["nu"], dtype=NP_LONGDOUBLE_TYPE)
-    system_tag = np.asarray(prepared["system_tag"], dtype=object)
-
     return WidebandTOAPayload(
-        times_toa=np.asarray(times, dtype=NP_LONGDOUBLE_TYPE),
-        phase_tempo_resid=np.asarray(phase_res, dtype=NP_LONGDOUBLE_TYPE),
-        var_phase=np.asarray(var_phase, dtype=NP_LONGDOUBLE_TYPE),
-        dm_residual=np.asarray(dm, dtype=NP_LONGDOUBLE_TYPE),
-        var_dm=np.asarray(dm_var, dtype=NP_LONGDOUBLE_TYPE),
-        freq_mhz=np.asarray(nu, dtype=NP_LONGDOUBLE_TYPE),
-        system_tag=np.asarray(system_tag, dtype=object),
+        times_toa=prepared["times"],
+        phase_tempo_resid=prepared["phase_res"],
+        var_phase=prepared["var_phase"],
+        dm_residual=prepared["dm"],
+        var_dm=prepared["dm_var"],
+        freq_mhz=prepared["nu"],
+        system_tag=prepared["system_tag"],
         system_tags_unique=tuple(prepared["system_tags_unique"]),
         omgc0_par=float(omgc0_par),
         omgc_dot_par=float(omgc_dot_par),
