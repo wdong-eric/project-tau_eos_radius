@@ -15,12 +15,8 @@ class NumpyKalmanFilterBasics:
 
         self.op_dtype = NP_LONGDOUBLE_TYPE  # operation dtype for numpy
         self.store_dtype = np.float64
-        self.predict = self._predict_numpyType
-        self.update = self._update_numpyType
 
-    def _predict_numpyType(
-        self, x: np.array, P: np.array, F: np.array, B: np.array, Q: np.array
-    ):
+    def predict(self, x: np.array, P: np.array, F: np.array, B: np.array, Q: np.array):
         """
         Kalman filter prediction step.
 
@@ -48,7 +44,7 @@ class NumpyKalmanFilterBasics:
         P_predict = F @ P @ F.T + Q
         return x_predict, P_predict
 
-    def _update_numpyType(
+    def update(
         self,
         xp: np.array,
         Pp: np.ndarray,
@@ -102,3 +98,33 @@ class NumpyKalmanFilterBasics:
             + dim_y * np.log(2 * np.pi)
         )
         return log_like
+
+    def run_skf(self, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+        x = x0.copy()
+        P = P0.copy()
+        n_steps = int(np.asarray(ys).shape[0]) - 1
+        n_states = int(np.asarray(Hs[0]).shape[-1])
+
+        lls = np.zeros(n_steps, dtype=self.store_dtype)
+        x_f = np.zeros((n_steps, n_states), dtype=self.store_dtype)
+        x_p = np.zeros((n_steps, n_states), dtype=self.store_dtype)
+        P_f = np.zeros((n_steps, n_states, n_states), dtype=self.store_dtype)
+        P_p = np.zeros((n_steps, n_states, n_states), dtype=self.store_dtype)
+        residuals: list[np.ndarray] = []
+        Ss: list[np.ndarray] = []
+        Ks: list[np.ndarray] = []
+
+        for t in range(n_steps):
+            xp, Pp = self.predict(x, P, Fs[t], Bs[t], Qs[t])
+            x, P, ll, (res, S, K) = self.update(xp, Pp, ys[t + 1], Hs[t + 1], Rs[t + 1])
+
+            lls[t] = np.asarray(ll, dtype=self.store_dtype)
+            x_f[t] = np.asarray(x).reshape(n_states)
+            P_f[t] = np.asarray(P).reshape((n_states, n_states))
+            x_p[t] = np.asarray(xp).reshape(n_states)
+            P_p[t] = np.asarray(Pp).reshape((n_states, n_states))
+            residuals.append(np.asarray(res))
+            Ss.append(np.asarray(S))
+            Ks.append(np.asarray(K))
+
+        return lls, x_f, P_f, x_p, P_p, residuals, Ss, Ks

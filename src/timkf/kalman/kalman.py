@@ -61,6 +61,7 @@ class KalmanFilterStandard:
         "numpy": (NP_LONGDOUBLE_TYPE, np.asarray, NumpyKalmanFilterBasics),
         "jax": (jnp.float64, jnp.asarray, JaxKalmanFilterBasics),
     }
+    _ATTRS_TO_SET_DEVICE = ("F", "B", "Q", "x0", "P0", "y", "H", "R")
     AVAILABLE_NUMERIC_IMPLS = list(_NUMERIC_BACKENDS)
 
     def __init__(self, prepared: PreparedKFInputs):
@@ -111,7 +112,9 @@ class KalmanFilterStandard:
         )
 
     def _set_backend(self) -> None:
-        self._kf = self._kf_backend_type(self.n_states)
+        self._kf: JaxKalmanFilterBasics | NumpyKalmanFilterBasics = (
+            self._kf_backend_type(self.n_states)
+        )
         self.store_dtype = self._kf.store_dtype
         self.predict = self._kf.predict
         self.update = self._kf.update
@@ -119,147 +122,87 @@ class KalmanFilterStandard:
     def _cast_array(self, values):
         return self._array_cast(values, dtype=self.op_dtype)
 
-    def get_likelihood(self, loglikelihood_burn: int = 0):
-        if self.numeric_impl == "jax":
-            return self._run_jaxscan_likelihood_only(
-                loglikelihood_burn=loglikelihood_burn
-            )
-        results = self.run()
-        ll_sum = np.sum(np.asarray(results.loglike)[loglikelihood_burn:])
+    def get_likelihood(self, loglike_burn: int = 0, *, use_pkf: bool = False):
+        if use_pkf:
+            return self._run_pkf_likelihood_only(loglike_burn=loglike_burn)
+        results = self.run_skf()
+        ll_sum = np.sum(np.asarray(results.loglike)[loglike_burn:])
         return self.op_dtype(ll_sum)
 
-    def get_likelihood_jaxscan(self, loglikelihood_burn: int = 0):
-        if self.numeric_impl != "jax":
-            raise RuntimeError("get_likelihood_jaxscan requires numeric_impl='jax'")
-        return self._run_jaxscan_likelihood_only(loglikelihood_burn=loglikelihood_burn)
-
     def get_states(self) -> KFResult:
-        return self.run()
+        return self.run_skf()
 
-    def run(self) -> KFResult:
-        x = self.x0.copy()
-        P = self.P0.copy()
-        n_steps = self.n_obs - 1
-
-        lls = np.zeros(n_steps, dtype=self.store_dtype)
-        x_f = np.zeros((n_steps, self.n_states), dtype=self.store_dtype)
-        x_p = np.zeros((n_steps, self.n_states), dtype=self.store_dtype)
-        P_f = np.zeros((n_steps, self.n_states, self.n_states), dtype=self.store_dtype)
-        P_p = np.zeros((n_steps, self.n_states, self.n_states), dtype=self.store_dtype)
-        residuals: list[np.ndarray] = []
-        Ss: list[np.ndarray] = []
-        Ks: list[np.ndarray] = []
-
-        for t in range(n_steps):
-            xp, Pp = self.predict(x, P, self.F[t], self.B[t], self.Q[t])
-            x, P, ll, (res, S, K) = self.update(
-                xp,
-                Pp,
-                self.y[t + 1],
-                self.H[t + 1],
-                self.R[t + 1],
-            )
-
-            lls[t] = np.asarray(ll, dtype=self.store_dtype)
-            x_f[t] = np.asarray(x).reshape(self.n_states)
-            P_f[t] = np.asarray(P).reshape((self.n_states, self.n_states))
-            x_p[t] = np.asarray(xp).reshape(self.n_states)
-            P_p[t] = np.asarray(Pp).reshape((self.n_states, self.n_states))
-            residuals.append(np.asarray(res))
-            Ss.append(np.asarray(S))
-            Ks.append(np.asarray(K))
-
+    def run_skf(self) -> KFResult:
+        kf_results = self._kf.run_skf(
+            Fs=self.F,
+            Bs=self.B,
+            Hs=self.H,
+            Qs=self.Q,
+            Rs=self.R,
+            ys=self.y,
+            x0=self.x0,
+            P0=self.P0,
+        )
+        if self.numeric_impl == "jax":
+            lls, x_filts, P_filts, x_preds, P_preds = kf_results
+            residual, S_hphr, K_gain = None, None, None
+        else:
+            lls, x_filts, P_filts, x_preds, P_preds, residual, S_hphr, K_gain = kf_results
         return KFResult(
             loglike=lls,
-            x_filt=x_f,
-            P_filt=P_f,
-            x_pred=x_p,
-            P_pred=P_p,
-            residual=residuals,
-            S_hphr=Ss,
-            K_gain=Ks,
+            x_filt=x_filts,
+            P_filt=P_filts,
+            x_pred=x_preds,
+            P_pred=P_preds,
+            residual=residual,
+            S_hphr=S_hphr,
+            K_gain=K_gain,
         )
 
-    def run_jaxscan(self):
-        if self.numeric_impl != "jax":
-            raise RuntimeError("run_jaxscan requires numeric_impl='jax'")
-
-        def step(carry, inputs):
-            x, P = carry
-            F, B, Q, y, H, R = inputs
-            xpred, Ppred = self.predict(x, P, F, B, Q)
-            x, P, ll, _ = self.update(xpred, Ppred, y, H, R)
-            return (x, P), (x, P, xpred, Ppred, ll)
-
-        inputs = (self.F, self.B, self.Q, self.y[1:], self.H[1:], self.R[1:])
-        carry = (self.x0, self.P0)
-        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
-        return lls, xreturns, Preturns, xpreds, Ppreds
-
-    def _run_jaxscan_likelihood_only(self, *, loglikelihood_burn: int = 0):
-        burn = int(loglikelihood_burn)
+    def _run_pkf_likelihood_only(self, *, loglike_burn: int = 0):
+        burn = int(loglike_burn)
         n_steps = int(self.F.shape[0])
         if burn < 0:
             burn = max(n_steps + burn, 0)
 
-        def step(carry, inputs):
-            x, P, ll_sum, t = carry
-            F, B, Q, y, H, R = inputs
-            xpred, Ppred = self.predict(x, P, F, B, Q)
-            x, P, ll, _ = self.update(xpred, Ppred, y, H, R)
-            ll_sum = ll_sum + jnp.where(t >= burn, ll, jnp.asarray(0.0, dtype=ll.dtype))
-            return (x, P, ll_sum, t + 1), None
-
-        carry = (
-            self.x0,
-            self.P0,
-            jnp.asarray(0.0, dtype=self.store_dtype),
-            jnp.asarray(0, dtype=jnp.int32),
+        lls, _, _, _, _ = self._kf.run_pkf_likelihood(
+            Fs=self.F,
+            Bs=self.B,
+            Hs=self.H,
+            Qs=self.Q,
+            Rs=self.R,
+            ys=self.y,
+            x0=self.x0,
+            P0=self.P0,
         )
-        inputs = (self.F, self.B, self.Q, self.y[1:], self.H[1:], self.R[1:])
-        carry, _ = jax.lax.scan(step, carry, inputs)
-        return carry[2]
+        return jnp.sum(lls[burn:])
 
-    def make_associative_filtering_elements(self):
-        first_elems = self._kf.first_filtering_element(
-            self.F[0],
-            self.B[0],
-            self.H[1],
-            self.Q[0],
-            self.R[1],
-            self.y[1],
-            self.x0,
-            self.P0,
-        )
-        idx = jnp.arange(1, len(self.F)).astype(int)
-        generic_elems = jax.vmap(
-            lambda t: self._kf.generic_filtering_element(
-                self.F[t],
-                self.B[t],
-                self.H[t + 1],
-                self.Q[t],
-                self.R[t + 1],
-                self.y[t + 1],
-            )
-        )(idx)
-        return tuple(
-            jnp.concatenate([jnp.expand_dims(first_e, 0), gen_es])
-            for first_e, gen_es in zip(first_elems, generic_elems)
-        )
+    def run_pkf(self, device=None):
+        """Run the parallel filtering scan and return filtered posterior moments.
 
-    def run_parallelscan(self, device=None):
+        Returns:
+            bs: Filtered state means at each update epoch. These are the same
+                quantities as `x_filt` from `run_skf()`.
+            Cs: Filtered state covariances at each update epoch. These are the
+                same quantities as `P_filt` from `run_skf()`.
+        """
         if self.numeric_impl != "jax":
-            raise RuntimeError("run_parallelscan requires numeric_impl='jax'")
+            raise RuntimeError("run_pkf requires numeric_impl='jax'")
 
         set_device(self, device)
-        initial_elements = self.make_associative_filtering_elements()
-        _, bs, Cs, _, _ = jax.lax.associative_scan(
-            self._kf.filtering_assoc_operator,
-            initial_elements,
+        x_filt, P_filt = self._kf.run_pkf(
+            Fs=self.F,
+            Bs=self.B,
+            Hs=self.H,
+            Qs=self.Q,
+            Rs=self.R,
+            ys=self.y,
+            x0=self.x0,
+            P0=self.P0,
         )
-        return bs, Cs
+        return x_filt, P_filt
 
 
 def set_device(model, device):
-    for attr in ("F", "B", "Q", "x0", "P0", "y", "H", "R"):
+    for attr in KalmanFilterStandard._ATTRS_TO_SET_DEVICE:
         setattr(model, attr, jax.device_put(getattr(model, attr), device=device))

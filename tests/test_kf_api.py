@@ -101,28 +101,28 @@ def test_kf_loglike_is_n_steps_and_burn_applies_to_updates():
     states_np = kf_np.get_states()
     assert states_np.loglike.shape == (4,)
     assert np.isclose(
-        float(kf_np.get_likelihood(loglikelihood_burn=0)),
+        float(kf_np.get_likelihood(loglike_burn=0)),
         float(np.sum(states_np.loglike)),
     )
     assert np.isclose(
-        float(kf_np.get_likelihood(loglikelihood_burn=2)),
+        float(kf_np.get_likelihood(loglike_burn=2)),
         float(np.sum(states_np.loglike[2:])),
     )
 
     kf_jax = KalmanFilterStandard(_prepared_inputs(numeric_impl="jax"))
-    lls_scan, *_ = kf_jax.run_jaxscan()
+    lls_scan = np.asarray(kf_jax.run_skf().loglike, dtype=np.float64)
     assert tuple(np.asarray(lls_scan).shape) == (4,)
     assert np.isclose(
-        float(kf_jax.get_likelihood(loglikelihood_burn=0)),
-        float(np.sum(np.asarray(lls_scan))),
+        float(kf_jax.get_likelihood(loglike_burn=0)),
+        float(np.sum(lls_scan)),
     )
     assert np.isclose(
-        float(kf_jax.get_likelihood(loglikelihood_burn=2)),
-        float(np.sum(np.asarray(lls_scan)[2:])),
+        float(kf_jax.get_likelihood(loglike_burn=2)),
+        float(np.sum(lls_scan[2:])),
     )
 
 
-def test_kf_get_likelihood_jaxscan_matches_full_scan_burn_semantics():
+def test_kf_get_likelihood_jax_parallel_matches_sequential_filter_burn_semantics():
     rng = np.random.default_rng(7)
     prepared = _prepared_inputs(numeric_impl="jax")
     prepared = PreparedKFInputs(
@@ -136,15 +136,12 @@ def test_kf_get_likelihood_jaxscan_matches_full_scan_burn_semantics():
     H[:, :, 0] += 1.0
     prepared = PreparedKFInputs(**{**prepared.__dict__, "H": H})
     kf = KalmanFilterStandard(prepared)
-    lls, *_ = kf.run_jaxscan()
-    lls_np = np.asarray(lls, dtype=np.float64)
+    lls_np = np.asarray(kf.run_skf().loglike, dtype=np.float64)
 
     for burn in (0, 1, 3, -1, 10):
         expected = float(np.sum(lls_np[burn:]))
-        got_scan = float(kf.get_likelihood_jaxscan(loglikelihood_burn=burn))
-        got_generic = float(kf.get_likelihood(loglikelihood_burn=burn))
-        assert np.isclose(got_scan, expected)
-        assert np.isclose(got_generic, expected)
+        got_parallel = float(kf.get_likelihood(loglike_burn=burn))
+        assert np.isclose(got_parallel, expected)
 
 
 def test_kf_get_likelihood_jax_traceable_padded():
@@ -157,11 +154,14 @@ def test_kf_get_likelihood_jax_traceable_padded():
     assert np.isfinite(float(g))
 
 
-def test_kf_run_parallelscan_fixed_dim_padded_smoke():
+def test_kf_run_pkf_matches_sequential_filtered_posteriors():
     kf = KalmanFilterStandard(_prepared_inputs(numeric_impl="jax"))
-    bs, Cs = kf.run_parallelscan()
-    assert tuple(np.asarray(bs).shape) == (4, 2)
-    assert tuple(np.asarray(Cs).shape) == (4, 2, 2)
+    results = kf.run_skf()
+    x_filt, P_filt = kf.run_pkf()
+    assert tuple(np.asarray(x_filt).shape) == (4, 2)
+    assert tuple(np.asarray(P_filt).shape) == (4, 2, 2)
+    assert np.allclose(np.asarray(x_filt), np.asarray(results.x_filt))
+    assert np.allclose(np.asarray(P_filt), np.asarray(results.P_filt))
 
 
 def test_model_prepare_outputs_padded_inputs_for_kf():
