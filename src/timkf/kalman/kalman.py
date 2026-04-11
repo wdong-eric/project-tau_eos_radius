@@ -58,8 +58,8 @@ class KalmanFilterStandard:
     """Standard padded Kalman filter fed by PreparedKFInputs."""
 
     _NUMERIC_BACKENDS = {
-        "numpy": (NP_LONGDOUBLE_TYPE, np.asarray, NumpyKalmanFilterBasics),
-        "jax": (jnp.float64, jnp.asarray, JaxKalmanFilterBasics),
+        "numpy": (NP_LONGDOUBLE_TYPE, np, NumpyKalmanFilterBasics),
+        "jax": (jnp.float64, jnp, JaxKalmanFilterBasics),
     }
     _ATTRS_TO_SET_DEVICE = ("F", "B", "Q", "x0", "P0", "y", "H", "R")
     AVAILABLE_NUMERIC_IMPLS = list(_NUMERIC_BACKENDS)
@@ -67,9 +67,9 @@ class KalmanFilterStandard:
     def __init__(self, prepared: PreparedKFInputs):
         self.numeric_impl = prepared.numeric_impl
         try:
-            self.op_dtype, self._array_cast, self._kf_backend_type = (
-                self._NUMERIC_BACKENDS[self.numeric_impl]
-            )
+            self.op_dtype, self.xp, self._kf_backend_type = self._NUMERIC_BACKENDS[
+                self.numeric_impl
+            ]
         except KeyError as exc:
             raise ValueError(
                 f"Invalid numeric implementation: {self.numeric_impl}. "
@@ -85,7 +85,9 @@ class KalmanFilterStandard:
         self.n_obs = prepared.n_obs
         self.n_states = prepared.n_states
         self.max_meas_states = prepared.max_obs_dim
-        self.obs_dim_by_epoch = np.asarray(prepared.obs_dim_by_epoch, dtype=np.int32)
+        self.obs_dim_by_epoch = self.xp.asarray(
+            prepared.obs_dim_by_epoch, dtype=np.int32
+        )
 
         n_steps = self.n_obs - 1
 
@@ -120,13 +122,13 @@ class KalmanFilterStandard:
         self.update = self._kf.update
 
     def _cast_array(self, values):
-        return self._array_cast(values, dtype=self.op_dtype)
+        return self.xp.asarray(values, dtype=self.op_dtype)
 
     def get_likelihood(self, loglike_burn: int = 0, *, use_pkf: bool = False):
-        if use_pkf:
+        if use_pkf and self.numeric_impl == "jax":
             return self._run_pkf_likelihood_only(loglike_burn=loglike_burn)
         results = self.run_skf()
-        ll_sum = np.sum(np.asarray(results.loglike)[loglike_burn:])
+        ll_sum = self.xp.sum(results.loglike[loglike_burn:])
         return self.op_dtype(ll_sum)
 
     def get_states(self) -> KFResult:
