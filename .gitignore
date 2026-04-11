@@ -24,6 +24,7 @@ results-*/
 
 # ozstar specific files
 activate_venv.sh
+benchmark/logs/
 
 # legacy files on ozstar
 legacy/
