@@ -10,7 +10,7 @@ import corner
 from timkf.kalman import KalmanFilterStandard
 from timkf.observations import unpack_padded_epochs
 from timkf.pipeline.toa_proproc.toa_preprocessing import DMXMetadata
-from timkf.constants import DAY_TO_SECONDS
+from timkf.constants import SECONDS_PER_DAY
 
 
 def idata_theta_to_2d(
@@ -236,17 +236,17 @@ def plot_phase_omgc_dm_diagnostics(
             np.asarray(
                 [entry.center_time_sec for entry in dmx_metadata], dtype=np.float64
             )
-            / DAY_TO_SECONDS
+            / SECONDS_PER_DAY
         )
         dmx_start_days = (
             np.asarray(
                 [entry.start_time_sec for entry in dmx_metadata], dtype=np.float64
             )
-            / DAY_TO_SECONDS
+            / SECONDS_PER_DAY
         )
         dmx_end_days = (
             np.asarray([entry.end_time_sec for entry in dmx_metadata], dtype=np.float64)
-            / DAY_TO_SECONDS
+            / SECONDS_PER_DAY
         )
         dmx_values = np.asarray(
             [entry.dmx_value for entry in dmx_metadata], dtype=np.float64

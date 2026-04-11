@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from timkf.constants import DAY_TO_SECONDS, DEFAULT_SYSTEM_TAG
+from timkf.constants import SECONDS_PER_DAY, DEFAULT_SYSTEM_TAG
 from timkf.kalman import KalmanFilterStandard
 from timkf.models import TwoComponentPhaseModelWithDM
 from timkf.pipeline.data_loader import PulsarDataLoader
@@ -64,9 +64,9 @@ def _sample_dmx_metadata():
             dmx_sigma=0.01,
             dmxr1_mjd=58000.0,
             dmxr2_mjd=58001.0,
-            center_time_sec=0.5 * DAY_TO_SECONDS,
+            center_time_sec=0.5 * SECONDS_PER_DAY,
             start_time_sec=0.0,
-            end_time_sec=1.0 * DAY_TO_SECONDS,
+            end_time_sec=1.0 * SECONDS_PER_DAY,
         ),
     )
 
@@ -108,10 +108,10 @@ def test_parse_dmx_metadata_from_parfile_normalizes_relative_times(tmp_path):
 
     assert dmx is not None
     assert [entry.label for entry in dmx] == ["0001", "0002"]
-    assert np.isclose(dmx[0].start_time_sec, 0.5 * DAY_TO_SECONDS)
-    assert np.isclose(dmx[0].end_time_sec, 1.5 * DAY_TO_SECONDS)
-    assert np.isclose(dmx[0].center_time_sec, 1.0 * DAY_TO_SECONDS)
-    assert np.isclose(dmx[1].center_time_sec, 11.75 * DAY_TO_SECONDS)
+    assert np.isclose(dmx[0].start_time_sec, 0.5 * SECONDS_PER_DAY)
+    assert np.isclose(dmx[0].end_time_sec, 1.5 * SECONDS_PER_DAY)
+    assert np.isclose(dmx[0].center_time_sec, 1.0 * SECONDS_PER_DAY)
+    assert np.isclose(dmx[1].center_time_sec, 11.75 * SECONDS_PER_DAY)
 
 
 def test_parse_dmx_metadata_from_parfile_requires_uncertainty(tmp_path):

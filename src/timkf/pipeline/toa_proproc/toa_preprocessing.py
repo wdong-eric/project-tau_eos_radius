@@ -10,7 +10,7 @@ import numpy as np
 from timkf import NP_LONGDOUBLE_TYPE
 
 from ...constants import (
-    DAY_TO_SECONDS,
+    SECONDS_PER_DAY,
     DEFAULT_RAW_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG_FLAGS,
@@ -134,8 +134,8 @@ def parse_dmx_metadata_from_parfile(
                 f"DMX bin '{suffix}' in {parfile} has invalid DMXR1/DMXR2 bounds."
             )
 
-        start_sec = (start_mjd - ref) * DAY_TO_SECONDS
-        end_sec = (end_mjd - ref) * DAY_TO_SECONDS
+        start_sec = (start_mjd - ref) * SECONDS_PER_DAY
+        end_sec = (end_mjd - ref) * SECONDS_PER_DAY
         bins.append(
             DMXBin(
                 label=suffix,
@@ -163,7 +163,7 @@ def _extract_sorted_base_toa_arrays(
     # pulse emission times (pets) is in units of days
     pets = np.asarray(psr.pets()[isort], dtype=NP_LONGDOUBLE_TYPE)
     # time in seconds, shifted so that the first pet is 0
-    times_toa = (pets - pets[0]) * DAY_TO_SECONDS
+    times_toa = (pets - pets[0]) * SECONDS_PER_DAY
 
     # phase \propto pulse_number
     pn = np.asarray(psr.pulse_number[isort], dtype=NP_LONGDOUBLE_TYPE)
@@ -185,7 +185,7 @@ def _extract_sorted_base_toa_arrays(
     # PEPOCH is in units of days (MJD)
     pe_epoch = NP_LONGDOUBLE_TYPE(psr["PEPOCH"].val)
     # update f_0 deterministically to all pets
-    f_0_at_all_toas = f_0 + f_dot * (pets - pe_epoch) * DAY_TO_SECONDS
+    f_0_at_all_toas = f_0 + f_dot * (pets - pe_epoch) * SECONDS_PER_DAY
 
     # tempo residuals are in units of seconds -> convert to phase residuals (to second order)
     phase_res = time_res_s * (2 * np.pi * f_0_at_all_toas)
