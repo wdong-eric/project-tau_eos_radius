@@ -189,6 +189,7 @@ def _extract_sorted_base_toa_arrays(
 
     # tempo residuals are in units of seconds -> convert to phase residuals (to second order)
     phase_res = time_res_s * (2 * np.pi * f_0_at_all_toas)
+    phase_res = -phase_res  # positive toa residuals (ahead of time) -> negative phase residuals (phase is behind)
     # toaerrs are in units of us -> convert to seconds
     toa_errors_sec = np.asarray(psr.toaerrs[isort], dtype=NP_LONGDOUBLE_TYPE) * 1e-6
     # phase measurement error (to second order)
