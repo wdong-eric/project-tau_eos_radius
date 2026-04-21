@@ -51,7 +51,7 @@ class AnalysisRunner:
             if tempo_psr is None:
                 raise ValueError(
                     "derive_missing_spin_priors=True requires tempo_psr when "
-                    f"'{missing_scaled.join(', ')}' is not declared."
+                    f"'{', '.join(missing_scaled)}' is not declared."
                 )
             # If the user did not declare scaled spin priors explicitly, derive weak
             # defaults from the timing-model uncertainties so the sampler still has a sane box.
