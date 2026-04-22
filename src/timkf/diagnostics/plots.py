@@ -323,7 +323,9 @@ def make_cornerplot(
     default_corner_kwargs = dict(
         bins=nbins,
         range=corner_range,
-        color="tab:blue",
+        plot_datapoints=True,
+        hist_kwargs={"color": "C0"},
+        contour_kwargs={"colors": ["C0"]},
         smooth=None,
         smooth1d=None,
         levels=[1 - np.exp(-0.5), 1 - np.exp(-2), 1 - np.exp(-9 / 2)],
