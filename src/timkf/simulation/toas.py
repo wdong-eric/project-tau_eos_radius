@@ -71,9 +71,8 @@ def simulate_toas(
         seed=seed,
     )
     delta_phis = np.array(sim_outputs["y_by_epoch"], dtype=np.longdouble).flatten()
-    states_true = sim_outputs["x_true"]
 
-    omega_ref = psr["F0"].val + psr["F1"].val * (t_ref_mjd - psr["PEPOCH"].val)
+    omega_ref = psr["F0"].val + psr["F1"].val * (psr.stoas - psr["PEPOCH"].val) * SECONDS_PER_DAY
     omega_ref *= 2 * np.pi
     logger.info(
         f"Calculated reference angular frequency (omega_ref) at first TOA: {omega_ref[0]:.6f} rad/s, at last TOA: {omega_ref[-1]:.6f} rad/s."
@@ -98,4 +97,4 @@ def simulate_toas(
     # save the modified TOAs back to the tim file
     psr.savetim(timfile)
 
-    return psr, states_true
+    return psr, sim_outputs
