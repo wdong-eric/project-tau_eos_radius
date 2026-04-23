@@ -86,8 +86,8 @@ def simulate_two_component_dm_epochs(
     y_by_epoch: list[np.ndarray] = []
     H_by_epoch = _slice_padded_matrices(H_padded, obs_dims)
     R_by_epoch = unpack_padded_epochs(R_padded, obs_dims)
-    for epoch, (H_t, R_t) in enumerate(zip(H_by_epoch, R_by_epoch)):
-        meas = sample_gaussian_psd(rng, R_t)
+    meas_noise_by_epoch = [sample_gaussian_psd(rng, R_t) for R_t in R_by_epoch]
+    for epoch, (H_t, meas) in enumerate(zip(H_by_epoch, meas_noise_by_epoch)):
         y_by_epoch.append(H_t @ x_true[epoch] + meas)
 
     return {
@@ -100,6 +100,7 @@ def simulate_two_component_dm_epochs(
         "B": B,
         "x0": x0,
         "P0": P0,
+        "meas_noise_by_epoch": meas_noise_by_epoch,
         "y_padded": np.asarray(prepared.y, dtype=NP_LONGDOUBLE_TYPE),
         "obs_dim_by_epoch": obs_dims,
     }
