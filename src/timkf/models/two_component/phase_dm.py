@@ -5,16 +5,17 @@ import jax.numpy as jnp
 import numpy as np
 
 from timkf.constants import OBS_KIND_DM_ID, OBS_KIND_PHASE_ID
-from ....kalman.kalman import PreparedKFInputs
-from ....observations import (
+from ...kalman.kalman import PreparedKFInputs
+from ...observations import (
     materialize_R_padded,
     as_epoch_vectors,
     beta_dm_from_nu,
     prepare_phase_dm_observation_padded_cache_nb,
     prepare_phase_dm_observation_padded_cache_wb,
 )
-from .numerics.jax_impl import JaxTwoComponentPhaseWithDM
-from .numerics.numpy_impl import NumpyTwoComponentPhaseWithDM
+
+from .numerics import numpy_impl
+from .numerics import jax_impl
 
 
 class TwoComponentPhaseModelWithDM:
@@ -25,8 +26,8 @@ class TwoComponentPhaseModelWithDM:
 
     N_STATES = 5
     _NUMERIC_BACKENDS = {
-        "numpy": (NumpyTwoComponentPhaseWithDM, np.float64, np.asarray),
-        "jax": (JaxTwoComponentPhaseWithDM, jnp.float64, jnp.asarray),
+        "numpy": (numpy_impl, np.float64, np.asarray),
+        "jax": (jax_impl, jnp.float64, jnp.asarray),
     }
 
     def __init__(
@@ -101,12 +102,12 @@ class TwoComponentPhaseModelWithDM:
     def _configure_numeric_backend(self, numeric_impl: str) -> None:
         self.numeric_impl = numeric_impl
         try:
-            impl_type, op_dtype, asarray = self._NUMERIC_BACKENDS[self.numeric_impl]
+            impl_module, op_dtype, asarray = self._NUMERIC_BACKENDS[self.numeric_impl]
         except KeyError as exc:
             raise ValueError(
                 "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy', 'jax'}"
             ) from exc
-        self.impl = impl_type()
+        self.impl = impl_module
         self.op_dtype = op_dtype
         self.asarray = asarray
 
@@ -240,24 +241,41 @@ class TwoComponentPhaseModelWithDM:
         B[:, 4] = np.asarray(b_dm, dtype=dtype)
         return F, Q, B
 
-    def prepare(self, params: dict) -> PreparedKFInputs:
-        lag = params["lag"]
-        Qdm = params["Qdm"]
-        tau_dm = self._resolve_tau_dm(params)
-        delta_omgs_0 = self._resolve_initial_spin_offsets(params, lag)
-
-        F_2c, Q_2c, B_2c = self.impl.initialise_KFmatricesFQB(
+    def _make_KFmats_FQB_2c(self, params: dict):
+        F_2c, Q_2c, B_2c = self.impl.make_KFmats_FQB_2C(
             dts=self.dts,
             tau=params["tau"],
-            lag=lag,
+            lag=params["lag"],
             d_omgc_dot=params["delta_omgc_dot"],
             x_s=params["x_s"],
             Qtot=params["Qtot"],
             fqs=params["fqs"],
         )
+        return F_2c, Q_2c, B_2c
+
+    def _make_KFmats_FQB_dm(self, params: dict):
+        tau_dm = self._resolve_tau_dm(params)
         f_dm = self.impl._construct_dm_transit_F(self.dts, tau_dm=tau_dm)
-        q_dm = self.impl._construct_dm_proccov_Q(self.dts, Qdm, tau_dm=tau_dm)
+        q_dm = self.impl._construct_dm_proccov_Q(self.dts, params["Qdm"], tau_dm=tau_dm)
         b_dm = self.impl._construct_dm_torques_B(self.dts, tau_dm=tau_dm)
+        return f_dm, q_dm, b_dm
+
+    def _initial_state_guess(self, params: dict, r00):
+        delta_omgs_0 = self._resolve_initial_spin_offsets(params, params["lag"])
+        return self.impl.initial_state_guess(
+            params["delta_phic_0"],
+            params["delta_phis_0"],
+            params["delta_omgc_0"],
+            delta_omgs_0,
+            params["delta_dm_0"],
+            r00,
+            self.T_obs / self.n_obs,
+            beta_MHz=self._beta0,
+        )
+
+    def prepare(self, params: dict) -> PreparedKFInputs:
+        F_2c, Q_2c, B_2c = self._make_KFmats_FQB_2c(params)
+        f_dm, q_dm, b_dm = self._make_KFmats_FQB_dm(params)
         F, Q, B = self._augment_2c_dynamics_with_dm(F_2c, Q_2c, B_2c, f_dm, q_dm, b_dm)
 
         # Wideband blocks share the same latent state but use different noise
@@ -272,16 +290,7 @@ class TwoComponentPhaseModelWithDM:
         m0 = int(self._obs_padded_cache.obs_dim_by_epoch[0])
         r00 = self.asarray(R_padded[0, :m0, :m0], dtype=self.op_dtype)
 
-        x0, P0 = self.impl.initial_state_guess(
-            params["delta_phic_0"],
-            params["delta_phis_0"],
-            params["delta_omgc_0"],
-            delta_omgs_0,
-            params["delta_dm_0"],
-            r00,
-            self.T_obs / self.n_obs,
-            self._beta0,
-        )
+        x0, P0 = self._initial_state_guess(params, r00)
 
         return PreparedKFInputs(
             numeric_impl=self.numeric_impl,
