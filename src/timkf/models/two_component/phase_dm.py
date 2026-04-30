@@ -18,17 +18,18 @@ from .numerics import numpy_impl
 from .numerics import jax_impl
 
 
+N_STATES = 5
+_NUMERIC_BACKENDS = {
+    "numpy": (numpy_impl, np.float64, np.asarray),
+    "jax": (jax_impl, jnp.float64, jnp.asarray),
+}
+
+
 class TwoComponentPhaseModelWithDM:
     """Two-component timing model with padded multiband DM observations.
     States: [δphi_c, δphi_s, δOmega_c, δOmega_s, δDM]^T, i.e. residualised phase and DM components.
     omega_ref must be provided for DM measurement mapping
     """
-
-    N_STATES = 5
-    _NUMERIC_BACKENDS = {
-        "numpy": (numpy_impl, np.float64, np.asarray),
-        "jax": (jax_impl, jnp.float64, jnp.asarray),
-    }
 
     def __init__(
         self,
@@ -56,7 +57,7 @@ class TwoComponentPhaseModelWithDM:
         self.dts = self.asarray(np.diff(self.times))
         self.T_obs = self.op_dtype(self.times[-1] - self.times[0])
         self.n_obs = int(self.times.size)
-        self.n_states = self.N_STATES
+        self.n_states = N_STATES
         self.omega_ref = self.op_dtype(omega_ref)
         self.data_mode = data_mode
 
@@ -102,7 +103,7 @@ class TwoComponentPhaseModelWithDM:
     def _configure_numeric_backend(self, numeric_impl: str) -> None:
         self.numeric_impl = numeric_impl
         try:
-            impl_module, op_dtype, asarray = self._NUMERIC_BACKENDS[self.numeric_impl]
+            impl_module, op_dtype, asarray = _NUMERIC_BACKENDS[self.numeric_impl]
         except KeyError as exc:
             raise ValueError(
                 "TwoComponentPhaseModelWithDM supports numeric_impl in {'numpy', 'jax'}"
@@ -262,7 +263,7 @@ class TwoComponentPhaseModelWithDM:
 
     def _initial_state_guess(self, params: dict, r00):
         delta_omgs_0 = self._resolve_initial_spin_offsets(params, params["lag"])
-        return self.impl.initial_state_guess(
+        return self.impl.make_initial_state_2C_with_dm(
             params["delta_phic_0"],
             params["delta_phis_0"],
             params["delta_omgc_0"],
