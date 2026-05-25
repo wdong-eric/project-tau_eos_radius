@@ -28,3 +28,14 @@ benchmark/logs/
 
 # legacy files on ozstar
 legacy/
+
+# latex auxiliary files
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+*.synctex.gz
+# *.pdf
+docs/parameterization
