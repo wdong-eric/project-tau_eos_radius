@@ -9,7 +9,7 @@ mp.dps = DEFAULT_MPMATH_PRECISION
 
 
 def param_map(tau, lag, omgc_dot, x_s, Qtot, fqs):
-    RATIO = 1 / x_s - 1
+    RATIO = x_s / (1 - x_s)  # tau_s / tau_c
     taus = (1 + RATIO) * tau
     tauc = (1 + RATIO) / RATIO * tau
     Nc = omgc_dot + RATIO / (1 + RATIO) * lag / tau

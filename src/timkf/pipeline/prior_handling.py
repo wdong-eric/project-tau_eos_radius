@@ -354,7 +354,7 @@ def build_two_component_dm_transform_fn(
             )
         if "ratio" in p:
             ratio = p.pop("ratio")
-            p["x_s"] = 1.0 / (ratio + 1.0)
+            p["x_s"] = ratio / (ratio + 1.0)
 
         # alternate alias for fqs:
         fqs_keys = [k for k in ("fqs", "eta") if k in p]

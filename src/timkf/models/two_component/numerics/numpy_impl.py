@@ -27,10 +27,10 @@ def param_map(tau, lag, d_omgc_dot, x_s, Qtot, fqs):
     Qtot = dtype(Qtot)
     fqs = dtype(fqs)
 
-    taus = tau / x_s
-    tauc = tau / (1 - x_s)
-    Nc = d_omgc_dot + (1 - x_s) * lag / tau
-    Ns = d_omgc_dot - lag / tau * x_s
+    taus = tau / (1 - x_s)
+    tauc = tau / x_s
+    Nc = d_omgc_dot + lag / tauc
+    Ns = d_omgc_dot - lag / taus
     Qs = Qtot * fqs
     Qc = Qtot * (1 - fqs)
 
@@ -112,6 +112,22 @@ def initial_state_guess(
     P0 = np.diagflat([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov]).astype(dtype)
 
     return X0, P0
+
+
+def make_initial_state_2C_with_dm(
+    d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, *, beta_MHz
+):
+    """Mirror the JAX backend public name for the two-component + DM model."""
+    return initial_state_guess(
+        d_phic0,
+        d_phis0,
+        d_omgc0,
+        d_omgs0,
+        d_dm0,
+        measurement_R,
+        dt_av,
+        beta_MHz=beta_MHz,
+    )
 
 
 def _construct_dm_transit_F(dts, tau_dm=None):

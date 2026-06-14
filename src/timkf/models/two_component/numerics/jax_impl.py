@@ -70,7 +70,7 @@ def make_KFmats_FQB_2C(dts, tau, lag, d_omgc_dot, x_s, Qtot, fqs):
         tau,
         d_omgc_dot,
         x_s,
-        lag / tau,
+        lag,
         dts_tau=dts_tau,
         decay_m1=decay_m1,
         small_mask=small_mask,
@@ -164,13 +164,13 @@ def _construct_dm_torques_B(dts, tau_dm=None):
 def _construct_2C_proccov_Q(
     Qtot, fqs, tau, x_s, *, dts_tau, decay_m1, decay, small_mask
 ):
-    # Qaa = (Qc + Qs) * x_s**2 * (1 - x_s) ** 2 / tau**2
-    # Qab = x_s * (1 - x_s) * (Qc * x_s - Qs * (1 - x_s)) / tau
-    # Qbb = Qc * x_s**2 + Qs * (1 - x_s) ** 2
+    # Qaa = (Qc + Qs) * x_s**2 * x_c**2 / tau**2
+    # Qab = x_s * x_c * (Qc * x_c - Qs * x_s) / tau
+    # Qbb = Qc * x_c**2 + Qs * x_s**2
     x_c = 1 - x_s
     Qaa = Qtot * x_s**2 * x_c**2
-    Qab = Qtot * x_s * x_c * (x_s - fqs)
-    Qbb = Qtot * (x_s**2 * (1 - fqs) + x_c**2 * fqs)
+    Qab = Qtot * x_s * x_c * (1 - fqs - x_s)
+    Qbb = Qtot * (x_c**2 * (1 - fqs) + x_s**2 * fqs)
 
     # assign variable names for convenience (remove self. prefix)
     decay_sq_m1 = expm1(-2 * dts_tau)
@@ -211,44 +211,44 @@ def _construct_2C_proccov_Q(
     Sig_bb = dts_tau
 
     # tau**3 terms
-    Q00 = (Sig_AA * Qaa / x_s**2 + 2 * Sig_AB * Qab / x_s + Sig_BB * Qbb) * tau**3
+    Q00 = (Sig_AA * Qaa / x_c**2 + 2 * Sig_AB * Qab / x_c + Sig_BB * Qbb) * tau**3
     Q01 = (
-        -Sig_AA * Qaa / (x_s * x_c) + (1 / x_s - 1 / x_c) * Sig_AB * Qab + Sig_BB * Qbb
+        -Sig_AA * Qaa / (x_s * x_c) + (1 / x_c - 1 / x_s) * Sig_AB * Qab + Sig_BB * Qbb
     ) * tau**3
-    Q11 = (Sig_AA * Qaa / x_c**2 - 2 * Sig_AB * Qab / x_c + Sig_BB * Qbb) * tau**3
+    Q11 = (Sig_AA * Qaa / x_s**2 - 2 * Sig_AB * Qab / x_s + Sig_BB * Qbb) * tau**3
     Q10 = Q01
     # tau**2 terms
     Q02 = (
-        Sig_Aa * Qaa / x_s**2 + Sig_Ba * Qab / x_s + Sig_Ab * Qab / x_s + Sig_Bb * Qbb
+        Sig_Aa * Qaa / x_c**2 + Sig_Ba * Qab / x_c + Sig_Ab * Qab / x_c + Sig_Bb * Qbb
     ) * tau**2
     Q03 = (
         -Sig_Aa * Qaa / (x_s * x_c)
-        - Sig_Ba * Qab / x_c
-        + Sig_Ab * Qab / x_s
+        - Sig_Ba * Qab / x_s
+        + Sig_Ab * Qab / x_c
         + Sig_Bb * Qbb
     ) * tau**2
     Q12 = (
         -Sig_Aa * Qaa / (x_s * x_c)
-        + Sig_Ba * Qab / x_s
-        - Sig_Ab * Qab / x_c
+        + Sig_Ba * Qab / x_c
+        - Sig_Ab * Qab / x_s
         + Sig_Bb * Qbb
     ) * tau**2
     Q13 = (
-        Sig_Aa * Qaa / x_c**2 - Sig_Ba * Qab / x_c - Sig_Ab * Qab / x_c + Sig_Bb * Qbb
+        Sig_Aa * Qaa / x_s**2 - Sig_Ba * Qab / x_s - Sig_Ab * Qab / x_s + Sig_Bb * Qbb
     ) * tau**2
     Q20 = Q02
     Q21 = Q12
     Q30 = Q03
     Q31 = Q13
     # tau terms
-    Q22 = (Sig_aa * Qaa / x_s**2 + 2 * Sig_ab * Qab / x_s + Sig_bb * Qbb) * tau
+    Q22 = (Sig_aa * Qaa / x_c**2 + 2 * Sig_ab * Qab / x_c + Sig_bb * Qbb) * tau
     Q23 = (
         -Sig_aa * Qaa / (x_s * x_c)
-        - Sig_ab * Qab / x_c
-        + Sig_ab * Qab / x_s
+        - Sig_ab * Qab / x_s
+        + Sig_ab * Qab / x_c
         + Sig_bb * Qbb
     ) * tau
-    Q33 = (Sig_aa * Qaa / x_c**2 - 2 * Sig_ab * Qab / x_c + Sig_bb * Qbb) * tau
+    Q33 = (Sig_aa * Qaa / x_s**2 - 2 * Sig_ab * Qab / x_s + Sig_bb * Qbb) * tau
     Q32 = Q23
 
     Q = array(
@@ -289,15 +289,16 @@ def _construct_2C_transit_F(tau, x_s, *, dts_tau, decay, decay_m1, small_mask):
     F21 = zeros_like(dts_tau, dtype=dtype)
     F30 = zeros_like(dts_tau, dtype=dtype)
     F31 = zeros_like(dts_tau, dtype=dtype)
+    x_c = 1 - x_s
 
-    F02 = tau * (-decay_m1 * (1 - x_s) + dts_tau * x_s)
-    F03 = tau * leading_2nd_order_decay * (1 - x_s)
-    F12 = tau * leading_2nd_order_decay * x_s
-    F13 = tau * (-decay_m1 * x_s + dts_tau * (1 - x_s))
-    F22 = x_s + (1 - x_s) * decay
-    F23 = -decay_m1 * (1 - x_s)
-    F32 = -decay_m1 * x_s
-    F33 = (1 - x_s) + x_s * decay
+    F02 = tau * (-decay_m1 * x_s + dts_tau * x_c)
+    F03 = tau * leading_2nd_order_decay * x_s
+    F12 = tau * leading_2nd_order_decay * x_c
+    F13 = tau * (-decay_m1 * x_c + dts_tau * x_s)
+    F22 = x_c + x_s * decay
+    F23 = -decay_m1 * x_s
+    F32 = -decay_m1 * x_c
+    F33 = x_s + x_c * decay
     # Reparameterized F for better readability (unclear if this is more efficient to compute)
     F = array(
         [
@@ -314,7 +315,7 @@ def _construct_2C_transit_F(tau, x_s, *, dts_tau, decay, decay_m1, small_mask):
 
 
 def _construct_2C_torques_B(
-    dts, tau, d_omgc_dot, x_s, lag_over_tau, *, dts_tau, decay_m1, small_mask
+    dts, tau, d_omgc_dot, x_s, lag, *, dts_tau, decay_m1, small_mask
 ):
     # the 2nd order onward decay term for exp(-dts/tau)
     leading_2nd_order_decay = decay_m1 + dts_tau
@@ -332,12 +333,13 @@ def _construct_2C_torques_B(
     # )
 
     # Reparameterized B for better readability (unclear if this is more efficient to compute)
-    B = lag_over_tau * array(
+    x_c = 1 - x_s
+    B = lag * array(
         [
-            tau**2 * (1 - x_s) * leading_2nd_order_decay,
-            -(tau**2) * x_s * leading_2nd_order_decay,
-            -tau * (1 - x_s) * decay_m1,
-            tau * x_s * decay_m1,
+            tau * x_s * leading_2nd_order_decay,
+            -tau * x_c * leading_2nd_order_decay,
+            -x_s * decay_m1,
+            x_c * decay_m1,
         ],
         dtype=dtype,
     ) + d_omgc_dot * array([dts**2 / 2, dts**2 / 2, dts, dts], dtype=dtype)
