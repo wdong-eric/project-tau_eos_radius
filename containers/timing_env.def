@@ -1,0 +1,103 @@
+Bootstrap: docker
+From: mambaorg/micromamba:1.4.6-jammy
+
+%files
+    pyproject.toml /opt/tau_eos_radius/pyproject.toml
+    uv.lock /opt/tau_eos_radius/uv.lock
+    # tempo2-src-2026-06.tar.gz /tmp/tempo2-src-2026-06.tar.gz
+
+%post
+    set -ex
+
+    export CONDA_PREFIX=/opt/conda
+    export PATH="$CONDA_PREFIX/bin:$PATH"
+    export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+    export TEMPO2="$CONDA_PREFIX/share/tempo2"
+    export T2RUNTIME="$CONDA_PREFIX/share/tempo2"
+    export TEMPO2_PREFIX="$CONDA_PREFIX"
+
+    apt-get update
+    apt-get install -y \
+        git \
+        curl \
+        wget \
+        build-essential \
+        gfortran \
+        pkg-config \
+        autoconf \
+        automake \
+        libtool \
+        ca-certificates
+
+    apt-get clean all -y
+
+    micromamba install -qy -n base -c conda-forge \
+        python=3.11 \
+        pip \
+        tempo2 \
+        libstempo
+
+    micromamba clean -a -y
+
+    # uv layer, built on top of the mamba Python.
+    /opt/conda/bin/python -m pip install --no-cache-dir --upgrade pip
+    /opt/conda/bin/python -m pip install --no-cache-dir uv
+
+    # ------------------------------------------------------------------
+    # Install tempo2 here.
+    # Replace this block with your favourite tempo2 source and version.
+    # ------------------------------------------------------------------
+    # git clone https://bitbucket.org/psrsoft/tempo2.git /tmp/tempo2
+
+    # cd /tmp
+    # tar -xzf tempo2-src-2026-06.tar.gz
+    # cd tempo2-src-2026-06
+
+    # ./bootstrap
+
+    # mkdir -p "$TEMPO2_RUNTIME"
+    # cp -r T2runtime "$TEMPO2_RUNTIME"
+
+    # export TEMPO2="$TEMPO2_RUNTIME"
+    # export T2RUNTIME="$TEMPO2_RUNTIME"
+
+    # ./configure --prefix="$TEMPO2" --with-tempo2-plug-dir="$TEMPO2_RUNTIME/plugins"
+    # make
+    # make install
+    # make plugins
+    # make plugins-install
+
+    cd /opt/tau_eos_radius
+    # /opt/conda/bin/uv sync --frozen --no-dev --no-install-project
+    UV_PROJECT_ENVIRONMENT=/opt/conda \
+      /opt/conda/bin/uv sync \
+        --frozen \
+        --inexact \
+        --extra cuda \
+        --no-dev \
+        --no-install-project \
+        --no-managed-python
+
+    /opt/conda/bin/uv cache clean
+
+    # check during build
+    # /opt/conda/bin/python -c "import libstempo; print(libstempo.__file__)"
+    # /opt/conda/bin/python -c "import jax; print(jax.devices())"
+
+    # rm -rf /var/lib/apt/lists/* /tmp/*
+
+%environment
+    #export TEMPO2=/opt/tempo2/share/tempo2
+    #export T2RUNTIME=/opt/tempo2/share/tempo2
+    #export PATH=/opt/tempo2/bin:/opt/tau_eos_radius/.venv/bin:/opt/conda/bin:$PATH
+    #export LD_LIBRARY_PATH=/opt/tempo2/lib:$LD_LIBRARY_PATH
+
+    export CONDA_PREFIX=/opt/conda
+    export TEMPO2=/opt/conda/share/tempo2
+    export T2RUNTIME=/opt/conda/share/tempo2
+    export PATH=/opt/conda/bin:$PATH
+    export LD_LIBRARY_PATH=/opt/conda/lib:$LD_LIBRARY_PATH
+    export PYTHONNOUSERSITE=1
+
+%runscript
+    exec "$@"

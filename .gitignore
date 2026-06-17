@@ -28,3 +28,6 @@ benchmark/logs/
 
 # legacy files on ozstar
 legacy/
+
+# container images
+*.sif

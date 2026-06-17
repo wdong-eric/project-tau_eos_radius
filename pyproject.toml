@@ -13,7 +13,6 @@ dependencies = [
     # Base JAX stays CPU-friendly so local development on macOS works.
     "jax>=0.9.0.1",
     "jaxns>=2.6.9",
-    "libstempo>=2.5.1",
     "marimo>=0.20.2",
     "matplotlib>=3.10.8",
     "numpy>=2.4.2",
