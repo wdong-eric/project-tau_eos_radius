@@ -13,13 +13,11 @@ dependencies = [
     # Base JAX stays CPU-friendly so local development on macOS works.
     "jax>=0.9.0.1",
     "jaxns>=2.6.9",
-    "libstempo>=2.5.1",
     "marimo>=0.20.2",
     "matplotlib>=3.10.8",
     "numpy>=2.4.2",
     "numpyro>=0.20.0",
     "pydantic>=2.7.0",
-    "pytest>=9.0.2",
     "scienceplots>=2.2.1",
     "tqdm>=4.67.3",
     "xarray>=2024.1.0",
@@ -35,6 +33,9 @@ cuda = [
     # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
 ]
+tempo = [
+    "libstempo>=2.5.1"
+]
 
 [tool.uv]
 package = true
@@ -49,4 +50,5 @@ required-environments = [
 # Dependency groups are for local workflow tooling rather than optional runtime features.
 dev = [
     "ipykernel>=7.2.0",
+    "pytest>=9.0.2",
 ]
