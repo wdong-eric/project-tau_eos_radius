@@ -18,7 +18,6 @@ dependencies = [
     "numpy>=2.4.2",
     "numpyro>=0.20.0",
     "pydantic>=2.7.0",
-    "pytest>=9.0.2",
     "scienceplots>=2.2.1",
     "tqdm>=4.67.3",
     "xarray>=2024.1.0",
@@ -26,10 +25,16 @@ dependencies = [
 
 [project.optional-dependencies]
 # Optional extras are project features that are installed only when requested.
+mpmath = [
+    "mpmath>=1.3.0",
+]
 # Use `uv sync --extra cuda` on Linux HPC machines to pull the CUDA-enabled JAX stack.
 cuda = [
     # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
+]
+tempo = [
+    "libstempo>=2.5.1"
 ]
 
 [tool.uv]
@@ -45,4 +50,5 @@ required-environments = [
 # Dependency groups are for local workflow tooling rather than optional runtime features.
 dev = [
     "ipykernel>=7.2.0",
+    "pytest>=9.0.2",
 ]

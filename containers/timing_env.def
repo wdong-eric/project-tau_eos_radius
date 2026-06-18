@@ -30,6 +30,7 @@ From: mambaorg/micromamba:1.4.6-jammy
         ca-certificates
 
     apt-get clean all -y
+    # rm -rf /var/lib/apt/lists/*
 
     micromamba install -qy -n base -c conda-forge \
         python=3.11 \
@@ -47,28 +48,7 @@ From: mambaorg/micromamba:1.4.6-jammy
     # Install tempo2 here.
     # Replace this block with your favourite tempo2 source and version.
     # ------------------------------------------------------------------
-    # git clone https://bitbucket.org/psrsoft/tempo2.git /tmp/tempo2
-
-    # cd /tmp
-    # tar -xzf tempo2-src-2026-06.tar.gz
-    # cd tempo2-src-2026-06
-
-    # ./bootstrap
-
-    # mkdir -p "$TEMPO2_RUNTIME"
-    # cp -r T2runtime "$TEMPO2_RUNTIME"
-
-    # export TEMPO2="$TEMPO2_RUNTIME"
-    # export T2RUNTIME="$TEMPO2_RUNTIME"
-
-    # ./configure --prefix="$TEMPO2" --with-tempo2-plug-dir="$TEMPO2_RUNTIME/plugins"
-    # make
-    # make install
-    # make plugins
-    # make plugins-install
-
     cd /opt/tau_eos_radius
-    # /opt/conda/bin/uv sync --frozen --no-dev --no-install-project
     UV_PROJECT_ENVIRONMENT=/opt/conda \
       /opt/conda/bin/uv sync \
         --frozen \
@@ -84,14 +64,7 @@ From: mambaorg/micromamba:1.4.6-jammy
     # /opt/conda/bin/python -c "import libstempo; print(libstempo.__file__)"
     # /opt/conda/bin/python -c "import jax; print(jax.devices())"
 
-    # rm -rf /var/lib/apt/lists/* /tmp/*
-
 %environment
-    #export TEMPO2=/opt/tempo2/share/tempo2
-    #export T2RUNTIME=/opt/tempo2/share/tempo2
-    #export PATH=/opt/tempo2/bin:/opt/tau_eos_radius/.venv/bin:/opt/conda/bin:$PATH
-    #export LD_LIBRARY_PATH=/opt/tempo2/lib:$LD_LIBRARY_PATH
-
     export CONDA_PREFIX=/opt/conda
     export TEMPO2=/opt/conda/share/tempo2
     export T2RUNTIME=/opt/conda/share/tempo2
