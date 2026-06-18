@@ -39,3 +39,5 @@ legacy/
 *.synctex.gz
 # *.pdf
 docs/parameterization
+# container images
+*.sif
