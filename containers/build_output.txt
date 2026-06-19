@@ -1,26 +1,26 @@
 Project root: /fred/oz022/wdong/tau_eos_radius
 Definition file: /fred/oz022/wdong/tau_eos_radius/containers/timing_env.def
 Image directory: /fred/oz022/wdong/tau_eos_radius/containers
-Building image: /fred/oz022/wdong/tau_eos_radius/containers/timing_env-5863e753fc9c.sif
-Get:1 http://security.ubuntu.com/ubuntu jammy-security InRelease [129 kB]
-Get:2 http://archive.ubuntu.com/ubuntu jammy InRelease [270 kB]
-Get:3 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 Packages [1307 kB]
-Get:4 http://security.ubuntu.com/ubuntu jammy-security/multiverse amd64 Packages [77.8 kB]
-Get:5 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages [7221 kB]
-Get:6 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages [4026 kB]
-Get:7 http://archive.ubuntu.com/ubuntu jammy-updates InRelease [128 kB]
-Get:8 http://archive.ubuntu.com/ubuntu jammy-backports InRelease [127 kB]
-Get:9 http://archive.ubuntu.com/ubuntu jammy/restricted amd64 Packages [164 kB]
-Get:10 http://archive.ubuntu.com/ubuntu jammy/multiverse amd64 Packages [266 kB]
-Get:11 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages [1792 kB]
+Building image: /fred/oz022/wdong/tau_eos_radius/containers/timing_env-ca10dd502c14.sif
+Get:1 http://archive.ubuntu.com/ubuntu jammy InRelease [270 kB]
+Get:2 http://security.ubuntu.com/ubuntu jammy-security InRelease [129 kB]
+Get:3 http://archive.ubuntu.com/ubuntu jammy-updates InRelease [128 kB]
+Get:4 http://archive.ubuntu.com/ubuntu jammy-backports InRelease [127 kB]
+Get:5 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages [4026 kB]
+Get:6 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 Packages [1307 kB]
+Get:7 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages [7221 kB]
+Get:8 http://archive.ubuntu.com/ubuntu jammy/restricted amd64 Packages [164 kB]
+Get:9 http://security.ubuntu.com/ubuntu jammy-security/multiverse amd64 Packages [77.8 kB]
+Get:10 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages [1792 kB]
+Get:11 http://archive.ubuntu.com/ubuntu jammy/multiverse amd64 Packages [266 kB]
 Get:12 http://archive.ubuntu.com/ubuntu jammy/universe amd64 Packages [17.5 MB]
-Get:13 http://archive.ubuntu.com/ubuntu jammy-updates/multiverse amd64 Packages [86.4 kB]
-Get:14 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 Packages [1612 kB]
-Get:15 http://archive.ubuntu.com/ubuntu jammy-updates/restricted amd64 Packages [7489 kB]
-Get:16 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages [4358 kB]
-Get:17 http://archive.ubuntu.com/ubuntu jammy-backports/main amd64 Packages [82.8 kB]
-Get:18 http://archive.ubuntu.com/ubuntu jammy-backports/universe amd64 Packages [35.6 kB]
-Fetched 46.6 MB in 2s (19.4 MB/s)
+Get:13 http://archive.ubuntu.com/ubuntu jammy-updates/restricted amd64 Packages [7495 kB]
+Get:14 http://archive.ubuntu.com/ubuntu jammy-updates/multiverse amd64 Packages [86.4 kB]
+Get:15 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 Packages [1612 kB]
+Get:16 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages [4361 kB]
+Get:17 http://archive.ubuntu.com/ubuntu jammy-backports/universe amd64 Packages [35.6 kB]
+Get:18 http://archive.ubuntu.com/ubuntu jammy-backports/main amd64 Packages [82.8 kB]
+Fetched 46.7 MB in 3s (17.1 MB/s)
 Reading package lists...
 Reading package lists...
 Building dependency tree...
@@ -248,7 +248,7 @@ Get:150 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 libsasl2-modul
 Get:151 http://archive.ubuntu.com/ubuntu jammy/main amd64 libtool all 2.4.6-15build2 [164 kB]
 Get:152 http://archive.ubuntu.com/ubuntu jammy/main amd64 manpages-dev all 5.10-1ubuntu1 [2309 kB]
 Get:153 http://archive.ubuntu.com/ubuntu jammy/main amd64 pkg-config amd64 0.29.2-1ubuntu3 [48.2 kB]
-Fetched 127 MB in 2s (81.8 MB/s)
+Fetched 127 MB in 1s (94.9 MB/s)
 (Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 4395 files and directories currently installed.)
 Preparing to unpack .../perl-base_5.34.0-3ubuntu1.5_amd64.deb ...
 Unpacking perl-base (5.34.0-3ubuntu1.5) over (5.34.0-3ubuntu1.2) ...
@@ -935,13 +935,13 @@ Cleaning lock files..
 ──────────────────────────────────────────────────────────────────────
 
   _openmp_mutex-4.5-20_gnu.conda                                29kB
-  astropy-base-7.2.0-py311h0372a8f_0.conda                      10MB
+  astropy-base-8.0.0-py311h0372a8f_0.conda                      10MB
   astropy-iers-data-0.2026.6.15.15.33.16-pyhd8ed1ab_0.conda      1MB
   brotli-1.2.0-hed03a55_1.conda                                 20kB
   brotli-bin-1.2.0-hb03c661_1.conda                             21kB
   bzip2-1.0.8-hda65f42_9.conda                                 260kB
   c-ares-1.34.6-hb03c661_0.conda                               208kB
-  ca-certificates-2026.5.20-hbd8a1cb_0.conda                   130kB
+  ca-certificates-2026.6.17-hbd8a1cb_0.conda                   129kB
   cairo-1.18.4-he90730b_1.conda                                990kB
   cfitsio-4.6.3-ha0b56bc_0.conda                               760kB
   contourpy-1.3.3-py311h724c32c_4.conda                        321kB
@@ -1061,11 +1061,12 @@ Cleaning tarballs..
 Cleaning packages..
 Requirement already satisfied: pip in ./opt/conda/lib/python3.11/site-packages (26.1.2)
 Collecting uv
-  Downloading uv-0.11.21-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (11 kB)
-Downloading uv-0.11.21-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (25.1 MB)
-   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 25.1/25.1 MB 271.8 MB/s  0:00:00
+  Downloading uv-0.11.22-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (11 kB)
+Downloading uv-0.11.22-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (25.4 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 25.4/25.4 MB 290.3 MB/s  0:00:00
 Installing collected packages: uv
-Successfully installed uv-0.11.21
+Successfully installed uv-0.11.22
+/opt/conda/bin/tempo2
 /opt/conda/lib/python3.11/site-packages/libstempo/__init__.py
 [CpuDevice(id=0)]
-/fred/oz022/wdong/tau_eos_radius/containers/timing_env-5863e753fc9c.sif
+/fred/oz022/wdong/tau_eos_radius/containers/timing_env-ca10dd502c14.sif

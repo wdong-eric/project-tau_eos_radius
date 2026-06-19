@@ -4,7 +4,7 @@ module load apptainer
 
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env.def"}
-DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env-selfinstall.def"}
+DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env-gitinstall.def"}
 IMAGE_DIR=${IMAGE_DIR:-"/fred/oz022/wdong/tau_eos_radius/containers"}
 echo "Project root: $PROJECT_ROOT"
 echo "Definition file: $DEF_FILE"
