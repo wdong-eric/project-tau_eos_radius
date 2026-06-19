@@ -335,7 +335,7 @@ From: mambaorg/micromamba:1.4.6-jammy
     micromamba clean -a -y
 
     # If your env.yml uses a different name, change this.
-    export ENV_NAME=timing-viterbi
+    export ENV_NAME=<env-name>
     export CONDA_PREFIX=/opt/conda/envs/${ENV_NAME}
     export PATH="${CONDA_PREFIX}/bin:/opt/conda/bin:${PATH}"
     export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
@@ -420,16 +420,16 @@ From: mambaorg/micromamba:1.4.6-jammy
     rm -rf /var/lib/apt/lists/* /tmp/*
 
 %environment
-    export ENV_NAME=timing-viterbi
-    export CONDA_PREFIX=/opt/conda/envs/timing-viterbi
-    export PATH=/opt/conda/envs/timing-viterbi/bin:/opt/conda/bin:$PATH
-    export LD_LIBRARY_PATH=/opt/conda/envs/timing-viterbi/lib:$LD_LIBRARY_PATH
+    export ENV_NAME=<env-name>
+    export CONDA_PREFIX=/opt/conda/envs/${ENV_NAME}
+    export PATH=${CONDA_PREFIX}/bin:/opt/conda/bin:$PATH
+    export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH
     export PYTHONNOUSERSITE=1
 
     # TEMPO2 PROJECT ONLY:
     # If using conda-forge Tempo2, these are usually:
-    # export TEMPO2=/opt/conda/envs/timing-viterbi/share/tempo2
-    # export T2RUNTIME=/opt/conda/envs/timing-viterbi/share/tempo2
+    # export TEMPO2=${CONDA_PREFIX}/share/tempo2
+    # export T2RUNTIME=${CONDA_PREFIX}/share/tempo2
     #
     # If using source-built Tempo2, use:
     # export TEMPO2=/opt/tempo2/share/tempo2
@@ -472,7 +472,6 @@ make
 make install
 
 mkdir -p /opt/viterbi_cfs
-tar -xzf /opt/project/viterbi_cfs-src.tar.gz --strip-components=1 -C /opt/viterbi_cfs
 cmake \
     -S /opt/viterbi_cfs \
     -B /opt/viterbi_cfs/build \
@@ -508,59 +507,19 @@ make plugins-install
 
 ### 5.2. Minimal `env.yml` examples
 
-For a Tempo2 timing image using conda-forge Tempo2:
-
-```yaml
-name: timing
-channels:
-  - conda-forge
-  - nodefaults
-dependencies:
-  - python=3.11
-  - pip
-  - numpy
-  - scipy
-  - astropy
-  - tempo2
-  - libstempo
-```
-
-For a Viterbi image:
-
-```yaml
-name: viterbi_cfs
-channels:
-  - conda-forge
-  - nodefaults
-dependencies:
-  - python=3.11
-  - pip
-  - cmake
-  - make
-  - compilers
-  - gfortran
-  - git-lfs
-  - swig
-  - gsl
-  - fftw
-  - cfitsio
-  # Pin CUDA packages only after checking the OzSTAR partition/driver.
-  # - cuda-version=12
-  # - cuda-nvcc
-  # - cuda-cudart-dev
-```
+See `/fred/oz022/nlow/apptainer/env.yml` for a complete example for viterbi by Nicholas Low.
 
 ### 5.3. Build and smoke-test a copied recipe
 
-After copying the skeleton into your own `.def`, build and test that specific image:
+After copying the skeleton into your own `.def`, build and test that specific image, for example:
 
 ```bash
 module load apptainer
-cd /fred/oz022/wdong/tau_eos_radius
+cd /fred/oz022/<path-to-your-project-dir>
 
 DEF_FILE=containers/my_project.def
 LOCKHASH=$(sha256sum "$DEF_FILE" containers/env.yml | sha256sum | cut -c1-12)
-IMAGE="/fred/oz022/wdong/tau_eos_radius/containers/my_project-${LOCKHASH}.sif"
+IMAGE="/fred/oz022/<path-to-your-project-dir>/containers/my_project-${LOCKHASH}.sif"
 
 apptainer build "$IMAGE" "$DEF_FILE"
 
@@ -577,12 +536,12 @@ apptainer exec \
 
 For a GPU Viterbi run, add `--nv` to `apptainer exec`.
 
-### 5.4. uv mini-example for `tau_eos_radius` Tempo2 work
+### 5.4. uv mini-example for Eric's work using Tempo2
 
-The uv workflow is useful for this repository, but it is not the recommended group default. Keep it as a Tempo2-only mini-example for people who want this exact `pyproject.toml` and `uv.lock` workflow.
+This is a Tempo2-only mini-example for people prefer `pyproject.toml` and `uv.lock` workflow with uv.
 
 - `containers/timing_env.def` installs conda-forge `tempo2`/`libstempo`, then uses `uv.lock` and `pyproject.toml`.
-- `containers/timing_env-selfinstall.def` builds Tempo2 from source, then uses `uv.lock` and `pyproject.toml`.
+- `containers/timing_env-gitinstall.def` builds Tempo2 from source, then uses `uv.lock` and `pyproject.toml`.
 
 This differs from the normal conda-style Tempo2 image in one important way: micromamba provides the base Python and compiled timing stack, but uv does the project dependency sync from the lock file. The intended layer order is:
 
@@ -597,7 +556,7 @@ minimal micromamba Jammy base
 For the conda-forge Tempo2 version, the project-specific sync looks like:
 
 ```bash
-cd /opt/tau_eos_radius
+cd /opt/project
 UV_PROJECT_ENVIRONMENT=/opt/conda \
   /opt/conda/bin/uv sync \
     --frozen \
@@ -607,10 +566,10 @@ UV_PROJECT_ENVIRONMENT=/opt/conda \
     --no-managed-python
 ```
 
-For the source-built Tempo2 version, add the extras that need Python-side optional packages:
+For the source-built Tempo2 version. The extra flag installs `libstempo`, which is defined in `pyproject.toml`:
 
 ```bash
-cd /opt/tau_eos_radius
+cd /opt/project
 UV_PROJECT_ENVIRONMENT=/opt/conda \
   /opt/conda/bin/uv sync \
     --frozen \
@@ -630,21 +589,6 @@ The flags are doing specific work here:
 - `--no-dev` skips local development dependencies such as test or notebook-kernel tooling.
 - `--no-managed-python` forces uv to use the Python already provided by micromamba.
 - `--no-install-project` installs the dependencies but not the current project package. This is useful in containers because the active source tree is normally bind-mounted from `/fred` at runtime. It is especially important here because `pyproject.toml` has `package = true`; without this flag, uv may try to build/install the project itself from whatever source files were copied into the image.
-
-Use these when you specifically want the repository's locked uv environment:
-
-```bash
-module load apptainer
-cd /fred/oz022/wdong/tau_eos_radius
-
-IMAGE=$(bash containers/build_container.sh containers/timing_env.def)
-
-apptainer exec \
-    --cleanenv \
-    -B /fred/oz022:/fred/oz022 \
-    "$IMAGE" \
-    python /fred/oz022/wdong/tau_eos_radius/scripts/check_environment.py
-```
 
 ### 5.5. Image versioning
 
@@ -694,14 +638,14 @@ Example:
 
 module load apptainer
 
-PROJECT_ROOT="/fred/oz022/wdong/tau_eos_radius"
+PROJECT_ROOT="<path-to-your-dir>"
 cd "$PROJECT_ROOT"
 
 mkdir -p logs
 
 DEF_FILE=containers/my_project.def
 LOCKHASH=$(sha256sum "$DEF_FILE" containers/env.yml | sha256sum | cut -c1-12)
-IMAGE="/fred/oz022/wdong/tau_eos_radius/containers/my_project-${LOCKHASH}.sif"
+IMAGE="${PROJECT_ROOT}/containers/my_project-${LOCKHASH}.sif"
 LOCAL_IMAGE="$JOBFS/$(basename "$IMAGE")"
 
 if [ ! -f "$IMAGE" ]; then
@@ -714,11 +658,7 @@ apptainer exec \
     --cleanenv \
     -B /fred/oz022:/fred/oz022 \
     "$LOCAL_IMAGE" \
-    bash -lc '
-        cd /fred/oz022/wdong/tau_eos_radius
-        export PYTHONPATH=/fred/oz022/wdong/tau_eos_radius/src:$PYTHONPATH
-        python scripts/check_environment.py
-    '
+    <command-to-run>
 ```
 
 Make sure the requested temporary storage is larger than the `.sif` image.
