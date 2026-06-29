@@ -41,6 +41,7 @@ class SubmitConfig:
     timfile: str
     out_directory: str
     tag: str
+    model: str
     run_time: str
     cpus_per_task: int
     gpus: int | None
@@ -58,7 +59,8 @@ class SubmitConfig:
     python_bin: str
     activate_venv_path: str | None
     numeric_impl: str | None
-    dm_process: str
+    data_mode: str | None
+    dm_process: str | None
     tempo_residual: bool
     tie_initial_spin_offsets: bool
     force_global_system_tag: bool
@@ -84,6 +86,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timfile", type=str, default=None)
     parser.add_argument("--out_directory", type=str, default=None)
     parser.add_argument("--tag", type=str, default=None)
+    parser.add_argument(
+        "--model",
+        choices=["strn1c", "two_component"],
+        default=None,
+        help="Forward model selection to the analysis script.",
+    )
 
     parser.add_argument("--time", dest="run_time", type=str, default=None)
     parser.add_argument("--cpus_per_task", type=int, default=None)
@@ -114,6 +122,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--activate_venv_path", type=str, default=None)
     parser.add_argument("--mail_user", type=str, default=None)
     parser.add_argument("--numeric_impl", choices=["jax", "numpy"], default=None)
+    parser.add_argument("--data_mode", choices=["nb", "wb"], default=None)
     parser.add_argument("--dm_process", choices=["rw", "ou"], default=None)
     parser.add_argument(
         "--tempo_residual",
@@ -165,6 +174,9 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         _cfg_get(cfg, [("run_config", "out_directory"), ("run", "out_directory")]),
     )
     tag = _coalesce(args.tag, _cfg_get(cfg, [("run_config", "tag"), ("run", "tag")]))
+    model = _coalesce(args.model, _cfg_get(cfg, [("model_spec", "name")]))
+    if model is None:
+        model = "strn1c"
 
     run_time = _coalesce(
         args.run_time, _cfg_get(cfg, [("slurm", "time"), ("slurm", "script_runtime")])
@@ -205,7 +217,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
 
     python_script = (
         _coalesce(args.python_script, _cfg_get(cfg, [("slurm", "python_script")]))
-        or "mwe.py"
+        or "scripts/run_single_model.py"
     )
     python_bin = (
         _coalesce(args.python_bin, _cfg_get(cfg, [("slurm", "python_bin")])) or "python"
@@ -217,6 +229,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     numeric_impl = _coalesce(
         args.numeric_impl, _cfg_get(cfg, [("data_spec", "numeric_impl")])
     )
+    data_mode = _coalesce(args.data_mode, _cfg_get(cfg, [("data_spec", "data_mode")]))
     dm_process = _coalesce(
         args.dm_process, _cfg_get(cfg, [("data_spec", "dm_process")])
     )
@@ -251,15 +264,22 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         )
     )
 
+    if model not in {"strn1c", "two_component"}:
+        raise ValueError(
+            f"Unknown model '{model}'. Expected 'strn1c' or 'two_component'."
+        )
+    if data_mode is not None and data_mode not in {"nb", "wb"}:
+        raise ValueError(f"Unknown data_mode '{data_mode}'. Expected 'nb' or 'wb'.")
+
     required = {
         "parfile": parfile,
         "timfile": timfile,
         "out_directory": out_directory,
         "tag": tag,
+        "model": model,
         "time": run_time,
         "cpus_per_task": cpus_per_task,
         "numeric_impl": numeric_impl,
-        "dm_process": dm_process,
         "sampler_backend": sampler_backend,
         "num_samples": num_samples,
         "seed": seed,
@@ -317,6 +337,7 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         timfile=str(timfile),
         out_directory=str(out_directory),
         tag=str(tag),
+        model=str(model),
         run_time=str(run_time),
         cpus_per_task=int(cpus_per_task),
         gpus=None if gpus is None else int(gpus),
@@ -334,7 +355,8 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         python_bin=str(python_bin),
         activate_venv_path=activate_venv_path,
         numeric_impl=numeric_impl,
-        dm_process=str(dm_process),
+        data_mode=None if data_mode is None else str(data_mode),
+        dm_process=None if dm_process is None else str(dm_process),
         tempo_residual=bool(tempo_residual),
         tie_initial_spin_offsets=bool(tie_initial_spin_offsets),
         force_global_system_tag=bool(force_global_system_tag),
@@ -357,6 +379,8 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         shlex.quote(cfg.out_directory),
         "--tag",
         shlex.quote(cfg.tag),
+        "--model",
+        shlex.quote(cfg.model),
         "--sampler_backend",
         shlex.quote(cfg.sampler_backend),
         "--num_samples",
@@ -381,7 +405,10 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         parts.extend(["--acceptance_prob", str(cfg.acceptance_prob)])
     if cfg.numeric_impl:
         parts.extend(["--numeric_impl", shlex.quote(cfg.numeric_impl)])
-    parts.extend(["--dm_process", shlex.quote(cfg.dm_process)])
+    if cfg.data_mode:
+        parts.extend(["--data_mode", shlex.quote(cfg.data_mode)])
+    if cfg.dm_process:
+        parts.extend(["--dm_process", shlex.quote(cfg.dm_process)])
     parts.append("--tempo_residual" if cfg.tempo_residual else "--no-tempo_residual")
     parts.append(
         "--tie_initial_spin_offsets"

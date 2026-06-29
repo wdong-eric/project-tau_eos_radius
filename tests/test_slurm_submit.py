@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import tau_eos_radius.scripts.slurm_pipe as slurm_pipe
+import scripts.slurm_pipe as slurm_pipe
 from timkf.pipeline.slurm import render_sbatch_script, sbatch_temp_job_on_ozstar
 
 
@@ -187,8 +187,6 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
             "3G",
             "--numeric_impl",
             "jax",
-            "--dm_process",
-            "rw",
             "--num_warmup",
             "20",
             "--num_samples",
@@ -210,12 +208,66 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
     assert "--sampler_backend nuts" in cmd
     assert "--acceptance_prob 0.92" in cmd
     assert "--num_chains 4" in cmd
-    assert "--dm_process rw" in cmd
+    assert "--dm_process" not in cmd
     assert "--tempo_residual" in cmd
     assert "--tie_initial_spin_offsets" in cmd
     assert "--no-force_global_system_tag" in cmd
     assert f"--parfile {str(par)}" in cmd
     assert f"--timfile {str(tim)}" in cmd
+
+
+def test_slurm_pipe_forwards_model_and_data_mode(tmp_path: Path):
+    par = tmp_path / "J2145.par"
+    tim = tmp_path / "J2145.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "J2145_strn1c",
+            "--python_script",
+            str(script),
+            "--model",
+            "strn1c",
+            "--data_mode",
+            "nb",
+            "--time",
+            "01:00:00",
+            "--cpus_per_task",
+            "2",
+            "--mem_per_cpu",
+            "3G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "20",
+            "--num_samples",
+            "30",
+            "--num_chains",
+            "2",
+            "--seed",
+            "5",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.model == "strn1c"
+    assert cfg.data_mode == "nb"
+    assert cfg.dm_process is None
+    assert "--model strn1c" in cmd
+    assert "--data_mode nb" in cmd
+    assert "--dm_process" not in cmd
 
 
 def test_slurm_pipe_rejects_chain_mismatch_without_override(tmp_path: Path):

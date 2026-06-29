@@ -276,7 +276,7 @@ def test_cli_rejects_missing_dmx_parfile(tmp_path: Path):
         )
 
 
-def test_cli_data_mode_alias_is_canonicalized_and_persisted(tmp_path: Path):
+def test_cli_data_mode_is_persisted(tmp_path: Path):
     par = tmp_path / "mode.par"
     tim = tmp_path / "mode.tim"
     _touch(par)
@@ -293,14 +293,114 @@ def test_cli_data_mode_alias_is_canonicalized_and_persisted(tmp_path: Path):
             "--timfile",
             str(tim),
             "--data_mode",
-            "wb",
+            "nb",
             *_required_runtime_args(),
         ]
     )
 
-    assert cli.args.data_mode == "wb"
+    assert cli.args.data_mode == "nb"
     cfg = _read_cfg(Path(cli.local_cfg_path))
-    assert cfg.get("data_spec", "data_mode") == "wb"
+    assert cfg.get("data_spec", "data_mode") == "nb"
+
+
+def test_cli_model_is_persisted_and_reused(tmp_path: Path):
+    par = tmp_path / "model.par"
+    tim = tmp_path / "model.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli1 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetModel",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--model",
+            "strn1c",
+            "--data_mode",
+            "nb",
+            *_required_runtime_args(),
+        ]
+    )
+
+    assert cli1.args.model == "strn1c"
+    cfg = _read_cfg(Path(cli1.local_cfg_path))
+    assert cfg.get("model_spec", "name") == "strn1c"
+
+    cli2 = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetModel",
+        ]
+    )
+    assert cli2.args.model == "strn1c"
+
+
+def test_cli_strn1c_rejects_wideband_mode(tmp_path: Path):
+    par = tmp_path / "strn_wb.par"
+    tim = tmp_path / "strn_wb.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="strn1c.*data_mode='nb'"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetStrnWb",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                "--model",
+                "strn1c",
+                "--data_mode",
+                "wb",
+                *_required_runtime_args(),
+            ]
+        )
+
+
+def test_cli_strn1c_rejects_numpy_backend(tmp_path: Path):
+    par = tmp_path / "strn_numpy.par"
+    tim = tmp_path / "strn_numpy.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="strn1c.*numeric_impl='jax'"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetStrnNumpy",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                "--model",
+                "strn1c",
+                "--numeric_impl",
+                "numpy",
+                "--dm_process",
+                "rw",
+                "--num_warmup",
+                "10",
+                "--num_samples",
+                "20",
+                "--num_chains",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
 
 
 def test_cli_dm_process_and_tie_initial_spin_offsets_are_persisted(tmp_path: Path):

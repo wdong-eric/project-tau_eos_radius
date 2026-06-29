@@ -9,8 +9,11 @@ from typing import Any
 class PipelineCLI:
     """Command line interface for the per-pulsar analysis pipeline."""
 
+    MODEL_CHOICES = ("strn1c", "two_component")
+
     # Map CLI argument names to (section, key, cast_type)
     CONFIG_MAPPABLES: dict[str, tuple[str, str, type]] = {
+        "model": ("model_spec", "name", str),
         "parfile": ("data_spec", "parfile", str),
         "dmx_parfile": ("data_spec", "dmx_parfile", str),
         "timfile": ("data_spec", "timfile", str),
@@ -39,6 +42,7 @@ class PipelineCLI:
             description="Per-pulsar Analysis pipeline"
         )
         self._add_inicfg_args()
+        self._add_model_args()
         self._add_common_args()
         self._add_output_args()
         self._add_sampler_args()
@@ -81,6 +85,16 @@ class PipelineCLI:
             nargs="*",
             action="append",
             type=str,
+        )
+
+    def _add_model_args(self):
+        model = self.parser.add_argument_group("Model Specification")
+        model.add_argument(
+            "--model",
+            type=str,
+            default=None,
+            choices=self.MODEL_CHOICES,
+            help="Timing-noise model to run.",
         )
 
     def _add_common_args(self):
@@ -301,6 +315,9 @@ class PipelineCLI:
         if self.args.sampler_backend is None:
             self.args.sampler_backend = "nuts"
             self._set_config_value("sampler_config", "sampler_backend", "nuts")
+        if self.args.model is None:
+            self.args.model = "strn1c"
+            self._set_config_value("model_spec", "name", self.args.model)
 
     def _validate_args(self, args):
         if args.parfile is None or args.timfile is None:
@@ -327,7 +344,6 @@ class PipelineCLI:
 
         required_always = {
             "numeric_impl": args.numeric_impl,
-            "dm_process": args.dm_process,
         }
         missing_always = [k for k, v in required_always.items() if v is None]
         if missing_always:
@@ -336,6 +352,14 @@ class PipelineCLI:
                 + ", ".join(missing_always)
                 + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
+
+        if args.model in {"strn1c", "two_component"}:
+            if args.numeric_impl != "jax":
+                raise ValueError(f"model='{args.model}' requires numeric_impl='jax'.")
+            if args.data_mode not in (None, "nb"):
+                raise ValueError(
+                    f"model='{args.model}' currently supports data_mode='nb' only."
+                )
 
         required_sampler = {
             "num_samples": args.num_samples,

@@ -1,7 +1,11 @@
 import configparser
 
+import pytest
+
 from timkf.pipeline.prior_handling import (
+    build_one_component_strn_transform_fn,
     build_two_component_dm_transform_fn,
+    build_two_component_phase_transform_fn,
     canonicalize_prior_name,
     create_prior_specs,
     expand_noise_priors_by_system,
@@ -68,6 +72,9 @@ def test_parse_prior_section_supports_literal_spec_dict():
 
 def test_canonicalize_prior_name_supports_shared_and_per_system_noise():
     assert canonicalize_prior_name("efac") == "EFAC"
+    assert canonicalize_prior_name("equad") == "EQUAD"
+    assert canonicalize_prior_name("jitter") == "jitter"
+    assert canonicalize_prior_name("log10qc") == "log10Qc"
     assert canonicalize_prior_name("dmefac") == "DMEFAC"
     assert canonicalize_prior_name("log10dmequad") == "log10DMEQUAD"
     assert (
@@ -126,6 +133,87 @@ def test_expand_noise_priors_by_system_supports_narrowband_jitter_defaults():
     assert expanded["log10EQUAD_rcvr_800_guppi"] == ("u", -10.0, -6.0)
     assert expanded["log10jitter_rcvr1_2_guppi"] == ("fixed", 0.0)
     assert expanded["log10jitter_rcvr_800_guppi"] == ("fixed", 1e-6)
+
+
+def test_expand_noise_priors_by_system_supports_physical_narrowband_noise():
+    expanded = expand_noise_priors_by_system(
+        {
+            "EFAC": ("u", 0.5, 2.0),
+            "EQUAD": ("fixed", 0.0),
+            "jitter": ("fixed", 1e-8),
+        },
+        data_mode="nb",
+        system_tags_unique=("UTMOST",),
+    )
+
+    assert expanded["EFAC_UTMOST"] == ("u", 0.5, 2.0)
+    assert expanded["EQUAD_UTMOST"] == ("fixed", 0.0)
+    assert expanded["jitter_UTMOST"] == ("fixed", 1e-8)
+
+
+def test_one_component_strn_transform_maps_scaled_and_log10_parameters():
+    transform = build_one_component_strn_transform_fn(system_tags_unique=("UTMOST",))
+
+    params = transform(
+        {
+            "delta_phic_0": 0.0,
+            "z_delta_omgc_0": 3.0,
+            "z_delta_omgc_dot": -2.0,
+            "log10Qc": -24.0,
+            "EFAC_UTMOST": 1.2,
+            "log10EQUAD_UTMOST": -7.0,
+            "log10jitter_UTMOST": -8.0,
+        }
+    )
+
+    assert float(params["delta_omgc_0"]) == pytest.approx(3.0e-9)
+    assert float(params["delta_omgc_dot"]) == pytest.approx(-2.0e-18)
+    assert float(params["Qc"]) == pytest.approx(1e-24)
+    assert float(params["EQUAD_UTMOST"]) == pytest.approx(1e-7)
+    assert float(params["jitter_UTMOST"]) == pytest.approx(1e-8)
+
+
+def test_one_component_strn_transform_requires_per_system_jitter():
+    transform = build_one_component_strn_transform_fn(system_tags_unique=("UTMOST",))
+
+    with pytest.raises(ValueError, match="jitter_UTMOST"):
+        transform(
+            {
+                "delta_phic_0": 0.0,
+                "z_delta_omgc_0": 0.0,
+                "z_delta_omgc_dot": 0.0,
+                "Qc": 1e-24,
+                "EFAC_UTMOST": 1.0,
+                "EQUAD_UTMOST": 0.0,
+            }
+        )
+
+
+def test_two_component_phase_transform_has_no_dm_requirements():
+    transform = build_two_component_phase_transform_fn(system_tags_unique=("UTMOST",))
+
+    params = transform(
+        {
+            "delta_phic_0": 0.0,
+            "delta_phis_0": 0.0,
+            "z_delta_omgc_0": 1.0,
+            "z_delta_omgc_dot": -1.0,
+            "log10tau": 5.0,
+            "lag": 1e-5,
+            "ratio": 0.25,
+            "log10Qtot": -24.0,
+            "fqs": 0.4,
+            "EFAC_UTMOST": 1.0,
+            "EQUAD_UTMOST": 0.0,
+            "jitter_UTMOST": 0.0,
+        }
+    )
+
+    assert "Qdm" not in params
+    assert "delta_dm_0" not in params
+    assert float(params["tau"]) == pytest.approx(1e5)
+    assert float(params["x_s"]) == pytest.approx(0.2)
+    assert float(params["Qtot"]) == pytest.approx(1e-24)
 
 
 def test_transform_fn_requires_tau_dm_for_ou_process():

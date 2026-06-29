@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 
+from timkf.kalman import KalmanFilterStandard, PreparedKFInputs
+from timkf.models import TwoComponentPhaseModel
 from timkf.models.two_component.numerics import jax_impl, numpy_impl
 
 
@@ -63,3 +65,58 @@ def test_two_component_mpmath_fqb_agree_for_asymmetric_split_when_available():
     np.testing.assert_allclose(
         np.asarray(b_mp, dtype=np.float64), np.asarray(b_np), rtol=1e-10, atol=0.0
     )
+
+
+def test_two_component_phase_model_prepares_phase_only_kf_inputs():
+    times = np.array([0.0, 10.0, 30.0, 75.0], dtype=np.float64)
+    y_by_epoch = [
+        np.array([0.0], dtype=np.float64),
+        np.array([1.0e-4, -1.5e-4], dtype=np.float64),
+        np.array([2.0e-4], dtype=np.float64),
+        np.array([2.5e-4], dtype=np.float64),
+    ]
+    var_by_epoch = [
+        np.array([1.0e-6], dtype=np.float64),
+        np.array([1.0e-6, 2.0e-6], dtype=np.float64),
+        np.array([1.5e-6], dtype=np.float64),
+        np.array([1.0e-6], dtype=np.float64),
+    ]
+    system_by_epoch = [
+        np.array(["UTMOST"]),
+        np.array(["UTMOST", "UTMOST"]),
+        np.array(["UTMOST"]),
+        np.array(["UTMOST"]),
+    ]
+    model = TwoComponentPhaseModel(
+        times=times,
+        data=y_by_epoch,
+        meas_cov_diag=var_by_epoch,
+        omega_ref=100.0,
+        system_tag_by_epoch=system_by_epoch,
+        numeric_impl="jax",
+    )
+
+    prepared = model.prepare(
+        {
+            "delta_phic_0": 0.0,
+            "delta_phis_0": 0.0,
+            "delta_omgc_0": 0.0,
+            "delta_omgc_dot": 1.0e-12,
+            "tau": 100.0,
+            "lag": 1.0e-6,
+            "x_s": 0.2,
+            "Qtot": 1.0e-24,
+            "fqs": 0.4,
+            "EFAC_UTMOST": 1.0,
+            "EQUAD_UTMOST": 0.0,
+            "jitter_UTMOST": 0.0,
+        }
+    )
+
+    assert isinstance(prepared, PreparedKFInputs)
+    assert prepared.y.shape == (4, 2)
+    assert prepared.H.shape == (4, 2, 4)
+    assert prepared.F.shape == (3, 4, 4)
+    assert prepared.Q.shape == (3, 4, 4)
+    assert prepared.B.shape == (3, 4)
+    assert np.isfinite(float(KalmanFilterStandard(prepared).get_likelihood()))

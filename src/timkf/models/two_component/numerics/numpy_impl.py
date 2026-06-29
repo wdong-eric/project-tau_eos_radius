@@ -86,12 +86,32 @@ def make_KFmats_FQB_2C(dts, tau, lag, d_omgc_dot, x_s, Qtot, fqs):
     return F, Q, B
 
 
-def initial_state_guess(
+def make_initial_state_2C(d_phic0, d_phis0, d_omgc0, d_omgs0, measurement_R, dt_av):
+    """Initial state and covariance for the phase-only two-component model."""
+    d_phic0 = dtype(d_phic0)
+    d_phis0 = dtype(d_phis0)
+    d_omgc0 = dtype(d_omgc0)
+    d_omgs0 = dtype(d_omgs0)
+
+    phase_cov_arr = np.asarray(measurement_R, dtype=dtype)
+    if phase_cov_arr.ndim == 0:
+        phase_cov = phase_cov_arr
+    elif phase_cov_arr.ndim == 1:
+        phase_cov = phase_cov_arr[0]
+    else:
+        phase_cov = phase_cov_arr[0, 0]
+    freq_cov = phase_cov / (dt_av) ** 2
+
+    X0 = np.array([d_phic0, d_phis0, d_omgc0, d_omgs0], dtype=dtype)
+    P0 = np.diagflat([phase_cov, phase_cov, freq_cov, freq_cov]).astype(dtype)
+
+    return X0, P0
+
+
+def make_initial_state_2C_with_dm(
     d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, *, beta_MHz
 ):
-    """
-    Initial states and covariances guess for Kalman filter input: x0, P0.
-    """
+    """Mirror the JAX backend public name for the two-component + DM model."""
     d_phic0 = dtype(d_phic0)
     d_phis0 = dtype(d_phis0)
     d_omgc0 = dtype(d_omgc0)
@@ -112,22 +132,6 @@ def initial_state_guess(
     P0 = np.diagflat([phase_cov, phase_cov, freq_cov, freq_cov, dm_cov]).astype(dtype)
 
     return X0, P0
-
-
-def make_initial_state_2C_with_dm(
-    d_phic0, d_phis0, d_omgc0, d_omgs0, d_dm0, measurement_R, dt_av, *, beta_MHz
-):
-    """Mirror the JAX backend public name for the two-component + DM model."""
-    return initial_state_guess(
-        d_phic0,
-        d_phis0,
-        d_omgc0,
-        d_omgs0,
-        d_dm0,
-        measurement_R,
-        dt_av,
-        beta_MHz=beta_MHz,
-    )
 
 
 def _construct_dm_transit_F(dts, tau_dm=None):

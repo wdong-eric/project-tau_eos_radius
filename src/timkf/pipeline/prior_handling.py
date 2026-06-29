@@ -34,13 +34,20 @@ _PRIOR_ALIASES = {
 }
 _WIDEBAND_BASE_PRIOR_NAME_MAP = {
     "EFAC".lower(): "EFAC",
+    "EQUAD".lower(): "EQUAD",
     "log10EQUAD".lower(): "log10EQUAD",
     "DMEFAC".lower(): "DMEFAC",
+    "DMEQUAD".lower(): "DMEQUAD",
     "log10DMEQUAD".lower(): "log10DMEQUAD",
 }
 
 _BASE_PRIOR_NAME_MAP = {
     **_WIDEBAND_BASE_PRIOR_NAME_MAP,
+    "Qc".lower(): "Qc",
+    "Qs".lower(): "Qs",
+    "Qdm".lower(): "Qdm",
+    "Qtot".lower(): "Qtot",
+    "jitter".lower(): "jitter",
     "log10jitter": "log10jitter",
     "log10qdm": "log10Qdm",
     "log10qc": "log10Qc",
@@ -49,9 +56,13 @@ _BASE_PRIOR_NAME_MAP = {
 }
 _SYSTEM_PRIOR_PREFIXES = {
     "efac_": "EFAC_",
+    "equad_": "EQUAD_",
     "log10equad_": "log10EQUAD_",
     "dmefac_": "DMEFAC_",
+    "dmequad_": "DMEQUAD_",
     "log10dmequad_": "log10DMEQUAD_",
+    "jitter_": "jitter_",
+    "log10jitter_": "log10jitter_",
 }
 
 
@@ -197,14 +208,18 @@ def expand_noise_priors_by_system(
     if data_mode == "nb":
         shared_to_per_system = {
             "EFAC": "EFAC",
+            "EQUAD": "EQUAD",
             "log10EQUAD": "log10EQUAD",
+            "jitter": "jitter",
             "log10jitter": "log10jitter",
         }
     elif data_mode == "wb":
         shared_to_per_system = {
             "EFAC": "EFAC",
+            "EQUAD": "EQUAD",
             "log10EQUAD": "log10EQUAD",
             "DMEFAC": "DMEFAC",
+            "DMEQUAD": "DMEQUAD",
             "log10DMEQUAD": "log10DMEQUAD",
         }
     else:
@@ -216,6 +231,23 @@ def expand_noise_priors_by_system(
         # Shared priors act as defaults; explicit per-system priors still win.
         for system_tag in system_tags_unique:
             out.setdefault(f"{prefix}_{system_tag}", spec)
+    return out
+
+
+def _materialize_log10_parameters(
+    p: dict[str, jnp.ndarray],
+) -> dict[str, jnp.ndarray]:
+    """Convert sampled log10 parameters to their physical-space names."""
+    out = dict(p)
+    for key in list(out.keys()):
+        if "log10" not in key:
+            continue
+        key_without_log10 = key.replace("log10", "", 1)
+        if key_without_log10 in out:
+            raise ValueError(
+                f"Provide only one of {key} and {key_without_log10} in priors."
+            )
+        out[key_without_log10] = jnp.power(10.0, out.pop(key))
     return out
 
 
@@ -339,10 +371,7 @@ def build_two_component_dm_transform_fn(
             )
         # The sampler may expose positive parameters in log10-space, but the
         # Kalman/model code only consumes physical-space parameter names.
-        for key in list(p.keys()):
-            if "log10" in key:
-                key_without_log10 = key.replace("log10", "")
-                p[key_without_log10] = jnp.power(10.0, p.pop(key))
+        p = _materialize_log10_parameters(p)
 
         p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc_0")
         p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
@@ -372,6 +401,150 @@ def build_two_component_dm_transform_fn(
             raise ValueError(
                 "tie_initial_spin_offsets=True forbids delta_omgs_0 in the physical parameter set."
             )
+
+        missing = [k for k in required_keys if k not in p]
+        if missing:
+            raise ValueError(
+                "Missing required physical parameters after transform: "
+                + ", ".join(missing)
+                + ". Declare them in [priors] (sampled or fixed/delta)."
+            )
+        return p
+
+    return _transform_fn
+
+
+def build_two_component_phase_transform_fn(
+    *,
+    system_tags_unique: tuple[str, ...] = (),
+    tie_initial_spin_offsets: bool = True,
+):
+    """Create latent->physical transform for the phase-only two-component model."""
+    required_keys = [
+        "delta_phic_0",
+        "delta_phis_0",
+        "delta_omgc_0",
+        "delta_omgc_dot",
+        "tau",
+        "x_s",
+        "Qtot",
+        "fqs",
+        "lag",
+    ]
+    if not tie_initial_spin_offsets:
+        required_keys.append("delta_omgs_0")
+    for system_tag in system_tags_unique:
+        required_keys.extend(
+            (
+                f"EFAC_{system_tag}",
+                f"EQUAD_{system_tag}",
+                f"jitter_{system_tag}",
+            )
+        )
+    required_keys = tuple(required_keys)
+
+    omgc0_scale = jnp.asarray(Z_OMGC0, dtype=jnp.float64)
+    omgc_dot_scale = jnp.asarray(Z_OMGC_DOT, dtype=jnp.float64)
+
+    def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
+        p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+        missing_scaled = [
+            key for key in ("z_delta_omgc_0", "z_delta_omgc_dot") if key not in p
+        ]
+        if missing_scaled:
+            raise ValueError(
+                "Missing required scaled spin priors: "
+                + ", ".join(missing_scaled)
+                + ". Declare them explicitly, or enable derive_missing_spin_priors."
+            )
+
+        p = _materialize_log10_parameters(p)
+        p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc_0")
+        p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
+
+        ratio_keys = [k for k in ("ratio", "x_s") if k in p]
+        if len(ratio_keys) > 1:
+            raise ValueError(
+                "Provide only one of ratio/log10ratio/x_s/log10x_s in priors."
+            )
+        if "ratio" in p:
+            ratio = p.pop("ratio")
+            p["x_s"] = ratio / (ratio + 1.0)
+
+        fqs_keys = [k for k in ("fqs", "eta") if k in p]
+        if len(fqs_keys) > 1:
+            raise ValueError(
+                "Provide only one of fqs/log10fqs/eta/log10eta in priors."
+            )
+        if "eta" in p:
+            eta = p.pop("eta")
+            x_s = p.get("x_s")
+            fqs = jax.nn.sigmoid(eta + logit(x_s))
+            p["fqs"] = fqs
+
+        if tie_initial_spin_offsets and "delta_omgs_0" in p:
+            raise ValueError(
+                "tie_initial_spin_offsets=True forbids delta_omgs_0 in the physical parameter set."
+            )
+
+        missing = [k for k in required_keys if k not in p]
+        if missing:
+            raise ValueError(
+                "Missing required physical parameters after transform: "
+                + ", ".join(missing)
+                + ". Declare them in [priors] (sampled or fixed/delta)."
+            )
+        return p
+
+    return _transform_fn
+
+
+def build_one_component_strn_transform_fn(
+    *,
+    system_tags_unique: tuple[str, ...] = (),
+):
+    """Create latent->physical transform for the one-component STRN model."""
+    required_keys = [
+        "delta_phic_0",
+        "delta_omgc_0",
+        "delta_omgc_dot",
+        "Qc",
+    ]
+    for system_tag in system_tags_unique:
+        required_keys.extend(
+            (
+                f"EFAC_{system_tag}",
+                f"EQUAD_{system_tag}",
+                f"jitter_{system_tag}",
+            )
+        )
+    required_keys = tuple(required_keys)
+
+    omgc0_scale = jnp.asarray(Z_OMGC0, dtype=jnp.float64)
+    omgc_dot_scale = jnp.asarray(Z_OMGC_DOT, dtype=jnp.float64)
+
+    def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
+        p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+        missing_scaled = [
+            key for key in ("z_delta_omgc_0", "z_delta_omgc_dot") if key not in p
+        ]
+        if missing_scaled:
+            raise ValueError(
+                "Missing required scaled spin priors: "
+                + ", ".join(missing_scaled)
+                + ". Declare them explicitly, or enable derive_missing_spin_priors."
+            )
+
+        p = _materialize_log10_parameters(p)
+        for scaled_name, physical_name, scale in (
+            ("z_delta_omgc_0", "delta_omgc_0", omgc0_scale),
+            ("z_delta_omgc_dot", "delta_omgc_dot", omgc_dot_scale),
+        ):
+            if physical_name in p:
+                raise ValueError(
+                    f"Provide {scaled_name}, not both {scaled_name} and {physical_name}."
+                )
+            p[physical_name] = scale * p.pop(scaled_name)
 
         missing = [k for k in required_keys if k not in p]
         if missing:
