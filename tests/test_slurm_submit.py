@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import slurm_pipe
+import tau_eos_radius.scripts.slurm_pipe as slurm_pipe
 from timkf.pipeline.slurm import render_sbatch_script, sbatch_temp_job_on_ozstar
 
 
