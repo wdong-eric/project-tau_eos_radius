@@ -13,9 +13,7 @@ construction when the local platform supports it. Most runtime entry points live
 """
 
 import logging
-import jax
-import numpy as np
-import jax.numpy as jnp
+from typing import Any
 
 logging.basicConfig(
     format="%(asctime)s %(message)s",
@@ -24,7 +22,8 @@ logging.basicConfig(
 src_logger = logging.getLogger(__name__)
 src_logger.setLevel(logging.INFO)
 
-def _linalg_supports_dtype(dtype) -> bool:
+
+def _linalg_supports_dtype(np: Any, dtype: Any) -> bool:
     """Return whether key numpy.linalg ops accept this dtype on this platform."""
     try:
         A = np.eye(1, dtype=dtype)
@@ -38,6 +37,8 @@ def _linalg_supports_dtype(dtype) -> bool:
 
 def _select_np_longdouble_type():
     """Choose longdouble only when it provides extra precision and linalg support."""
+    import numpy as np
+
     if not hasattr(np, "longdouble"):
         src_logger.info("np.longdouble unavailable; using np.float64.")
         return np.float64
@@ -54,7 +55,7 @@ def _select_np_longdouble_type():
         src_logger.info("np.longdouble has float64 precision on this platform; downcasting to np.float64.")
         return np.float64
 
-    if not _linalg_supports_dtype(longdouble):
+    if not _linalg_supports_dtype(np, longdouble):
         src_logger.warning(
             "np.longdouble is unsupported by numpy.linalg on this platform; using np.float64."
         )
@@ -63,7 +64,29 @@ def _select_np_longdouble_type():
     return longdouble
 
 
-NP_LONGDOUBLE_TYPE = _select_np_longdouble_type()
-src_logger.info("Using NP_LONGDOUBLE_TYPE for numpy arrays: %s", NP_LONGDOUBLE_TYPE)
-jax.config.update("jax_enable_x64", True)
-src_logger.info("Always using jnp.float64 for jax arrays: %s", jnp.float64)
+def _configure_jax_x64() -> None:
+    try:
+        import jax
+        import jax.numpy as jnp
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"jax", "jaxlib"}:
+            raise
+        src_logger.info("JAX unavailable at timkf package import; skipping JAX x64 setup.")
+    else:
+        jax.config.update("jax_enable_x64", True)
+        src_logger.info("Always using jnp.float64 for jax arrays: %s", jnp.float64)
+
+
+def __getattr__(name: str) -> Any:
+    if name != "NP_LONGDOUBLE_TYPE":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    value = _select_np_longdouble_type()
+    globals()[name] = value
+    src_logger.info("Using NP_LONGDOUBLE_TYPE for numpy arrays: %s", value)
+    return value
+
+
+__all__ = ["NP_LONGDOUBLE_TYPE"]
+
+_configure_jax_x64()

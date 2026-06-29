@@ -51,6 +51,46 @@ def test_scripts_run_directly_without_pythonpath(script_path: str):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    "script_path",
+    [
+        "scripts/run_utmost_pop.py",
+        "scripts/slurm_pipe.py",
+    ],
+)
+def test_submitter_scripts_do_not_import_inference_stack_for_help(script_path: str):
+    repo_root = Path(__file__).resolve().parents[1]
+    code = """
+import builtins
+import runpy
+import sys
+
+script = sys.argv[1]
+real_import = builtins.__import__
+blocked = ("arviz", "jax", "jaxlib", "numpy", "numpyro")
+
+def fake_import(name, *args, **kwargs):
+    if name in blocked or name.startswith(tuple(prefix + "." for prefix in blocked)):
+        package = name.split(".")[0]
+        raise ModuleNotFoundError(f"No module named {package!r}", name=package)
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = fake_import
+sys.argv = [script, "--help"]
+runpy.run_path(script, run_name="__main__")
+"""
+
+    result = subprocess.run(
+        [sys.executable, "-c", code, script_path],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_discover_targets_uses_utmost_directory_layout(tmp_path: Path):
     data_root = tmp_path / "utmost"
     out_root = tmp_path / "out"
