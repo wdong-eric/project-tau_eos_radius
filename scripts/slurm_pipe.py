@@ -35,6 +35,12 @@ def _coalesce(cli_value: Any, cfg_value: Any) -> Any:
     return cli_value if cli_value is not None else cfg_value
 
 
+def _split_cfg_list(value: str | None) -> list[str]:
+    if value is None:
+        return []
+    return [item.strip() for item in value.replace("\n", ",").split(",") if item.strip()]
+
+
 @dataclass
 class SubmitConfig:
     parfile: str
@@ -58,6 +64,11 @@ class SubmitConfig:
     python_script: str
     python_bin: str
     activate_venv_path: str | None
+    apptainer_image: str | None
+    apptainer_bind: list[str]
+    apptainer_nv: bool
+    apptainer_cleanenv: bool
+    apptainer_module: str | None
     numeric_impl: str | None
     data_mode: str | None
     dm_process: str | None
@@ -120,6 +131,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--python_script", type=str, default=None)
     parser.add_argument("--python_bin", type=str, default=None)
     parser.add_argument("--activate_venv_path", type=str, default=None)
+    parser.add_argument("--apptainer_image", type=str, default=None)
+    parser.add_argument(
+        "--apptainer_bind",
+        action="append",
+        default=[],
+        help="Bind path forwarded to apptainer exec. Repeatable.",
+    )
+    parser.add_argument(
+        "--apptainer_nv",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Forward --nv to apptainer exec.",
+    )
+    parser.add_argument(
+        "--apptainer_cleanenv",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Forward --cleanenv to apptainer exec.",
+    )
+    parser.add_argument("--apptainer_module", type=str, default=None)
     parser.add_argument("--mail_user", type=str, default=None)
     parser.add_argument("--numeric_impl", choices=["jax", "numpy"], default=None)
     parser.add_argument("--data_mode", choices=["nb", "wb"], default=None)
@@ -225,6 +256,24 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     activate_venv_path = _coalesce(
         args.activate_venv_path, _cfg_get(cfg, [("slurm", "activate_venv_path")])
     )
+    apptainer_image = _coalesce(
+        args.apptainer_image, _cfg_get(cfg, [("slurm", "apptainer_image")])
+    )
+    apptainer_bind = (
+        list(args.apptainer_bind)
+        if args.apptainer_bind
+        else _split_cfg_list(_cfg_get(cfg, [("slurm", "apptainer_bind")]))
+    )
+    apptainer_nv = _coalesce(
+        args.apptainer_nv, _cfg_get(cfg, [("slurm", "apptainer_nv")], bool)
+    )
+    apptainer_cleanenv = _coalesce(
+        args.apptainer_cleanenv,
+        _cfg_get(cfg, [("slurm", "apptainer_cleanenv")], bool),
+    )
+    apptainer_module = _coalesce(
+        args.apptainer_module, _cfg_get(cfg, [("slurm", "apptainer_module")])
+    )
     mail_user = _coalesce(args.mail_user, _cfg_get(cfg, [("slurm", "mail_user")]))
     numeric_impl = _coalesce(
         args.numeric_impl, _cfg_get(cfg, [("data_spec", "numeric_impl")])
@@ -270,6 +319,24 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         )
     if data_mode is not None and data_mode not in {"nb", "wb"}:
         raise ValueError(f"Unknown data_mode '{data_mode}'. Expected 'nb' or 'wb'.")
+    if apptainer_image:
+        if activate_venv_path:
+            raise ValueError(
+                "Specify either activate_venv_path or apptainer_image, not both."
+            )
+        if apptainer_nv is None:
+            apptainer_nv = False
+        if apptainer_cleanenv is None:
+            apptainer_cleanenv = True
+        if apptainer_module is None:
+            apptainer_module = "apptainer"
+    else:
+        apptainer_bind = []
+        apptainer_nv = False if apptainer_nv is None else bool(apptainer_nv)
+        apptainer_cleanenv = (
+            True if apptainer_cleanenv is None else bool(apptainer_cleanenv)
+        )
+        apptainer_module = None
 
     required = {
         "parfile": parfile,
@@ -354,6 +421,11 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         python_script=str(python_script),
         python_bin=str(python_bin),
         activate_venv_path=activate_venv_path,
+        apptainer_image=None if apptainer_image is None else str(apptainer_image),
+        apptainer_bind=list(apptainer_bind),
+        apptainer_nv=bool(apptainer_nv),
+        apptainer_cleanenv=bool(apptainer_cleanenv),
+        apptainer_module=apptainer_module,
         numeric_impl=numeric_impl,
         data_mode=None if data_mode is None else str(data_mode),
         dm_process=None if dm_process is None else str(dm_process),
@@ -424,7 +496,20 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         parts.extend(["--prior", shlex.quote(prior)])
     for cpath in cfg.src_configs:
         parts.extend(["-c", shlex.quote(cpath)])
-    return " ".join(parts)
+    analysis_cmd = " ".join(parts)
+    if not cfg.apptainer_image:
+        return analysis_cmd
+
+    apptainer_parts = ["apptainer", "exec"]
+    if cfg.apptainer_cleanenv:
+        apptainer_parts.append("--cleanenv")
+    if cfg.apptainer_nv:
+        apptainer_parts.append("--nv")
+    for bind_path in cfg.apptainer_bind:
+        apptainer_parts.extend(["-B", shlex.quote(bind_path)])
+    apptainer_parts.append(shlex.quote(cfg.apptainer_image))
+    apptainer_parts.append(analysis_cmd)
+    return " ".join(apptainer_parts)
 
 
 def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
@@ -453,6 +538,7 @@ def submit_single_target(cfg: SubmitConfig) -> SbatchResult:
         mem_per_cpu=cfg.mem_per_cpu,
         activate_venv_path=cfg.activate_venv_path,
         mail_user=cfg.mail_user,
+        module_loads=[cfg.apptainer_module] if cfg.apptainer_module else None,
         extra_env=extra_env,
         dry_run=cfg.dry_run,
     )

@@ -105,6 +105,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--python_script", type=str, default="scripts/run_single_model.py")
     parser.add_argument("--python_bin", type=str, default=None)
     parser.add_argument("--activate_venv_path", type=str, default=None)
+    parser.add_argument("--apptainer_image", type=str, default=None)
+    parser.add_argument("--apptainer_bind", action="append", default=[])
+    parser.add_argument(
+        "--apptainer_nv",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    parser.add_argument(
+        "--apptainer_cleanenv",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    parser.add_argument("--apptainer_module", type=str, default=None)
     parser.add_argument("--mail_user", type=str, default=None)
     parser.add_argument("--numeric_impl", choices=["jax", "numpy"], default=None)
     parser.add_argument(
@@ -239,6 +252,12 @@ def build_submit_argv(args: argparse.Namespace, target: TargetSpec) -> list[str]
     _append_opt(parts, "--acceptance_prob", args.acceptance_prob)
     _append_opt(parts, "--python_bin", args.python_bin)
     _append_opt(parts, "--activate_venv_path", args.activate_venv_path)
+    _append_opt(parts, "--apptainer_image", args.apptainer_image)
+    for bind_path in args.apptainer_bind:
+        parts.extend(["--apptainer_bind", bind_path])
+    _append_bool_opt(parts, "--apptainer_nv", args.apptainer_nv)
+    _append_bool_opt(parts, "--apptainer_cleanenv", args.apptainer_cleanenv)
+    _append_opt(parts, "--apptainer_module", args.apptainer_module)
     _append_opt(parts, "--mail_user", args.mail_user)
     _append_opt(parts, "--numeric_impl", args.numeric_impl)
     _append_bool_opt(parts, "--tempo_residual", args.tempo_residual)

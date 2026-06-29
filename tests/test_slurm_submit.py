@@ -270,6 +270,105 @@ def test_slurm_pipe_forwards_model_and_data_mode(tmp_path: Path):
     assert "--dm_process" not in cmd
 
 
+def test_slurm_pipe_wraps_analysis_command_in_apptainer(tmp_path: Path):
+    par = tmp_path / "J1909.par"
+    tim = tmp_path / "J1909.tim"
+    script = tmp_path / "run_analysis.py"
+    cfg_path = tmp_path / "submit.ini"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+    _touch(
+        cfg_path,
+        text=(
+            "[data_spec]\n"
+            f"parfile = {par}\n"
+            f"timfile = {tim}\n"
+            "numeric_impl = jax\n"
+            "data_mode = nb\n"
+            "[run_config]\n"
+            f"out_directory = {tmp_path / 'out'}\n"
+            "tag = J1909_strn1c\n"
+            "[slurm]\n"
+            "time = 00:30:00\n"
+            f"python_script = {script}\n"
+            "cpus_per_task = 2\n"
+            "mem_per_cpu = 1G\n"
+            "apptainer_module = apptainer\n"
+            "apptainer_image = /fred/oz022/wdong/tau_eos_radius/containers/timing_env.sif\n"
+            "apptainer_bind = /fred/oz022:/fred/oz022,/scratch:/scratch\n"
+            "apptainer_cleanenv = true\n"
+            "apptainer_nv = true\n"
+            "[sampler_config]\n"
+            "sampler_backend = nuts\n"
+            "num_warmup = 5\n"
+            "num_samples = 10\n"
+            "seed = 0\n"
+            "num_chains = 2\n"
+        ),
+    )
+
+    args = slurm_pipe.parse_args(["-c", str(cfg_path), "--dry_run"])
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+    result = slurm_pipe.submit_single_target(cfg)
+
+    assert cfg.apptainer_image.endswith("timing_env.sif")
+    assert cfg.apptainer_bind == ["/fred/oz022:/fred/oz022", "/scratch:/scratch"]
+    assert cfg.apptainer_nv is True
+    assert cmd.startswith("apptainer exec --cleanenv --nv")
+    assert "-B /fred/oz022:/fred/oz022" in cmd
+    assert "-B /scratch:/scratch" in cmd
+    assert "python " in cmd
+    assert "module load apptainer" in result.script
+    assert "source " not in result.script
+
+
+def test_slurm_pipe_rejects_venv_and_apptainer_together(tmp_path: Path):
+    par = tmp_path / "J1909.par"
+    tim = tmp_path / "J1909.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "J1909",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--seed",
+            "0",
+            "--activate_venv_path",
+            "/fred/oz022/wdong/tau_eos_radius/activate_venv.sh",
+            "--apptainer_image",
+            "/fred/oz022/wdong/tau_eos_radius/containers/timing_env.sif",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="activate_venv_path or apptainer_image"):
+        slurm_pipe.resolve_submit_config(args)
+
+
 def test_slurm_pipe_rejects_chain_mismatch_without_override(tmp_path: Path):
     par = tmp_path / "a.par"
     tim = tmp_path / "a.tim"

@@ -20,6 +20,7 @@ def render_sbatch_script(
     activate_venv_path: str | None = None,
     mail_type: str = "END,FAIL",
     mail_user: str | None = None,
+    module_loads: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> str:
     if total_mem and mem_per_cpu:
@@ -45,6 +46,8 @@ def render_sbatch_script(
         lines.append(f"#SBATCH --mail-type={mail_type}")
         lines.append(f"#SBATCH --mail-user={mail_user}")
 
+    for module_name in module_loads or []:
+        lines.append(f"module load {module_name}")
     if activate_venv_path:
         lines.append(f"source {activate_venv_path}")
     # Keep CPU-threading deterministic and avoid oversubscription.
@@ -91,13 +94,15 @@ def sbatch_temp_job_on_ozstar(
     activate_venv_path: str | None = None,
     mail_type: str = "END,FAIL",
     mail_user: str | None = None,
+    module_loads: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
     dry_run: bool = False,
 ) -> SbatchResult:
-    if not python_cmd.startswith("python") and not python_cmd.startswith(
-        "uv run python"
-    ):
-        raise ValueError("python_cmd should start with 'python' or 'uv run python'")
+    allowed_prefixes = ("python", "uv run python", "apptainer exec", "apptainer run")
+    if not python_cmd.startswith(allowed_prefixes):
+        raise ValueError(
+            "python_cmd should start with 'python', 'uv run python', 'apptainer exec', or 'apptainer run'"
+        )
 
     script = render_sbatch_script(
         python_cmd=python_cmd,
@@ -112,6 +117,7 @@ def sbatch_temp_job_on_ozstar(
         activate_venv_path=activate_venv_path,
         mail_type=mail_type,
         mail_user=mail_user,
+        module_loads=module_loads,
         extra_env=extra_env,
     )
 

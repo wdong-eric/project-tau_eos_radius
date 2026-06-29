@@ -159,6 +159,54 @@ def test_run_utmost_pop_resolves_per_target_submit_config(tmp_path: Path):
     assert "--dm_process" not in cmd
 
 
+def test_run_utmost_pop_forwards_apptainer_options(tmp_path: Path):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J2145")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--target",
+            "J2145",
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "2",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "2",
+            "--seed",
+            "0",
+            "--apptainer_image",
+            "/fred/oz022/wdong/tau_eos_radius/containers/timing_env.sif",
+            "--apptainer_bind",
+            "/fred/oz022:/fred/oz022",
+            "--apptainer_nv",
+            "--dry_run",
+        ]
+    )
+
+    configs, _skipped = run_utmost_pop.resolve_submit_configs(args)
+    (cfg,) = configs
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.apptainer_image.endswith("timing_env.sif")
+    assert cfg.apptainer_bind == ["/fred/oz022:/fred/oz022"]
+    assert cfg.apptainer_nv is True
+    assert cmd.startswith("apptainer exec --cleanenv --nv")
+
+
 def test_main_reports_skipped_glitching_targets(tmp_path: Path, capsys):
     data_root = tmp_path / "utmost"
     out_root = tmp_path / "out"
