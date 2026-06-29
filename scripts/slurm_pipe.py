@@ -3,9 +3,16 @@ from __future__ import annotations
 import argparse
 import configparser
 import shlex
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+for _path in (_REPO_ROOT, _REPO_ROOT / "src"):
+    _path_str = str(_path)
+    if _path_str not in sys.path:
+        sys.path.insert(0, _path_str)
 
 from timkf.pipeline.slurm import SbatchResult, sbatch_temp_job_on_ozstar
 

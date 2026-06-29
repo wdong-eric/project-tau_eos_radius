@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -21,6 +24,31 @@ def _make_target(data_root: Path, name: str):
 def _make_glitching_target(data_root: Path, name: str):
     _touch(data_root / name / f"{name}.par", text="GLEP_1 60000\n")
     _touch(data_root / name / f"{name}.tim")
+
+
+@pytest.mark.parametrize(
+    "script_path",
+    [
+        "scripts/run_utmost_pop.py",
+        "scripts/slurm_pipe.py",
+        "scripts/run_single_model.py",
+    ],
+)
+def test_scripts_run_directly_without_pythonpath(script_path: str):
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+
+    result = subprocess.run(
+        [sys.executable, script_path, "--help"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_discover_targets_uses_utmost_directory_layout(tmp_path: Path):
