@@ -230,6 +230,71 @@ def prepare_phase_dm_observation_padded_cache_nb(
     )
 
 
+def prepare_phase_observation_padded_cache(
+    data,
+    meas_cov_diag,
+    system_tag=None,
+    *,
+    backend: str = "jax",
+    n_states: int = 2,
+    phase_state_index: int = 0,
+) -> PhaseDMObservationPaddedCache:
+    """Precompute padded phase-only observation tensors from epoch inputs."""
+    y_by_epoch = as_epoch_vectors(data)
+    if not y_by_epoch:
+        raise ValueError("Observation data cannot be empty")
+
+    var_by_epoch = _broadcast_epoch_vectors(meas_cov_diag, y_by_epoch)
+    system_tags_by_epoch = _normalize_system_tag_epoch_vectors(
+        system_tag, y_by_epoch
+    )
+    system_tags_unique, key_to_index = _encode_system_vectors(system_tags_by_epoch)
+
+    n_obs = len(y_by_epoch)
+    obs_dim_by_epoch = np.asarray([y.size for y in y_by_epoch], dtype=np.int32)
+    m_max = int(obs_dim_by_epoch.max())
+
+    y_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    H_padded = np.zeros((n_obs, m_max, n_states), dtype=NP_LONGDOUBLE_TYPE)
+    var_padded = np.full((n_obs, m_max), PADDED_R_DIAG, dtype=NP_LONGDOUBLE_TYPE)
+    mask_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    obs_kind_padded = np.full((n_obs, m_max), OBS_KIND_PHASE_ID, dtype=np.int8)
+    system_index_padded = np.zeros((n_obs, m_max), dtype=np.int32)
+
+    for epoch, (y_t, var_t, system_t) in enumerate(
+        zip(y_by_epoch, var_by_epoch, system_tags_by_epoch)
+    ):
+        m_t = y_t.size
+        system_idx = np.asarray(
+            [key_to_index[str(v).strip()] for v in system_t],
+            dtype=np.int32,
+        )
+
+        y_padded[epoch, :m_t] = y_t
+        var_padded[epoch, :m_t] = var_t
+        mask_padded[epoch, :m_t] = 1.0
+        H_padded[epoch, :m_t, phase_state_index] = 1.0
+        system_index_padded[epoch, :m_t] = system_idx
+
+    nu_by_epoch = tuple(
+        np.empty(0, dtype=NP_LONGDOUBLE_TYPE) for _ in range(n_obs)
+    )
+    return _finalize_padded_cache(
+        backend=backend,
+        data_mode="phase",
+        y_padded=y_padded,
+        H_padded=H_padded,
+        var_padded=var_padded,
+        mask_padded=mask_padded,
+        obs_kind_padded=obs_kind_padded,
+        system_index_padded=system_index_padded,
+        obs_dim_by_epoch=obs_dim_by_epoch,
+        nu_by_epoch=nu_by_epoch,
+        system_tags_unique=system_tags_unique,
+        n_states=n_states,
+    )
+
+
 def prepare_phase_dm_observation_padded_cache_wb(
     phase_residual,
     var_phase,
