@@ -209,11 +209,12 @@ def test_run_utmost_pop_resolves_per_target_submit_config(tmp_path: Path):
         ]
     )
 
-    configs, skipped_glitching = run_utmost_pop.resolve_submit_configs(args)
+    configs, skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
     (cfg,) = configs
     cmd = slurm_pipe.build_analysis_command(cfg)
 
     assert skipped_glitching == []
+    assert skipped_completed == []
     assert cfg.parfile == str(data_root / "J2145" / "J2145.par")
     assert cfg.timfile == str(data_root / "J2145" / "J2145.tim")
     assert cfg.out_directory == str(out_root / "strn1c" / "J2145")
@@ -265,7 +266,7 @@ def test_run_utmost_pop_forwards_apptainer_options(tmp_path: Path):
         ]
     )
 
-    configs, _skipped = run_utmost_pop.resolve_submit_configs(args)
+    configs, _skipped_glitching, _skipped_completed = run_utmost_pop.resolve_submit_configs(args)
     (cfg,) = configs
     cmd = slurm_pipe.build_analysis_command(cfg)
 
@@ -273,6 +274,201 @@ def test_run_utmost_pop_forwards_apptainer_options(tmp_path: Path):
     assert cfg.apptainer_bind == ["/fred/oz022:/fred/oz022"]
     assert cfg.apptainer_nv is True
     assert cmd.startswith("apptainer exec --cleanenv --nv")
+
+
+def test_skip_completed_skips_non_empty_samples_nc(tmp_path: Path):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J0437")
+    _make_target(data_root, "J2145")
+    _touch(out_root / "strn1c" / "J0437" / "samples.nc", text="done")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+            "--skip_completed",
+            "--dry_run",
+        ]
+    )
+
+    configs, skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
+
+    assert skipped_glitching == []
+    assert skipped_completed == ["J0437"]
+    assert [cfg.tag for cfg in configs] == ["J2145_strn1c"]
+
+
+def test_skip_completed_keeps_targets_without_samples_nc(tmp_path: Path):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J0437")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+            "--skip_completed",
+            "--dry_run",
+        ]
+    )
+
+    configs, _skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
+
+    assert skipped_completed == []
+    assert [cfg.tag for cfg in configs] == ["J0437_strn1c"]
+
+
+def test_skip_completed_treats_zero_byte_samples_nc_as_unfinished(tmp_path: Path):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J0437")
+    _touch(out_root / "strn1c" / "J0437" / "samples.nc")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+            "--skip_completed",
+            "--dry_run",
+        ]
+    )
+
+    configs, _skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
+
+    assert skipped_completed == []
+    assert [cfg.tag for cfg in configs] == ["J0437_strn1c"]
+
+
+def test_completed_targets_are_not_skipped_without_flag(tmp_path: Path):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J0437")
+    _touch(out_root / "strn1c" / "J0437" / "samples.nc", text="done")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+            "--dry_run",
+        ]
+    )
+
+    configs, _skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
+
+    assert skipped_completed == []
+    assert [cfg.tag for cfg in configs] == ["J0437_strn1c"]
+
+
+def test_main_reports_skipped_completed_targets(tmp_path: Path, capsys):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J0437")
+    _make_target(data_root, "J2145")
+    _touch(out_root / "strn1c" / "J0437" / "samples.nc", text="done")
+
+    run_utmost_pop.main(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "1",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "1",
+            "--seed",
+            "0",
+            "--skip_completed",
+            "--dry_run",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert "Prepared 1 UTMOST job" in out
+    assert "Skipped completed target(s): J0437" in out
 
 
 def test_main_reports_skipped_glitching_targets(tmp_path: Path, capsys):

@@ -92,6 +92,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="nb",
         help="Observation mode forwarded to the per-object runner.",
     )
+    parser.add_argument(
+        "--skip_completed",
+        action="store_true",
+        help="Do not submit targets with a non-empty samples.nc in the output directory.",
+    )
 
     parser.add_argument("--time", dest="run_time", type=str, default=None)
     parser.add_argument("--cpus_per_task", type=int, default=None)
@@ -284,8 +289,9 @@ def build_submit_argv(args: argparse.Namespace, target: TargetSpec) -> list[str]
 
 def resolve_submit_configs(
     args: argparse.Namespace,
-) -> tuple[list[slurm_pipe.SubmitConfig], list[str]]:
+) -> tuple[list[slurm_pipe.SubmitConfig], list[str], list[str]]:
     skipped_glitching: list[str] = []
+    skipped_completed: list[str] = []
     targets = discover_targets(
         data_root=args.data_root,
         out_root=args.out_root,
@@ -295,27 +301,37 @@ def resolve_submit_configs(
     )
     configs = []
     for target in targets:
+        samples_path = target.out_directory / "samples.nc"
+        if args.skip_completed and samples_path.exists() and samples_path.stat().st_size > 0:
+            skipped_completed.append(target.name)
+            continue
         submit_args = slurm_pipe.parse_args(build_submit_argv(args, target))
         configs.append(slurm_pipe.resolve_submit_config(submit_args))
-    return configs, skipped_glitching
+    return configs, skipped_glitching, skipped_completed
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    submit_configs, skipped_glitching = resolve_submit_configs(args)
+    submit_configs, skipped_glitching, skipped_completed = resolve_submit_configs(args)
     print(f"Prepared {len(submit_configs)} UTMOST job(s) for model={args.model}.")
     if skipped_glitching:
         print(f"Skipped glitching target(s): {', '.join(skipped_glitching)}")
+    if skipped_completed:
+        print(f"Skipped completed target(s): {', '.join(skipped_completed)}")
 
+    submitted_count = 0
     for cfg in submit_configs:
         result = slurm_pipe.submit_single_target(cfg)
         if result.submitted:
+            submitted_count += 1
             print(f"Submitted {cfg.tag}: job_id={result.job_id}")
         else:
             print(f"Dry run for {cfg.tag}. Generated sbatch script:\n")
             print(result.script)
             print("Composed analysis command:\n")
             print(slurm_pipe.build_analysis_command(cfg))
+    if submitted_count:
+        print(f"Submitted {submitted_count} UTMOST job(s).")
     return 0
 
 
