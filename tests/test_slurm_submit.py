@@ -216,7 +216,11 @@ def test_slurm_pipe_builds_numpyro_command_and_chain_core_mapping(tmp_path: Path
     assert f"--timfile {str(tim)}" in cmd
 
 
-def test_slurm_pipe_forwards_model_and_data_mode(tmp_path: Path):
+@pytest.mark.parametrize("model_name", ["wtn1c", "strn1c", "strn2c"])
+def test_slurm_pipe_forwards_model_and_data_mode(
+    tmp_path: Path,
+    model_name: str,
+):
     par = tmp_path / "J2145.par"
     tim = tmp_path / "J2145.tim"
     script = tmp_path / "run_analysis.py"
@@ -233,11 +237,11 @@ def test_slurm_pipe_forwards_model_and_data_mode(tmp_path: Path):
             "--out_directory",
             str(tmp_path / "out"),
             "--tag",
-            "J2145_strn1c",
+            f"J2145_{model_name}",
             "--python_script",
             str(script),
             "--model",
-            "strn1c",
+            model_name,
             "--data_mode",
             "nb",
             "--time",
@@ -262,10 +266,10 @@ def test_slurm_pipe_forwards_model_and_data_mode(tmp_path: Path):
     cfg = slurm_pipe.resolve_submit_config(args)
     cmd = slurm_pipe.build_analysis_command(cfg)
 
-    assert cfg.model == "strn1c"
+    assert cfg.model == model_name
     assert cfg.data_mode == "nb"
     assert cfg.dm_process is None
-    assert "--model strn1c" in cmd
+    assert f"--model {model_name}" in cmd
     assert "--data_mode nb" in cmd
     assert "--dm_process" not in cmd
 

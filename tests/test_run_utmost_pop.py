@@ -228,6 +228,57 @@ def test_run_utmost_pop_resolves_per_target_submit_config(tmp_path: Path):
     assert "--dm_process" not in cmd
 
 
+@pytest.mark.parametrize("model_name", ["wtn1c", "strn2c"])
+def test_run_utmost_pop_forwards_canonical_model_name(
+    tmp_path: Path,
+    model_name: str,
+):
+    data_root = tmp_path / "utmost"
+    out_root = tmp_path / "out"
+    _make_target(data_root, "J2145")
+
+    args = run_utmost_pop.parse_args(
+        [
+            "--data_root",
+            str(data_root),
+            "--out_root",
+            str(out_root),
+            "--target",
+            "J2145",
+            "--model",
+            model_name,
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "2",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--num_warmup",
+            "5",
+            "--num_samples",
+            "10",
+            "--num_chains",
+            "2",
+            "--seed",
+            "0",
+            "--dry_run",
+        ]
+    )
+
+    configs, skipped_glitching, skipped_completed = run_utmost_pop.resolve_submit_configs(args)
+    (cfg,) = configs
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert skipped_glitching == []
+    assert skipped_completed == []
+    assert cfg.out_directory == str(out_root / model_name / "J2145")
+    assert cfg.tag == f"J2145_{model_name}"
+    assert cfg.model == model_name
+    assert f"--model {model_name}" in cmd
+
+
 def test_run_utmost_pop_forwards_apptainer_options(tmp_path: Path):
     data_root = tmp_path / "utmost"
     out_root = tmp_path / "out"

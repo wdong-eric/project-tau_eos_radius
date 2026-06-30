@@ -22,12 +22,13 @@ from timkf.diagnostics import (
     make_cornerplot,
     make_state_diagnostic_plot,
 )
-from timkf.models import STRN1CPhaseModel, TwoComponentPhaseModel
+from timkf.models import STRN1CPhaseModel, TwoComponentPhaseModel, WTN1CPhaseModel
 from timkf.pipeline import (
     AnalysisRunner,
     PipelineCLI,
     PulsarDataLoader,
     build_one_component_strn_transform_fn,
+    build_one_component_wtn_transform_fn,
     build_two_component_phase_transform_fn,
     canonicalize_prior_name,
     expand_noise_priors_by_system,
@@ -96,13 +97,13 @@ def _build_model_context(cfg, payload, model_kwargs) -> ModelContext:
         "data_spec", "tie_initial_spin_offsets", fallback=True
     )
 
-    if model_name == "two_component":
+    if model_name == "strn2c":
         if data_mode != "nb":
             raise ValueError(
-                "model='two_component' currently supports data_mode='nb' only."
+                "model='strn2c' currently supports data_mode='nb' only."
             )
         if numeric_impl != "jax":
-            raise ValueError("model='two_component' requires numeric_impl='jax'.")
+            raise ValueError("model='strn2c' requires numeric_impl='jax'.")
         model = TwoComponentPhaseModel(
             times=model_kwargs["times"],
             data=model_kwargs["data"],
@@ -124,19 +125,27 @@ def _build_model_context(cfg, payload, model_kwargs) -> ModelContext:
             supports_state_diagnostic=False,
         )
 
-    if model_name == "strn1c":
+    if model_name in {"strn1c", "wtn1c"}:
         if data_mode != "nb":
-            raise ValueError("model='strn1c' currently supports data_mode='nb' only.")
+            raise ValueError(
+                f"model='{model_name}' currently supports data_mode='nb' only."
+            )
         if numeric_impl != "jax":
-            raise ValueError("model='strn1c' requires numeric_impl='jax'.")
-        model = STRN1CPhaseModel(
+            raise ValueError(f"model='{model_name}' requires numeric_impl='jax'.")
+        model_cls = STRN1CPhaseModel if model_name == "strn1c" else WTN1CPhaseModel
+        transform_builder = (
+            build_one_component_strn_transform_fn
+            if model_name == "strn1c"
+            else build_one_component_wtn_transform_fn
+        )
+        model = model_cls(
             times=model_kwargs["times"],
             data=model_kwargs["data"],
             meas_cov_diag=model_kwargs["meas_cov_diag"],
             system_tag_by_epoch=model_kwargs["system_tag_by_epoch"],
             numeric_impl=numeric_impl,
         )
-        transform_fn = build_one_component_strn_transform_fn(
+        transform_fn = transform_builder(
             system_tags_unique=payload.system_tags_unique,
         )
         return ModelContext(
@@ -148,7 +157,7 @@ def _build_model_context(cfg, payload, model_kwargs) -> ModelContext:
         )
 
     raise ValueError(
-        f"Unknown model '{model_name}'. Expected 'strn1c' or 'two_component'."
+        f"Unknown model '{model_name}'. Expected 'wtn1c', 'strn1c', or 'strn2c'."
     )
 
 

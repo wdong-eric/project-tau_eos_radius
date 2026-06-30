@@ -27,6 +27,10 @@ _EXPORTS = {
         ".prior_handling",
         "build_one_component_strn_transform_fn",
     ),
+    "build_one_component_wtn_transform_fn": (
+        ".prior_handling",
+        "build_one_component_wtn_transform_fn",
+    ),
     "expand_noise_priors_by_system": (".prior_handling", "expand_noise_priors_by_system"),
     "PulsarDataLoader": (".data_loader", "PulsarDataLoader"),
     "NarrowbandTOAPayload": (".toa_proproc.narrowband", "NarrowbandTOAPayload"),

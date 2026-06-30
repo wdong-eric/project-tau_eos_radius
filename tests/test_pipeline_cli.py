@@ -342,6 +342,67 @@ def test_cli_model_is_persisted_and_reused(tmp_path: Path):
     assert cli2.args.model == "strn1c"
 
 
+@pytest.mark.parametrize("model_name", ["wtn1c", "strn2c"])
+def test_cli_accepts_canonical_population_model_names(
+    tmp_path: Path,
+    model_name: str,
+):
+    par = tmp_path / f"{model_name}.par"
+    tim = tmp_path / f"{model_name}.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            f"target_{model_name}",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--model",
+            model_name,
+            "--data_mode",
+            "nb",
+            *_required_runtime_args(),
+        ]
+    )
+
+    assert cli.args.model == model_name
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("model_spec", "name") == model_name
+
+
+def test_cli_rejects_legacy_two_component_model_name_from_config(tmp_path: Path):
+    par = tmp_path / "legacy.par"
+    tim = tmp_path / "legacy.tim"
+    cfg_path = tmp_path / "legacy.ini"
+    _touch(par)
+    _touch(tim)
+    cfg_path.write_text("[model_spec]\nname = two_component\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unknown model 'two_component'"):
+        PipelineCLI(
+            argv=[
+                "-c",
+                str(cfg_path),
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetLegacy",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                "--data_mode",
+                "nb",
+                *_required_runtime_args(),
+            ]
+        )
+
+
 def test_cli_strn1c_rejects_wideband_mode(tmp_path: Path):
     par = tmp_path / "strn_wb.par"
     tim = tmp_path / "strn_wb.tim"

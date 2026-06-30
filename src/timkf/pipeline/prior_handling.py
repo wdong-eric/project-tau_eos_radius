@@ -499,17 +499,19 @@ def build_two_component_phase_transform_fn(
     return _transform_fn
 
 
-def build_one_component_strn_transform_fn(
+def _build_one_component_phase_transform_fn(
     *,
+    model_name: str,
     system_tags_unique: tuple[str, ...] = (),
+    require_qc: bool,
 ):
-    """Create latent->physical transform for the one-component STRN model."""
     required_keys = [
         "delta_phic_0",
         "delta_omgc_0",
         "delta_omgc_dot",
-        "Qc",
     ]
+    if require_qc:
+        required_keys.append("Qc")
     for system_tag in system_tags_unique:
         required_keys.extend(
             (
@@ -525,6 +527,13 @@ def build_one_component_strn_transform_fn(
 
     def _transform_fn(latent: dict[str, jnp.ndarray]) -> dict[str, jnp.ndarray]:
         p = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in dict(latent).items()}
+        if not require_qc:
+            qc_keys = [key for key in ("Qc", "log10Qc") if key in p]
+            if qc_keys:
+                raise ValueError(
+                    f"model='{model_name}' fixes Qc=0; omit Qc/log10Qc priors."
+                )
+
         missing_scaled = [
             key for key in ("z_delta_omgc_0", "z_delta_omgc_dot") if key not in p
         ]
@@ -556,6 +565,30 @@ def build_one_component_strn_transform_fn(
         return p
 
     return _transform_fn
+
+
+def build_one_component_strn_transform_fn(
+    *,
+    system_tags_unique: tuple[str, ...] = (),
+):
+    """Create latent->physical transform for the one-component STRN model."""
+    return _build_one_component_phase_transform_fn(
+        model_name="strn1c",
+        system_tags_unique=system_tags_unique,
+        require_qc=True,
+    )
+
+
+def build_one_component_wtn_transform_fn(
+    *,
+    system_tags_unique: tuple[str, ...] = (),
+):
+    """Create latent->physical transform for the deterministic one-component WTN model."""
+    return _build_one_component_phase_transform_fn(
+        model_name="wtn1c",
+        system_tags_unique=system_tags_unique,
+        require_qc=False,
+    )
 
 
 def make_numpyro_model_fn(

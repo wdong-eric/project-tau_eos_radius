@@ -4,6 +4,7 @@ import pytest
 
 from timkf.pipeline.prior_handling import (
     build_one_component_strn_transform_fn,
+    build_one_component_wtn_transform_fn,
     build_two_component_dm_transform_fn,
     build_two_component_phase_transform_fn,
     canonicalize_prior_name,
@@ -185,6 +186,44 @@ def test_one_component_strn_transform_requires_per_system_jitter():
                 "Qc": 1e-24,
                 "EFAC_UTMOST": 1.0,
                 "EQUAD_UTMOST": 0.0,
+            }
+        )
+
+
+def test_one_component_wtn_transform_omits_process_noise():
+    transform = build_one_component_wtn_transform_fn(system_tags_unique=("UTMOST",))
+
+    params = transform(
+        {
+            "delta_phic_0": 0.0,
+            "z_delta_omgc_0": 3.0,
+            "z_delta_omgc_dot": -2.0,
+            "EFAC_UTMOST": 1.2,
+            "log10EQUAD_UTMOST": -7.0,
+            "log10jitter_UTMOST": -8.0,
+        }
+    )
+
+    assert "Qc" not in params
+    assert float(params["delta_omgc_0"]) == pytest.approx(3.0e-9)
+    assert float(params["delta_omgc_dot"]) == pytest.approx(-2.0e-18)
+    assert float(params["EQUAD_UTMOST"]) == pytest.approx(1e-7)
+    assert float(params["jitter_UTMOST"]) == pytest.approx(1e-8)
+
+
+def test_one_component_wtn_transform_rejects_qc_priors():
+    transform = build_one_component_wtn_transform_fn(system_tags_unique=("UTMOST",))
+
+    with pytest.raises(ValueError, match="fixes Qc=0"):
+        transform(
+            {
+                "delta_phic_0": 0.0,
+                "z_delta_omgc_0": 3.0,
+                "z_delta_omgc_dot": -2.0,
+                "log10Qc": -24.0,
+                "EFAC_UTMOST": 1.2,
+                "log10EQUAD_UTMOST": -7.0,
+                "log10jitter_UTMOST": -8.0,
             }
         )
 

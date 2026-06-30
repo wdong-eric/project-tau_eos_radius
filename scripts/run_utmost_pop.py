@@ -54,7 +54,7 @@ def parfile_has_glep(parfile: str | Path) -> bool:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Submit one-component STRN jobs for a UTMOST target population."
+        description="Submit timing-noise jobs for a UTMOST target population."
     )
     parser.add_argument(
         "--data_root",
@@ -82,7 +82,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--model",
-        choices=["strn1c", "two_component"],
+        choices=["wtn1c", "strn1c", "strn2c"],
         default="strn1c",
         help="Model forwarded to the per-object runner.",
     )

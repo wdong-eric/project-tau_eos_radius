@@ -106,7 +106,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tag", type=str, default=None)
     parser.add_argument(
         "--model",
-        choices=["strn1c", "two_component"],
+        choices=["wtn1c", "strn1c", "strn2c"],
         default=None,
         help="Forward model selection to the analysis script.",
     )
@@ -320,9 +320,9 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         )
     )
 
-    if model not in {"strn1c", "two_component"}:
+    if model not in {"wtn1c", "strn1c", "strn2c"}:
         raise ValueError(
-            f"Unknown model '{model}'. Expected 'strn1c' or 'two_component'."
+            f"Unknown model '{model}'. Expected 'wtn1c', 'strn1c', or 'strn2c'."
         )
     if data_mode is not None and data_mode not in {"nb", "wb"}:
         raise ValueError(f"Unknown data_mode '{data_mode}'. Expected 'nb' or 'wb'.")

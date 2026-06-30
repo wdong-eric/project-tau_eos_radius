@@ -9,7 +9,7 @@ from typing import Any
 class PipelineCLI:
     """Command line interface for the per-pulsar analysis pipeline."""
 
-    MODEL_CHOICES = ("strn1c", "two_component")
+    MODEL_CHOICES = ("wtn1c", "strn1c", "strn2c")
 
     # Map CLI argument names to (section, key, cast_type)
     CONFIG_MAPPABLES: dict[str, tuple[str, str, type]] = {
@@ -353,13 +353,16 @@ class PipelineCLI:
                 + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
 
-        if args.model in {"strn1c", "two_component"}:
-            if args.numeric_impl != "jax":
-                raise ValueError(f"model='{args.model}' requires numeric_impl='jax'.")
-            if args.data_mode not in (None, "nb"):
-                raise ValueError(
-                    f"model='{args.model}' currently supports data_mode='nb' only."
-                )
+        if args.model not in self.MODEL_CHOICES:
+            expected = "', '".join(self.MODEL_CHOICES)
+            raise ValueError(f"Unknown model '{args.model}'. Expected '{expected}'.")
+
+        if args.numeric_impl != "jax":
+            raise ValueError(f"model='{args.model}' requires numeric_impl='jax'.")
+        if args.data_mode not in (None, "nb"):
+            raise ValueError(
+                f"model='{args.model}' currently supports data_mode='nb' only."
+            )
 
         required_sampler = {
             "num_samples": args.num_samples,
