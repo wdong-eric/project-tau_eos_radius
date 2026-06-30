@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from timkf.constants import DEFAULT_SYSTEM_TAG
-from timkf.kalman.kalman import PreparedKFInputs
+from timkf.kalman.kalman import KalmanFilterStandard, PreparedKFInputs
 from timkf.observations import (
     materialize_R_padded,
     prepare_phase_observation_padded_cache,
@@ -106,7 +106,9 @@ class STRN1CPhaseModel:
     def build_efac_equad_jitter_vectors(self, params: dict):
         efac_vec = jnp.ones_like(self._obs_padded_cache.var_padded, dtype=jnp.float64)
         equad_vec = jnp.zeros_like(self._obs_padded_cache.var_padded, dtype=jnp.float64)
-        jitter_vec = jnp.zeros_like(self._obs_padded_cache.var_padded, dtype=jnp.float64)
+        jitter_vec = jnp.zeros_like(
+            self._obs_padded_cache.var_padded, dtype=jnp.float64
+        )
 
         phase_mask = self._obs_padded_cache.mask_padded.astype(bool)
         for sys_idx, system_tag in enumerate(self._obs_padded_cache.system_tags_unique):
@@ -144,8 +146,7 @@ class STRN1CPhaseModel:
             self.T_obs / self.n_obs,
         )
 
-    def prepare(self, params: dict) -> PreparedKFInputs:
-        """Prepare immutable padded Kalman inputs for one parameter point."""
+    def _make_dynamic_kf_terms(self, params: dict):
         F, Q, B = self._make_KFmats_FQB(params)
 
         efac, equad, jitter = self.build_efac_equad_jitter_vectors(params)
@@ -156,6 +157,11 @@ class STRN1CPhaseModel:
         m0 = int(self._obs_padded_cache.obs_dim_by_epoch[0])
         r00 = self.asarray(R_padded[0, :m0, :m0], dtype=self.op_dtype)
         x0, P0 = self._initial_state_guess(params, r00)
+        return F, Q, B, R_padded, x0, P0
+
+    def prepare(self, params: dict) -> PreparedKFInputs:
+        """Prepare immutable padded Kalman inputs for one parameter point."""
+        F, Q, B, R_padded, x0, P0 = self._make_dynamic_kf_terms(params)
 
         return PreparedKFInputs(
             numeric_impl=self.numeric_impl,
@@ -169,4 +175,12 @@ class STRN1CPhaseModel:
             P0=P0,
             mask=self._obs_padded_cache.mask_padded,
             obs_dim_by_epoch=self._obs_padded_cache.obs_dim_by_epoch,
+        )
+
+    def loglike(self, params: dict, *, use_pkf: bool = False, loglike_burn: int = 0):
+        """Evaluate the Kalman log likelihood through the canonical sampling path."""
+        prepared = self.prepare(params)
+        return KalmanFilterStandard(prepared).get_likelihood(
+            loglike_burn=loglike_burn,
+            use_pkf=use_pkf,
         )

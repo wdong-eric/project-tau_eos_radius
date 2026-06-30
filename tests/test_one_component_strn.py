@@ -4,6 +4,7 @@ import pytest
 from timkf.kalman import KalmanFilterStandard, PreparedKFInputs
 from timkf.models import OneComponentStochasticTorquePhaseModel
 from timkf.models.one_component.strn.numerics import strn1c_jax
+from timkf.models.one_component.wtn.phase import WTN1CPhaseModel
 
 
 def test_one_component_strn_jax_fqb_matches_analytic_formula():
@@ -81,6 +82,28 @@ def _strn_params():
     }
 
 
+def _wtn_model():
+    times = np.array([0.0, 10.0, 30.0, 75.0], dtype=np.float64)
+    y_by_epoch = [
+        np.array([0.0], dtype=np.float64),
+        np.array([1.0e-4, -1.5e-4], dtype=np.float64),
+        np.array([2.0e-4], dtype=np.float64),
+        np.array([2.5e-4], dtype=np.float64),
+    ]
+    var_by_epoch = [
+        np.array([1.0e-6], dtype=np.float64),
+        np.array([1.0e-6, 2.0e-6], dtype=np.float64),
+        np.array([1.5e-6], dtype=np.float64),
+        np.array([1.0e-6], dtype=np.float64),
+    ]
+    return WTN1CPhaseModel(
+        times=times,
+        data=y_by_epoch,
+        meas_cov_diag=var_by_epoch,
+        numeric_impl="jax",
+    )
+
+
 def test_one_component_strn_prepare_outputs_padded_inputs_for_kf():
     model = _strn_model()
     prepared = model.prepare(_strn_params())
@@ -100,10 +123,27 @@ def test_one_component_strn_prepare_outputs_padded_inputs_for_kf():
 
 
 def test_one_component_strn_jax_parallel_likelihood_is_finite():
-    prepared = _strn_model().prepare(_strn_params())
+    model = _strn_model()
+    prepared = model.prepare(_strn_params())
     ll = KalmanFilterStandard(prepared).get_likelihood(use_pkf=True)
+    model_ll = model.loglike(_strn_params(), use_pkf=True)
 
     assert np.isfinite(float(ll))
+    assert np.isclose(float(model_ll), float(ll))
+
+
+def test_one_component_wtn_loglike_applies_fixed_zero_qc():
+    model = _wtn_model()
+    params = dict(_strn_params())
+    params.pop("Qc")
+
+    prepared = model.prepare(params)
+    ll = KalmanFilterStandard(prepared).get_likelihood()
+
+    assert np.isfinite(float(model.loglike(params)))
+    assert np.isclose(float(model.loglike(params)), float(ll))
+    with pytest.raises(ValueError, match="WTN fixes Qc=0"):
+        model.loglike({**params, "Qc": 0.0})
 
 
 def test_one_component_strn_rejects_non_jax_backend():

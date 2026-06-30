@@ -5,7 +5,7 @@
 2. `TwoComponentPhaseModelWithDM(...)` converts those epoch-local observations into one padded cache.
 3. `model.prepare(params)` combines the cached observation tensors with dynamics, process noise, and initial-state construction.
 4. `PreparedKFInputs` carries padded `y/H/R/F/B/Q/x0/P0` tensors into the filter.
-5. `KalmanFilterStandard` runs the padded KF loop or the JAX scan likelihood path.
+5. `model.loglike(params)` runs the canonical sampling likelihood path through `KalmanFilterStandard`.
 6. `timkf.sampling` wraps the resulting log-likelihood in a NumPyro NUTS workflow, and `timkf.diagnostics` consumes the resulting posterior/state outputs.
 
 ## Key Modules
@@ -55,7 +55,11 @@
   - `timkf.models`, `timkf.kalman`, `timkf.sampling`, `timkf.simulation`, and `timkf.diagnostics` each expose the primary public entry points for their area.
 - Likelihood evaluation:
   - `model = TwoComponentPhaseModelWithDM(..., dm_process=..., tie_initial_spin_offsets=...)`
+  - `ll = model.loglike(params)`
+  - For tensor inspection and state diagnostics:
   - `prepared = model.prepare(params)`
   - `ll = KalmanFilterStandard(prepared).get_likelihood()`
 - Sampling:
   - `idata = run_numpyro_model_nuts(model_fn, ...)`
+- Runtime benchmark:
+  - `uv run python scripts/benchmark_kf_runtime.py --repeat 7 --include-stress`

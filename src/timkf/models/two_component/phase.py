@@ -3,7 +3,7 @@ import jax.numpy as jnp
 
 from .numerics import numpy_impl
 from .numerics import jax_impl
-from ...kalman.kalman import PreparedKFInputs
+from ...kalman.kalman import KalmanFilterStandard, PreparedKFInputs
 from ...observations import materialize_R_padded, prepare_phase_observation_padded_cache
 
 
@@ -142,10 +142,7 @@ class TwoComponentPhaseModel:
             )
         return efac_vec, equad_vec, jitter_vec
 
-    def prepare(self, params: dict) -> PreparedKFInputs:
-        """
-        Prepare the Kalman filter essentials: F, Q, B, R, x0, P0.
-        """
+    def _make_dynamic_kf_terms(self, params: dict):
         F, Q, B = self._make_KFmats_FQB_2c(params)
 
         _efac, _equad, _jitter = self.build_efac_equad_jitter_vectors(params)
@@ -158,6 +155,13 @@ class TwoComponentPhaseModel:
         m0 = int(self._obs_padded_cache.obs_dim_by_epoch[0])
         r00 = self.asarray(R_padded[0, :m0, :m0], dtype=self.op_dtype)
         x0, P0 = self._initial_state_guess(params, r00)
+        return F, Q, B, R_padded, x0, P0
+
+    def prepare(self, params: dict) -> PreparedKFInputs:
+        """
+        Prepare the Kalman filter essentials: F, Q, B, R, x0, P0.
+        """
+        F, Q, B, R_padded, x0, P0 = self._make_dynamic_kf_terms(params)
 
         return PreparedKFInputs(
             numeric_impl=self.numeric_impl,
@@ -171,4 +175,12 @@ class TwoComponentPhaseModel:
             P0=P0,
             mask=self._obs_padded_cache.mask_padded,
             obs_dim_by_epoch=self._obs_padded_cache.obs_dim_by_epoch,
+        )
+
+    def loglike(self, params: dict, *, use_pkf: bool = False, loglike_burn: int = 0):
+        """Evaluate the Kalman log likelihood through the canonical sampling path."""
+        prepared = self.prepare(params)
+        return KalmanFilterStandard(prepared).get_likelihood(
+            loglike_burn=loglike_burn,
+            use_pkf=use_pkf,
         )

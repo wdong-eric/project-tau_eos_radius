@@ -96,22 +96,22 @@ def test_two_component_phase_model_prepares_phase_only_kf_inputs():
         numeric_impl="jax",
     )
 
-    prepared = model.prepare(
-        {
-            "delta_phic_0": 0.0,
-            "delta_phis_0": 0.0,
-            "delta_omgc_0": 0.0,
-            "delta_omgc_dot": 1.0e-12,
-            "tau": 100.0,
-            "lag": 1.0e-6,
-            "x_s": 0.2,
-            "Qtot": 1.0e-24,
-            "fqs": 0.4,
-            "EFAC_UTMOST": 1.0,
-            "EQUAD_UTMOST": 0.0,
-            "jitter_UTMOST": 0.0,
-        }
-    )
+    params = {
+        "delta_phic_0": 0.0,
+        "delta_phis_0": 0.0,
+        "delta_omgc_0": 0.0,
+        "delta_omgc_dot": 1.0e-12,
+        "tau": 100.0,
+        "lag": 1.0e-6,
+        "x_s": 0.2,
+        "Qtot": 1.0e-24,
+        "fqs": 0.4,
+        "EFAC_UTMOST": 1.0,
+        "EQUAD_UTMOST": 0.0,
+        "jitter_UTMOST": 0.0,
+    }
+    prepared = model.prepare(params)
+    ll = KalmanFilterStandard(prepared).get_likelihood()
 
     assert isinstance(prepared, PreparedKFInputs)
     assert prepared.y.shape == (4, 2)
@@ -119,4 +119,5 @@ def test_two_component_phase_model_prepares_phase_only_kf_inputs():
     assert prepared.F.shape == (3, 4, 4)
     assert prepared.Q.shape == (3, 4, 4)
     assert prepared.B.shape == (3, 4)
-    assert np.isfinite(float(KalmanFilterStandard(prepared).get_likelihood()))
+    assert np.isfinite(float(ll))
+    assert np.isclose(float(model.loglike(params)), float(ll))

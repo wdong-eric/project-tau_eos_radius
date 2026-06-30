@@ -51,6 +51,7 @@ class NumpyKalmanFilterBasics:
         y: np.array,
         H: np.array,
         R: np.array,
+        dim_y,
     ):
         """
         Kalman filter update step.
@@ -87,10 +88,11 @@ class NumpyKalmanFilterBasics:
         # Joseph formulation of covariance update: ensure symmetry & numerical stable
         P_est = I_minus_KH @ Pp @ I_minus_KH.T + K @ R @ K.T
 
-        ll = self.log_likelihood_numpyType(res, S, np.sum(np.abs(y) > 0))
+        ll = self.log_likelihood_numpyType(res, S, dim_y)
         return x_est, P_est, ll, (res, S, K)
 
     def log_likelihood_numpyType(self, res, S, dim_y):
+        dim_y = NP_LONGDOUBLE_TYPE(dim_y)
         log_like = -0.5 * (
             # log determinant is more stable than log of determinant
             np.linalg.slogdet(S)[1]
@@ -99,11 +101,12 @@ class NumpyKalmanFilterBasics:
         )
         return log_like
 
-    def run_skf(self, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+    def run_skf(self, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         x = x0.copy()
         P = P0.copy()
         n_steps = int(np.asarray(ys).shape[0]) - 1
         n_states = int(np.asarray(Hs[0]).shape[-1])
+        obs_dims = np.asarray(obs_dim_by_epoch, dtype=np.int32)
 
         lls = np.zeros(n_steps, dtype=self.store_dtype)
         x_f = np.zeros((n_steps, n_states), dtype=self.store_dtype)
@@ -116,7 +119,9 @@ class NumpyKalmanFilterBasics:
 
         for t in range(n_steps):
             xp, Pp = self.predict(x, P, Fs[t], Bs[t], Qs[t])
-            x, P, ll, (res, S, K) = self.update(xp, Pp, ys[t + 1], Hs[t + 1], Rs[t + 1])
+            x, P, ll, (res, S, K) = self.update(
+                xp, Pp, ys[t + 1], Hs[t + 1], Rs[t + 1], obs_dims[t + 1]
+            )
 
             lls[t] = np.asarray(ll, dtype=self.store_dtype)
             x_f[t] = np.asarray(x).reshape(n_states)

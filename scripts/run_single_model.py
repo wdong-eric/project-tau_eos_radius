@@ -22,7 +22,6 @@ from timkf.diagnostics import (
     make_cornerplot,
     make_state_diagnostic_plot,
 )
-from timkf.kalman import KalmanFilterStandard
 from timkf.models import STRN1CPhaseModel, TwoComponentPhaseModel
 from timkf.pipeline import (
     AnalysisRunner,
@@ -300,8 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     runner = _setup_runner(cfg, payload)
 
     def evaluate_loglike(params: dict) -> jnp.ndarray:
-        prepared = context.model.prepare(params)
-        return jnp.asarray(KalmanFilterStandard(prepared).get_likelihood())
+        return jnp.asarray(context.model.loglike(params))
 
     model_fn = runner.build_numpyro_model(
         loglike_fn=evaluate_loglike,

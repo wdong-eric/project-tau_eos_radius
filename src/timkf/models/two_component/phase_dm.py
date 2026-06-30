@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from timkf.constants import OBS_KIND_DM_ID, OBS_KIND_PHASE_ID
-from ...kalman.kalman import PreparedKFInputs
+from ...kalman.kalman import KalmanFilterStandard, PreparedKFInputs
 from ...observations import (
     materialize_R_padded,
     as_epoch_vectors,
@@ -274,7 +274,7 @@ class TwoComponentPhaseModelWithDM:
             beta_MHz=self._beta0,
         )
 
-    def prepare(self, params: dict) -> PreparedKFInputs:
+    def _make_dynamic_kf_terms(self, params: dict):
         F_2c, Q_2c, B_2c = self._make_KFmats_FQB_2c(params)
         f_dm, q_dm, b_dm = self._make_KFmats_FQB_dm(params)
         F, Q, B = self._augment_2c_dynamics_with_dm(F_2c, Q_2c, B_2c, f_dm, q_dm, b_dm)
@@ -292,6 +292,10 @@ class TwoComponentPhaseModelWithDM:
         r00 = self.asarray(R_padded[0, :m0, :m0], dtype=self.op_dtype)
 
         x0, P0 = self._initial_state_guess(params, r00)
+        return F, Q, B, R_padded, x0, P0
+
+    def prepare(self, params: dict) -> PreparedKFInputs:
+        F, Q, B, R_padded, x0, P0 = self._make_dynamic_kf_terms(params)
 
         return PreparedKFInputs(
             numeric_impl=self.numeric_impl,
@@ -305,4 +309,12 @@ class TwoComponentPhaseModelWithDM:
             P0=P0,
             mask=self._obs_padded_cache.mask_padded,
             obs_dim_by_epoch=self._obs_padded_cache.obs_dim_by_epoch,
+        )
+
+    def loglike(self, params: dict, *, use_pkf: bool = False, loglike_burn: int = 0):
+        """Evaluate the Kalman log likelihood through the canonical sampling path."""
+        prepared = self.prepare(params)
+        return KalmanFilterStandard(prepared).get_likelihood(
+            loglike_burn=loglike_burn,
+            use_pkf=use_pkf,
         )

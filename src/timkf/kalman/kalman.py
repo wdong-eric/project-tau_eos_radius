@@ -127,6 +127,8 @@ class KalmanFilterStandard:
     def get_likelihood(self, loglike_burn: int = 0, *, use_pkf: bool = False):
         if use_pkf and self.numeric_impl == "jax":
             return self._run_pkf_likelihood_only(loglike_burn=loglike_burn)
+        if self.numeric_impl == "jax":
+            return self._run_skf_likelihood_only(loglike_burn=loglike_burn)
         results = self.run_skf()
         ll_sum = self.xp.sum(results.loglike[loglike_burn:])
         return self.op_dtype(ll_sum)
@@ -144,6 +146,7 @@ class KalmanFilterStandard:
             ys=self.y,
             x0=self.x0,
             P0=self.P0,
+            obs_dim_by_epoch=self.obs_dim_by_epoch,
         )
         if self.numeric_impl == "jax":
             lls, x_filts, P_filts, x_preds, P_preds = kf_results
@@ -161,11 +164,29 @@ class KalmanFilterStandard:
             K_gain=K_gain,
         )
 
-    def _run_pkf_likelihood_only(self, *, loglike_burn: int = 0):
+    def _normalize_loglike_burn(self, loglike_burn: int) -> int:
         burn = int(loglike_burn)
-        n_steps = int(self.F.shape[0])
         if burn < 0:
-            burn = max(n_steps + burn, 0)
+            burn = max(int(self.F.shape[0]) + burn, 0)
+        return burn
+
+    def _run_skf_likelihood_only(self, *, loglike_burn: int = 0):
+        burn = self._normalize_loglike_burn(loglike_burn)
+        lls = self._kf.run_skf_likelihood(
+            Fs=self.F,
+            Bs=self.B,
+            Hs=self.H,
+            Qs=self.Q,
+            Rs=self.R,
+            ys=self.y,
+            x0=self.x0,
+            P0=self.P0,
+            obs_dim_by_epoch=self.obs_dim_by_epoch,
+        )
+        return jnp.sum(lls[burn:])
+
+    def _run_pkf_likelihood_only(self, *, loglike_burn: int = 0):
+        burn = self._normalize_loglike_burn(loglike_burn)
 
         lls, _, _, _, _ = self._kf.run_pkf_likelihood(
             Fs=self.F,
@@ -176,6 +197,7 @@ class KalmanFilterStandard:
             ys=self.y,
             x0=self.x0,
             P0=self.P0,
+            obs_dim_by_epoch=self.obs_dim_by_epoch,
         )
         return jnp.sum(lls[burn:])
 

@@ -34,6 +34,7 @@ class JaxKalmanFilterBasics:
         y: jnp.array,
         H: jnp.array,
         R: jnp.array,
+        dim_y,
     ):
         """
         Kalman filter update step.
@@ -58,10 +59,11 @@ class JaxKalmanFilterBasics:
         # Joseph formulation of covariance update: ensure symmetry & numerical stable
         P_est = I_minus_KH @ Pp @ I_minus_KH.T + K @ R @ K.T
 
-        ll = self.log_likelihood_numpyType(res, S, jnp.sum(jnp.abs(y) > 0))
+        ll = self.log_likelihood_numpyType(res, S, dim_y)
         return x_est, P_est, ll, (res, S, K)
 
     def log_likelihood_numpyType(self, res, S, dim_y):
+        dim_y = jnp.asarray(dim_y, dtype=jnp.float64)
         log_like = -0.5 * (
             # log determinant is more stable than log of determinant
             jnp.linalg.slogdet(S)[1]
@@ -70,18 +72,34 @@ class JaxKalmanFilterBasics:
         )
         return log_like
 
-    def run_skf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+    def run_skf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
             x, P = carry
-            F, B, Q, y, H, R = inputs
+            F, B, Q, y, H, R, dim_y = inputs
             xpred, Ppred = self.predict(x, P, F, B, Q)
-            x, P, ll, _ = self.update(xpred, Ppred, y, H, R)
+            x, P, ll, _ = self.update(xpred, Ppred, y, H, R, dim_y)
             return (x, P), (x, P, xpred, Ppred, ll)
 
-        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:])
+        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
         carry = (x0, P0)
-        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
+        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(
+            step, carry, inputs
+        )
         return lls, xreturns, Preturns, xpreds, Ppreds
+
+    def run_skf_likelihood(
+        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch
+    ):
+        def step(carry, inputs):
+            x, P = carry
+            F, B, Q, y, H, R, dim_y = inputs
+            xpred, Ppred = self.predict(x, P, F, B, Q)
+            x, P, ll, _ = self.update(xpred, Ppred, y, H, R, dim_y)
+            return (x, P), ll
+
+        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
+        _, lls = jax.lax.scan(step, (x0, P0), inputs)
+        return lls
 
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
         """Run the parallel filtering scan and return filtered posterior moments.
@@ -104,7 +122,9 @@ class JaxKalmanFilterBasics:
         P_filt = Cs
         return x_filt, P_filt
 
-    def run_pkf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+    def run_pkf_likelihood(
+        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch
+    ):
         """Compute per-epoch likelihoods from parallel-filtered posteriors.
 
         The parallel scan first produces all filtered posteriors `(x_filt, P_filt)`.
@@ -133,13 +153,15 @@ class JaxKalmanFilterBasics:
         P_pred = jnp.concatenate([jnp.expand_dims(P_pred0, axis=0), P_pred_rest])
 
         lls = vmap(
-            lambda xp, Pp, y, H, R: self.log_likelihood_numpyType(
+            lambda xp, Pp, y, H, R, dim_y: self.log_likelihood_numpyType(
                 y - H @ xp,
                 H @ Pp @ H.T + R,
-                jnp.sum(jnp.abs(y) > 0),
+                dim_y,
             )
-        )(x_pred, P_pred, ys[1:], Hs[1:], Rs[1:])
+        )(x_pred, P_pred, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
         return lls, x_filt, P_filt, x_pred, P_pred
+
+
 def first_filtering_element(F01, B0, H1, Q0, R1, y1, x0, P0):
     """Construct the first associative element using prior `(x0, P0)` and `y1`."""
     F, B, H, Q, R = F01, B0, H1, Q0, R1
