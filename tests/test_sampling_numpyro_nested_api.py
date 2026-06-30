@@ -38,6 +38,26 @@ def test_default_nested_devices_prefers_all_visible_gpus():
     assert out == (gpu0, gpu1)
 
 
+def test_save_nested_checkpoint_preserves_existing_file_on_failed_temp_save(
+    monkeypatch, tmp_path
+):
+    checkpoint_path = tmp_path / "nested_checkpoint.json"
+    checkpoint_path.write_text("previous checkpoint")
+
+    def _partial_failed_save(_checkpoint, save_file):
+        save_path = tmp_path / save_file
+        save_path.write_text("partial checkpoint")
+        raise RuntimeError("simulated failed checkpoint write")
+
+    monkeypatch.setattr(nested_mod, "save_pytree", _partial_failed_save)
+
+    with pytest.raises(RuntimeError, match="simulated failed checkpoint write"):
+        nested_mod._save_nested_checkpoint("new checkpoint", checkpoint_path)
+
+    assert checkpoint_path.read_text() == "previous checkpoint"
+    assert list(tmp_path.glob(f".{checkpoint_path.name}.*.tmp")) == []
+
+
 def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path):
     results_path = tmp_path / "nested_results.json"
 

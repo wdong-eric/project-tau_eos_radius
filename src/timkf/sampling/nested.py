@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple
 
@@ -111,7 +113,19 @@ def _default_checkpoint_path(
 
 def _save_nested_checkpoint(checkpoint: NSCheckpoint, checkpoint_path: Path) -> None:
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    save_pytree(checkpoint, str(checkpoint_path))
+    with tempfile.NamedTemporaryFile(
+        prefix=f".{checkpoint_path.name}.",
+        suffix=".tmp",
+        dir=checkpoint_path.parent,
+        delete=False,
+    ) as tmp_file:
+        tmp_path = Path(tmp_file.name)
+    try:
+        save_pytree(checkpoint, str(tmp_path))
+        os.replace(tmp_path, checkpoint_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_nested_checkpoint(
