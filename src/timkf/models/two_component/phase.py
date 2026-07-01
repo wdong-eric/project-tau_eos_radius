@@ -94,14 +94,14 @@ class TwoComponentPhaseModel:
         return params["delta_omgs_0"]
 
     def _make_KFmats_FQB_2c(self, params: dict):
-        return self.impl.make_KFmats_FQB_2C(
+        return self.impl.make_KFmats_FQB_2C_xi(
             dts=self.dts,
             tau=params["tau"],
             lag=params["lag"],
             d_omgc_dot=params["delta_omgc_dot"],
-            x_s=params["x_s"],
-            Qtot=params["Qtot"],
-            fqs=params["fqs"],
+            ratio=params["ratio"],
+            Q_xitot=params["Q_xitot"],
+            p_xic=params["p_xic"],
         )
 
     def _initial_state_guess(self, params: dict, r00):

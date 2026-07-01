@@ -9,9 +9,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro
-from jax.scipy.special import logit
 
 from ..constants import Z_OMGC0, Z_OMGC_DOT
+from ..models.two_component.param_maps import ParamSet2C
 from .toa_proproc.toa_preprocessing import normalize_system_tag
 
 jax.config.update("jax_enable_x64", True)
@@ -45,6 +45,10 @@ _BASE_PRIOR_NAME_MAP = {
     **_WIDEBAND_BASE_PRIOR_NAME_MAP,
     "Qc".lower(): "Qc",
     "Qs".lower(): "Qs",
+    "Q_xitot".lower(): "Q_xitot",
+    "Qxitot".lower(): "Q_xitot",
+    "p_xic".lower(): "p_xic",
+    "pxic".lower(): "p_xic",
     "Qdm".lower(): "Qdm",
     "Qtot".lower(): "Qtot",
     "jitter".lower(): "jitter",
@@ -52,6 +56,8 @@ _BASE_PRIOR_NAME_MAP = {
     "log10qdm": "log10Qdm",
     "log10qc": "log10Qc",
     "log10qs": "log10Qs",
+    "log10q_xitot": "log10Q_xitot",
+    "log10qxitot": "log10Q_xitot",
     "log10qtot": "log10Qtot",
 }
 _SYSTEM_PRIOR_PREFIXES = {
@@ -251,6 +257,64 @@ def _materialize_log10_parameters(
     return out
 
 
+def _materialize_two_component_xi_parameters(
+    p: dict[str, jnp.ndarray],
+) -> dict[str, jnp.ndarray]:
+    """Canonicalize supported two-component noise bases to the xi basis."""
+    out = dict(p)
+    rejected = [key for key in ("x_s", "Qtot", "fqs", "eta") if key in out]
+    if rejected:
+        raise ValueError(
+            "Two-component models no longer accept "
+            + ", ".join(rejected)
+            + ". Use canonical Q_xitot/p_xic/ratio, or legacy Qc/Qs/ratio "
+            "only for old production cross-checks."
+        )
+
+    has_canonical = "Q_xitot" in out or "p_xic" in out
+    has_legacy = "Qc" in out or "Qs" in out
+    if has_canonical and has_legacy:
+        raise ValueError(
+            "Do not mix canonical Q_xitot/p_xic parameters with legacy Qc/Qs "
+            "parameters for a two-component model."
+        )
+
+    if has_canonical:
+        missing = [key for key in ("ratio", "Q_xitot", "p_xic") if key not in out]
+        if missing:
+            raise ValueError(
+                "Canonical two-component xi parameterisation requires "
+                "ratio, Q_xitot, and p_xic; missing " + ", ".join(missing) + "."
+            )
+        params = ParamSet2C.from_xi_fraction(
+            ratio=out["ratio"],
+            Q_xitot=out["Q_xitot"],
+            p_xic=out["p_xic"],
+        )
+        out["x_c"] = params.x_c
+        out["x_s"] = params.x_s
+        return out
+
+    if has_legacy:
+        missing = [key for key in ("Qc", "Qs", "ratio") if key not in out]
+        if missing:
+            raise ValueError(
+                "Legacy two-component Qc/Qs compatibility requires Qc, Qs, "
+                "and ratio; missing " + ", ".join(missing) + "."
+            )
+        params = ParamSet2C.from_legacy_qc_qs_ratio(
+            Qc=out.pop("Qc"),
+            Qs=out.pop("Qs"),
+            ratio=out["ratio"],
+        )
+        out["Q_xitot"] = params.Q_xitot
+        out["p_xic"] = params.p_xic
+        out["x_c"] = params.x_c
+        out["x_s"] = params.x_s
+
+    return out
+
+
 def persist_priors_to_config(
     cfg: configparser.ConfigParser,
     prior_dict: dict[str, tuple],
@@ -331,29 +395,33 @@ def build_two_component_dm_transform_fn(
     tie_initial_spin_offsets: bool = True,
 ):
     """Create latent->physical transform for two-component+DM model."""
-    required_keys = [
+    # These are required after accepted input bases have been canonicalized.
+    # User priors may specify either Q_xitot/p_xic/ratio or legacy Qc/Qs/ratio.
+    required_physical_keys = [
         "delta_omgc_0",
         "delta_omgc_dot",
         "tau",
-        "x_s",
-        "Qtot",
-        "fqs",
+        "ratio",
+        "Q_xitot",
+        "p_xic",
         "Qdm",
         "lag",
     ]
     if dm_process == "ou":
-        required_keys.append("tau_dm")
+        required_physical_keys.append("tau_dm")
     elif dm_process != "rw":
         raise ValueError("dm_process must be one of {'rw', 'ou'}")
     if not tie_initial_spin_offsets:
-        required_keys.append("delta_omgs_0")
+        required_physical_keys.append("delta_omgs_0")
     # Seperate noise by backend system tags
     for system_tag in system_tags_unique:
-        required_keys.extend((f"EFAC_{system_tag}", f"EQUAD_{system_tag}"))
+        required_physical_keys.extend((f"EFAC_{system_tag}", f"EQUAD_{system_tag}"))
     if data_mode == "wb":
         for system_tag in system_tags_unique:
-            required_keys.extend((f"DMEFAC_{system_tag}", f"DMEQUAD_{system_tag}"))
-    required_keys = tuple(required_keys)
+            required_physical_keys.extend(
+                (f"DMEFAC_{system_tag}", f"DMEQUAD_{system_tag}")
+            )
+    required_physical_keys = tuple(required_physical_keys)
 
     omgc0_scale = jnp.asarray(Z_OMGC0, dtype=jnp.float64)
     omgc_dot_scale = jnp.asarray(Z_OMGC_DOT, dtype=jnp.float64)
@@ -375,34 +443,14 @@ def build_two_component_dm_transform_fn(
 
         p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc_0")
         p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
-        # alternate alias for ratio/xs:
-        ratio_keys = [k for k in ("ratio", "x_s") if k in p]
-        if len(ratio_keys) > 1:
-            raise ValueError(
-                "Provide only one of ratio/log10ratio/x_s/log10x_s in priors."
-            )
-        if "ratio" in p:
-            ratio = p.pop("ratio")
-            p["x_s"] = ratio / (ratio + 1.0)
-
-        # alternate alias for fqs:
-        fqs_keys = [k for k in ("fqs", "eta") if k in p]
-        if len(fqs_keys) > 1:
-            raise ValueError(
-                "Provide only one of fqs/log10fqs/eta/log10eta in priors. eta = logit(fqs) - logit(x_s), it lives in an unconstrained space and can be more convenient to sample without caring about bounds due to x_s dependency, if d = fqs - x_s is sampled. Cautious with prior mismatch."
-            )
-        if "eta" in p:
-            eta = p.pop("eta")
-            x_s = p.get("x_s")
-            fqs = jax.nn.sigmoid(eta + logit(x_s))
-            p["fqs"] = fqs
+        p = _materialize_two_component_xi_parameters(p)
 
         if tie_initial_spin_offsets and "delta_omgs_0" in p:
             raise ValueError(
                 "tie_initial_spin_offsets=True forbids delta_omgs_0 in the physical parameter set."
             )
 
-        missing = [k for k in required_keys if k not in p]
+        missing = [k for k in required_physical_keys if k not in p]
         if missing:
             raise ValueError(
                 "Missing required physical parameters after transform: "
@@ -420,28 +468,30 @@ def build_two_component_phase_transform_fn(
     tie_initial_spin_offsets: bool = True,
 ):
     """Create latent->physical transform for the phase-only two-component model."""
-    required_keys = [
+    # These are required after accepted input bases have been canonicalized.
+    # User priors may specify either Q_xitot/p_xic/ratio or legacy Qc/Qs/ratio.
+    required_physical_keys = [
         "delta_phic_0",
         "delta_phis_0",
         "delta_omgc_0",
         "delta_omgc_dot",
         "tau",
-        "x_s",
-        "Qtot",
-        "fqs",
+        "ratio",
+        "Q_xitot",
+        "p_xic",
         "lag",
     ]
     if not tie_initial_spin_offsets:
-        required_keys.append("delta_omgs_0")
+        required_physical_keys.append("delta_omgs_0")
     for system_tag in system_tags_unique:
-        required_keys.extend(
+        required_physical_keys.extend(
             (
                 f"EFAC_{system_tag}",
                 f"EQUAD_{system_tag}",
                 f"jitter_{system_tag}",
             )
         )
-    required_keys = tuple(required_keys)
+    required_physical_keys = tuple(required_physical_keys)
 
     omgc0_scale = jnp.asarray(Z_OMGC0, dtype=jnp.float64)
     omgc_dot_scale = jnp.asarray(Z_OMGC_DOT, dtype=jnp.float64)
@@ -461,33 +511,14 @@ def build_two_component_phase_transform_fn(
         p = _materialize_log10_parameters(p)
         p["delta_omgc_0"] = omgc0_scale * p.pop("z_delta_omgc_0")
         p["delta_omgc_dot"] = omgc_dot_scale * p.pop("z_delta_omgc_dot")
-
-        ratio_keys = [k for k in ("ratio", "x_s") if k in p]
-        if len(ratio_keys) > 1:
-            raise ValueError(
-                "Provide only one of ratio/log10ratio/x_s/log10x_s in priors."
-            )
-        if "ratio" in p:
-            ratio = p.pop("ratio")
-            p["x_s"] = ratio / (ratio + 1.0)
-
-        fqs_keys = [k for k in ("fqs", "eta") if k in p]
-        if len(fqs_keys) > 1:
-            raise ValueError(
-                "Provide only one of fqs/log10fqs/eta/log10eta in priors."
-            )
-        if "eta" in p:
-            eta = p.pop("eta")
-            x_s = p.get("x_s")
-            fqs = jax.nn.sigmoid(eta + logit(x_s))
-            p["fqs"] = fqs
+        p = _materialize_two_component_xi_parameters(p)
 
         if tie_initial_spin_offsets and "delta_omgs_0" in p:
             raise ValueError(
                 "tie_initial_spin_offsets=True forbids delta_omgs_0 in the physical parameter set."
             )
 
-        missing = [k for k in required_keys if k not in p]
+        missing = [k for k in required_physical_keys if k not in p]
         if missing:
             raise ValueError(
                 "Missing required physical parameters after transform: "

@@ -3,19 +3,28 @@
 import numpy as np
 from mpmath import mp
 
+from timkf.models.two_component.param_maps import ParamSet2C
+
 mp_array_exp = np.frompyfunc(mp.exp, 1, 1)
 DEFAULT_MPMATH_PRECISION = 50
 mp.dps = DEFAULT_MPMATH_PRECISION
 
 
-def param_map(tau, lag, omgc_dot, x_s, Qtot, fqs):
-    RATIO = x_s / (1 - x_s)  # tau_s / tau_c
-    taus = (1 + RATIO) * tau
-    tauc = (1 + RATIO) / RATIO * tau
-    Nc = omgc_dot + RATIO / (1 + RATIO) * lag / tau
-    Ns = omgc_dot - lag / tau * (1 + RATIO) ** -1
-    Qs = fqs * Qtot
-    Qc = (1 - fqs) * Qtot
+def param_map_xi(tau, lag, omgc_dot, ratio, Q_xitot, p_xic):
+    params = ParamSet2C.from_xi_fraction(
+        ratio=ratio,
+        Q_xitot=Q_xitot,
+        p_xic=p_xic,
+        tau=tau,
+        lag=lag,
+        omgc_dot=omgc_dot,
+    )
+    tauc = params.tauc
+    taus = params.taus
+    Qc = params.Qc
+    Qs = params.Qs
+    Nc = params.Nc
+    Ns = params.Ns
 
     tauc = tauc * mp.mpf(1)
     taus = taus * mp.mpf(1)
@@ -26,11 +35,13 @@ def param_map(tau, lag, omgc_dot, x_s, Qtot, fqs):
     return tauc, taus, Qc, Qs, Nc, Ns
 
 
-def make_KFmats_FQB_2C(dts, tau, lag, omgc_dot, x_s, Qtot, fqs):
+def make_KFmats_FQB_2C_xi(dts, tau, lag, omgc_dot, ratio, Q_xitot, p_xic):
     """
     Initialise Kalman matrices: F, Q, B.
     """
-    tauc, taus, Qc, Qs, Nc, Ns = param_map(tau, lag, omgc_dot, x_s, Qtot, fqs)
+    tauc, taus, Qc, Qs, Nc, Ns = param_map_xi(
+        tau, lag, omgc_dot, ratio, Q_xitot, p_xic
+    )
 
     F = _construct_transit_F(tauc, taus, dts)
     Q = _construct_proccov_Q(tauc, taus, Qc, Qs, dts)
@@ -39,14 +50,26 @@ def make_KFmats_FQB_2C(dts, tau, lag, omgc_dot, x_s, Qtot, fqs):
     return F, Q, B
 
 
+def make_KFmats_FQB_2C_legacy_qc_qs(dts, tau, lag, omgc_dot, ratio, Qc, Qs):
+    """Compatibility path for old production parameters."""
+    params = ParamSet2C.from_legacy_qc_qs_ratio(Qc=Qc, Qs=Qs, ratio=ratio)
+    return make_KFmats_FQB_2C_xi(
+        dts=dts,
+        tau=tau,
+        lag=lag,
+        omgc_dot=omgc_dot,
+        ratio=params.ratio,
+        Q_xitot=params.Q_xitot,
+        p_xic=params.p_xic,
+    )
+
+
 def initial_state_guess(
     phic_0, phis_0, omgc_0, omgs_0, measurement_R, dt_av, *, beta_MHz=None
 ):
     """
     Initial states and covariances guess for Kalman filter input: x0, P0.
     """
-    # tauc, taus, _, _, Nc, Ns = param_map(tau, lag, omgc_dot, x_s, Qtot, fqs)
-    # lag = (tauc * taus / (tauc + taus)) * (Nc - Ns)
     phic_0 = phic_0 * mp.mpf(1)
     phis_0 = phis_0 * mp.mpf(1)
     omgc_0 = omgc_0 * mp.mpf(1)

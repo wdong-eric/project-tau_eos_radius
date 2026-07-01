@@ -50,16 +50,23 @@ def compute_lag_est(omega_dot, tau=None, x_s=None):
 
 TAU_INJECT = 10 ** (5.6)
 X_S_INJECT = 5e-3
+X_C_INJECT = 1.0 - X_S_INJECT
+RATIO_INJECT = X_S_INJECT / X_C_INJECT
+Q_TOT_OLD_INJECT = 10**-24.2
+FQS_OLD_INJECT = 1e-4
+Q_XIC_INJECT = Q_TOT_OLD_INJECT * (1.0 - FQS_OLD_INJECT) * X_C_INJECT**2
+Q_XIS_INJECT = Q_TOT_OLD_INJECT * FQS_OLD_INJECT * X_S_INJECT**2
+Q_XITOT_INJECT = Q_XIC_INJECT + Q_XIS_INJECT
+P_XIC_INJECT = Q_XIC_INJECT / Q_XITOT_INJECT
 lag_est = compute_lag_est(OMEGA_DOT_REF, tau=TAU_INJECT, x_s=X_S_INJECT)
 print(f"lag estimate: {lag_est:.2e} rad/s")
 
 truth_sampled = {
     # Two-component + DM dynamics
     "log10tau": np.log10(TAU_INJECT),  # seconds
-    "x_s": X_S_INJECT,  # dimensionless
-    "log10Qtot": -24.2,  # rad^2/s^3
-    "fqs": 1e-4,  # dimensionless
-    # "fqs": 1-1e-4,  # dimensionless
+    "ratio": RATIO_INJECT,  # x_s / x_c
+    "log10Q_xitot": np.log10(Q_XITOT_INJECT),  # rad^2/s^3
+    "p_xic": P_XIC_INJECT,  # dimensionless
     "log10Qdm": -30,  # pc^2/cm^6/s
     "lag": -0.1 * lag_est,  # rad/s
     "z_delta_omgc_0": -0.0,  # rad/s
@@ -200,9 +207,9 @@ print("loglike(resid-data model, PKF):", float(ll_pkf))
 # =============== CELL 4: Set up priors and inference model ===============
 prior_input = {
     "log10tau": ("u", 3.0, 9.0),
-    "x_s": ("u", 0.0, 1.0),
-    "log10Qtot": ("u", -28.5, -18.0),
-    "fqs": ("u", 0.0, 1.0),
+    "ratio": ("logu", 1e-4, 1e4),
+    "log10Q_xitot": ("u", -28.5, -18.0),
+    "p_xic": ("u", 0.0, 1.0),
     # "log10Qdm": ("u", -16.0, -10.0),
     "log10Qdm": ("d", -30.0),
     "lag": ("u", -10 * lag_est, 10 * lag_est),
@@ -287,11 +294,11 @@ LATEX_NAME_MAP = {
     "log10DMEQUAD_GLOBAL": r"$\log_{10}\rm{DMEQUAD}_{\rm{global}}$",
     "log10jitter_GLOBAL": r"$\log_{10}{\rm{jitter}}_{\rm{global}}$",
     "log10Qdm": r"$\log_{10}Q_{\rm{DM}}$",
-    "log10Qtot": r"$\log_{10}Q_{\rm{tot}}$",
-    "fqs": r"$f_{Q_{\rm{s}}}$",
+    "log10Q_xitot": r"$\log_{10}Q_{\xi_{\rm{tot}}}$",
+    "p_xic": r"$p_{\xi_{\rm{c}}}$",
     "log10tau_dm": r"$\log_{10}\tau_{\rm{DM}}$",
     "log10tau": r"$\log_{10}\tau$",
-    "x_s": r"$x_{\rm{s}}$",
+    "ratio": r"$x_{\rm{s}}/x_{\rm{c}}$",
     "z_delta_omgc_0": r"$Z_{\delta\Omega_{\rm{c,0}}}$",
     "z_delta_omgc_dot": r"$Z_{\delta\dot{\Omega}_{\rm{c}}}$",
 }
