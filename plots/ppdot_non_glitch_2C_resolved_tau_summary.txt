@@ -1,0 +1,30 @@
+non_glitch_sample: 286
+two_component_favoured_three_model_rule: 10
+one_component_favoured_three_model_rule: 1
+non_wtn_ambiguous_hierarchy: 100
+resolved_tau_peaky_Y_regardless_model_selection: 33
+resolved_tau_peaky_Y_within_selected_two_component: 7
+resolved_tau_peaky_Y_within_selected_one_component: 0
+resolved_tau_peaky_Y_within_non_wtn_ambiguous: 21
+selection_rule_threshold_lnBF: 5
+selection_rule: WTN if neither non-WTN model beats WTN by the threshold; otherwise 2C if lnBF_2C_vs_STRN1C exceeds threshold; otherwise STRN1C if lnBF_STRN1C_vs_2C exceeds threshold; otherwise non_WTN_ambiguous. Rows missing STRN1C ns_results.json become non_WTN_ambiguous if 2C beats WTN by the threshold.
+resolved_tau_log10_tau_s_range: 4.64 to 7.72
+missing_strn1c_ns_results: 0
+missing_strn1c_psrs: 
+
+selected_model_counts:
+selected_model
+2C                    10
+STRN1C                 1
+WTN                  175
+non_WTN_ambiguous    100
+
+tau_flag_counts:
+tau_flag
+N     238
+RR     15
+Y      33
+
+strn_evidence_status_counts:
+strn_evidence_status
+ok    286

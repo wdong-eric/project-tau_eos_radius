@@ -21,6 +21,9 @@ data/
 # outputs
 outdir*
 results-*/
+plots/*
+!plots/*.csv
+!plots/*.txt
 
 # ozstar specific files
 activate_venv.sh
