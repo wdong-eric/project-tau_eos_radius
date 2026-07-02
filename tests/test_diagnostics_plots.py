@@ -92,6 +92,27 @@ def test_make_cornerplot_smoke(tmp_path):
     assert out_path.stat().st_size > 0
 
 
+def test_make_cornerplot_uses_log_axis_for_loguniform_prior():
+    rng = np.random.default_rng(0)
+    idata = az.from_dict(
+        posterior={
+            "a": rng.normal(size=(2, 64)),
+            "q": np.exp(rng.normal(size=(2, 64))),
+        },
+    )
+    fig = make_cornerplot(
+        idata=idata,
+        out_path=None,
+        prior_support={"a": (-5.0, 5.0), "q": (1e-3, 1e3)},
+        prior_axis_scales={"q": "log"},
+    )
+    try:
+        assert any(ax.get_xscale() == "log" for ax in fig.axes)
+        assert any(ax.get_yscale() == "log" for ax in fig.axes)
+    finally:
+        plt.close(fig)
+
+
 def test_plot_phase_omgc_dm_diagnostics_returns_figure_when_not_saving():
     n_epoch = 3
     times_epoch_sec = np.array([0.0, 100.0, 210.0], dtype=np.float64)

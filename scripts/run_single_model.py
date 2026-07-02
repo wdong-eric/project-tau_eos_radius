@@ -76,7 +76,9 @@ def _load_payload_and_inputs(cfg):
         "data_spec", "force_global_system_tag", fallback=False
     )
     phase_source = (
-        "tempo_residual" if (data_mode == "wb" or use_tempo_residual) else "pulse_number"
+        "tempo_residual"
+        if (data_mode == "wb" or use_tempo_residual)
+        else "pulse_number"
     )
 
     loader = PulsarDataLoader(force_global_system_tag=force_global_system_tag)
@@ -99,9 +101,7 @@ def _build_model_context(cfg, payload, model_kwargs) -> ModelContext:
 
     if model_name == "strn2c":
         if data_mode != "nb":
-            raise ValueError(
-                "model='strn2c' currently supports data_mode='nb' only."
-            )
+            raise ValueError("model='strn2c' currently supports data_mode='nb' only.")
         if numeric_impl != "jax":
             raise ValueError("model='strn2c' requires numeric_impl='jax'.")
         model = TwoComponentPhaseModel(
@@ -196,11 +196,19 @@ def _make_corner_plot(
         for name in sampled_names
         if name in prior_specs and prior_specs[name].kind != "delta"
     }
+    prior_axis_scales = {}
+    for name in prior_support.keys():
+        spec = prior_specs[name]
+        if "log" in spec.kind:
+            prior_axis_scales[name] = "log"
+        else:
+            prior_axis_scales[name] = "linear"
     corner_path = f"{out_directory}/corner_plot.png"
     make_cornerplot(
         idata=idata,
         out_path=corner_path,
         prior_support=prior_support or None,
+        prior_axis_scales=prior_axis_scales,
         latex_labels=LATEX_NAME_MAP,
     )
     return corner_path

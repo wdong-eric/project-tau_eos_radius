@@ -60,12 +60,21 @@ def diagnostic_summary(
     prior_support = {
         name: (prior_specs.get(name).low, prior_specs.get(name).high)
         for name in sampled_names
+        if name in prior_specs and prior_specs[name].kind != "delta"
     }
+    prior_axis_scales = {}
+    for name in prior_support.keys():
+        spec = prior_specs[name]
+        if "log" in spec.kind:
+            prior_axis_scales[name] = "log"
+        else:
+            prior_axis_scales[name] = "linear"
     corner_path = f"{out_directory}/corner_plot.png"
     make_cornerplot(
         idata=idata,
         out_path=corner_path,
-        prior_support=None,
+        prior_support=prior_support or None,
+        prior_axis_scales=prior_axis_scales or None,
         latex_labels=LATEX_NAME_MAP,
     )
 
@@ -282,7 +291,9 @@ def main():
     if sampler_backend == "nested":
         print(
             "Saved raw nested results:",
-            idata.attrs.get("nested_results_path", f"{pcli.args.out_directory}/ns_results.json"),
+            idata.attrs.get(
+                "nested_results_path", f"{pcli.args.out_directory}/ns_results.json"
+            ),
         )
 
     print("\nPosterior means:")

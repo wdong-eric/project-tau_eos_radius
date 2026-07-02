@@ -293,21 +293,19 @@ def make_cornerplot(
     idata: az.InferenceData,
     out_path: str | None,
     prior_support: dict[str, tuple[float, float]] | None = None,
+    prior_axis_scales: dict[str, str] | None = None,
     latex_labels: dict[str, str] | None = None,
     **corner_kwargs,
 ):
     """Create an ArviZ/corner posterior plot from scalar posterior variables.
 
     The plotted variables are taken directly from ``idata.posterior.data_vars``.
-    ``prior_support`` and ``latex_labels`` are keyed by those same variable
-    names. Additional ``corner_kwargs`` are forwarded to ``corner.corner``.
+    ``prior_support``, ``prior_axis_scales``, and ``latex_labels`` are keyed by
+    those same variable names. Additional ``corner_kwargs`` are forwarded to
+    ``corner.corner``.
     """
     posteriors = idata.posterior
     sampled_names = posteriors.data_vars
-    nbins = [
-        len(np.histogram_bin_edges(posteriors[name].values, bins="auto")) - 1
-        for name in sampled_names
-    ]
     if prior_support is None:
         prior_support = {
             name: (np.min(posteriors[name].values), np.max(posteriors[name].values))
@@ -317,12 +315,24 @@ def make_cornerplot(
         (prior_support.get(name)[0], prior_support.get(name)[1])
         for name in sampled_names
     ]
+    if prior_axis_scales is None:
+        prior_axis_scales = {}
+    axes_scale = [prior_axis_scales.get(name, "linear") for name in sampled_names]
+    # autobinning in log space
+    nbins = []
+    for i, name in enumerate(sampled_names):
+        _samples = posteriors[name].values
+        if axes_scale[i] == "log":
+            _samples = np.log10(_samples)
+        _nbins = len(np.histogram_bin_edges(_samples, bins="auto")) - 1
+        nbins.append(_nbins)
     if latex_labels is None:
         latex_labels = {}
     labels = [latex_labels.get(name, name) for name in sampled_names]
     default_corner_kwargs = dict(
         bins=nbins,
         range=corner_range,
+        axes_scale=axes_scale,
         plot_datapoints=True,
         hist_kwargs={"color": "C0"},
         contour_kwargs={"colors": ["C0"]},
@@ -340,6 +350,7 @@ def make_cornerplot(
     if out_path is not None:
         fig.savefig(out_path, dpi=300)
         plt.close(fig)
+    return fig
 
 
 def make_state_diagnostic_plot(
