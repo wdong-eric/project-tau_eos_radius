@@ -79,6 +79,8 @@ def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path)
     assert out.attrs["nested_resumed_from_checkpoint"] == 0
     assert checkpoint_path.exists()
     assert results_path.exists()
+    assert out.attrs["posterior_resample_count"] == 8
+    assert out.attrs["posterior_resample_count_source"] == "num_samples"
     theta = np.asarray(out.posterior["theta"])
     assert theta.shape == (1, 8)
     assert np.isfinite(theta).all()
@@ -256,6 +258,37 @@ def test_load_nested_results_delegates_to_jaxns(monkeypatch, tmp_path):
 
     assert out == {"ok": True}
     assert captured["save_file"] == str(target)
+
+
+def test_resolve_posterior_resample_count_from_ess():
+    count, source = nested_mod._resolve_posterior_resample_count(
+        posterior_resample_count="ess",
+        num_samples=None,
+        ess=7.6,
+    )
+
+    assert count == 8
+    assert source == "ess"
+
+
+def test_resolve_posterior_resample_count_rejects_bad_ess():
+    with pytest.raises(ValueError, match="ESS"):
+        nested_mod._resolve_posterior_resample_count(
+            posterior_resample_count="ess",
+            num_samples=None,
+            ess=np.nan,
+        )
+
+
+def test_resolve_posterior_resample_count_uses_legacy_num_samples():
+    count, source = nested_mod._resolve_posterior_resample_count(
+        posterior_resample_count=None,
+        num_samples=12,
+        ess=4.0,
+    )
+
+    assert count == 12
+    assert source == "num_samples"
 
 
 def test_draw_from_nested_results_resamples_saved_weighted_samples(

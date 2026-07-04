@@ -25,6 +25,11 @@ class PipelineCLI:
         "force_global_system_tag": ("data_spec", "force_global_system_tag", bool),
         "num_warmup": ("sampler_config", "num_warmup", int),
         "num_samples": ("sampler_config", "num_samples", int),
+        "posterior_resample_count": (
+            "sampler_config",
+            "posterior_resample_count",
+            str,
+        ),
         "num_chains": ("sampler_config", "num_chains", int),
         "seed": ("sampler_config", "seed", int),
         "sampler_backend": ("sampler_config", "sampler_backend", str),
@@ -191,6 +196,15 @@ class PipelineCLI:
         )
         sampler.add_argument(
             "--num_samples", type=int, default=None, help="Number of posterior samples"
+        )
+        sampler.add_argument(
+            "--posterior_resample_count",
+            type=str,
+            default=None,
+            help=(
+                "Nested equal-weight posterior resample count. Use a positive integer "
+                "or 'ess'. If omitted for nested sampling, --num_samples is used."
+            ),
         )
         sampler.add_argument(
             "--num_chains", type=int, default=None, help="Number of chains"
@@ -365,12 +379,14 @@ class PipelineCLI:
             )
 
         required_sampler = {
-            "num_samples": args.num_samples,
             "seed": args.seed,
         }
         if args.sampler_backend == "nuts":
+            required_sampler["num_samples"] = args.num_samples
             required_sampler["num_warmup"] = args.num_warmup
             required_sampler["num_chains"] = args.num_chains
+        elif args.posterior_resample_count is None:
+            required_sampler["num_samples"] = args.num_samples
         missing_runtime = [k for k, v in required_sampler.items() if v is None]
         if missing_runtime:
             raise ValueError(
@@ -379,12 +395,32 @@ class PipelineCLI:
                 + ". Provide them via CLI, --src_config, or an existing tag_cfg.ini."
             )
 
+        if args.posterior_resample_count is not None:
+            if args.sampler_backend != "nested":
+                raise ValueError(
+                    "--posterior_resample_count is only valid with sampler_backend='nested'."
+                )
+            self._validate_posterior_resample_count(args.posterior_resample_count)
         if args.acceptance_prob is not None and not (0.0 < args.acceptance_prob < 1.0):
             raise ValueError("--acceptance_prob must be between 0 and 1 (exclusive).")
         if args.num_live_points is not None and args.num_live_points <= 0:
             raise ValueError("--num_live_points must be positive.")
         if args.nested_dlogz is not None and args.nested_dlogz <= 0.0:
             raise ValueError("--nested_dlogz must be positive.")
+
+    @staticmethod
+    def _validate_posterior_resample_count(value: str) -> None:
+        cleaned = value.strip().lower()
+        if cleaned == "ess":
+            return
+        try:
+            count = int(cleaned)
+        except ValueError as exc:
+            raise ValueError(
+                "--posterior_resample_count must be a positive integer or 'ess'."
+            ) from exc
+        if count <= 0:
+            raise ValueError("--posterior_resample_count must be positive.")
 
     def load_config(self, config_path):
         """Load config from one file path or a list of file paths."""

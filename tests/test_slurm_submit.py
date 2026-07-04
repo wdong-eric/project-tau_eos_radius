@@ -562,6 +562,56 @@ def test_slurm_pipe_builds_nested_command_without_nuts_fields(tmp_path: Path):
     assert "--acceptance_prob" not in cmd
 
 
+def test_slurm_pipe_nested_forwards_posterior_resample_count_without_num_samples(
+    tmp_path: Path,
+):
+    par = tmp_path / "nested_ess.par"
+    tim = tmp_path / "nested_ess.tim"
+    script = tmp_path / "run_analysis.py"
+    _touch(par)
+    _touch(tim)
+    _touch(script, text="print('ok')\n")
+
+    args = slurm_pipe.parse_args(
+        [
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "PSR",
+            "--python_script",
+            str(script),
+            "--time",
+            "00:30:00",
+            "--cpus_per_task",
+            "4",
+            "--mem_per_cpu",
+            "1G",
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--posterior_resample_count",
+            "ess",
+            "--seed",
+            "0",
+        ]
+    )
+
+    cfg = slurm_pipe.resolve_submit_config(args)
+    cmd = slurm_pipe.build_analysis_command(cfg)
+
+    assert cfg.num_samples is None
+    assert cfg.posterior_resample_count == "ess"
+    assert "--posterior_resample_count ess" in cmd
+    assert "--num_samples" not in cmd
+
+
 def test_slurm_pipe_nested_backend_does_not_require_chain_match(tmp_path: Path):
     par = tmp_path / "nested2.par"
     tim = tmp_path / "nested2.tim"

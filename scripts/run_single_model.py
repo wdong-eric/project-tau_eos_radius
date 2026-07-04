@@ -251,7 +251,10 @@ def _run_sampler(
 ):
     sampler_backend = cfg.get("sampler_config", "sampler_backend", fallback="nuts")
     num_warmup = cfg.getint("sampler_config", "num_warmup", fallback=0)
-    num_samples = cfg.getint("sampler_config", "num_samples")
+    num_samples = cfg.getint("sampler_config", "num_samples", fallback=None)
+    posterior_resample_count = cfg.get(
+        "sampler_config", "posterior_resample_count", fallback=None
+    )
     num_chains = cfg.getint("sampler_config", "num_chains", fallback=1)
     seed = cfg.getint("sampler_config", "seed")
     num_live_points = cfg.getint("sampler_config", "num_live_points", fallback=None)
@@ -295,6 +298,7 @@ def _run_sampler(
         return runner.run_nested(
             model_fn=model_fn,
             num_samples=num_samples,
+            posterior_resample_count=posterior_resample_count,
             seed=seed,
             constructor_kwargs=constructor_kwargs or None,
             termination_kwargs=termination_kwargs or None,

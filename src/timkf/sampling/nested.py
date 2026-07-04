@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+import math
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Callable, Literal, Mapping, NamedTuple
 
 import arviz as az
 import jax
@@ -544,7 +545,8 @@ def run_numpyro_model_nested(
     *,
     model_args: tuple[Any, ...] = (),
     model_kwargs: Mapping[str, Any] | None = None,
-    num_samples: int = 1000,
+    num_samples: int | None = 1000,
+    posterior_resample_count: int | Literal["ess"] | str | None = None,
     seed: int = 0,
     constructor_kwargs: Mapping[str, Any] | None = None,
     termination_kwargs: Mapping[str, Any] | None = None,
@@ -629,9 +631,16 @@ def run_numpyro_model_nested(
         resolved_results_path.parent.mkdir(parents=True, exist_ok=True)
         save_results(results, str(resolved_results_path))
     # Draw posterior samples by resampling from the weighted samples obtained from jaxns.
+    resolved_posterior_resample_count, posterior_resample_count_source = (
+        _resolve_posterior_resample_count(
+            posterior_resample_count=posterior_resample_count,
+            num_samples=num_samples,
+            ess=results.ESS,
+        )
+    )
     samples = draw_from_nested_results(
         results,
-        num_samples=num_samples,
+        num_samples=resolved_posterior_resample_count,
         seed=seed + 1,
         group_by_chain=True,
     )
@@ -648,12 +657,69 @@ def run_numpyro_model_nested(
     idata.attrs["log_z_mean"] = float(results.log_Z_mean)
     idata.attrs["log_z_uncert"] = float(results.log_Z_uncert)
     idata.attrs["ess"] = float(results.ESS)
+    idata.attrs["posterior_resample_count"] = int(resolved_posterior_resample_count)
+    idata.attrs["posterior_resample_count_source"] = posterior_resample_count_source
     idata.attrs["information"] = float(results.H_mean)
     idata.attrs["total_num_samples"] = int(results.total_num_samples)
     idata.attrs["total_num_likelihood_evaluations"] = int(
         results.total_num_likelihood_evaluations
     )
     return idata
+
+
+def _resolve_posterior_resample_count(
+    *,
+    posterior_resample_count: int | Literal["ess"] | str | None,
+    num_samples: int | None,
+    ess: Any,
+) -> tuple[int, str]:
+    if posterior_resample_count is None:
+        if num_samples is None:
+            raise ValueError(
+                "Nested posterior resampling requires either num_samples or "
+                "posterior_resample_count."
+            )
+        return _parse_positive_resample_count(num_samples), "num_samples"
+
+    if isinstance(posterior_resample_count, str):
+        value = posterior_resample_count.strip().lower()
+        if value == "ess":
+            ess_value = float(ess)
+            if not math.isfinite(ess_value) or ess_value < 1.0:
+                raise ValueError(
+                    "Cannot use posterior_resample_count='ess' because nested ESS "
+                    f"is not finite and at least 1: {ess_value}."
+                )
+            return int(round(ess_value)), "ess"
+        return _parse_positive_resample_count(value), "posterior_resample_count"
+
+    return (
+        _parse_positive_resample_count(posterior_resample_count),
+        "posterior_resample_count",
+    )
+
+
+def _parse_positive_resample_count(value: int | str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(
+            "posterior_resample_count must be a positive integer or 'ess'."
+        )
+    if isinstance(value, int):
+        count = value
+    elif isinstance(value, str):
+        try:
+            count = int(value)
+        except ValueError as exc:
+            raise ValueError(
+                "posterior_resample_count must be a positive integer or 'ess'."
+            ) from exc
+    else:
+        raise ValueError(
+            "posterior_resample_count must be a positive integer or 'ess'."
+        )
+    if count <= 0:
+        raise ValueError("posterior_resample_count must be positive.")
+    return count
 
 
 def load_nested_results(results_path: str = "ns_results.json") -> NestedSamplerResults:

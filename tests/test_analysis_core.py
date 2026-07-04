@@ -87,6 +87,7 @@ def test_run_nested_forwards_to_sampling_runner(monkeypatch):
     out = runner.run_nested(
         model_fn=lambda: None,
         num_samples=25,
+        posterior_resample_count="ess",
         seed=7,
         constructor_kwargs={"num_live_points": 123},
         termination_kwargs={"dlogZ": 1e-3},
@@ -95,6 +96,7 @@ def test_run_nested_forwards_to_sampling_runner(monkeypatch):
 
     assert out == "idata"
     assert captured["num_samples"] == 25
+    assert captured["posterior_resample_count"] == "ess"
     assert captured["seed"] == 7
     assert captured["constructor_kwargs"] == {"num_live_points": 123}
     assert captured["termination_kwargs"] == {"dlogZ": 1e-3}

@@ -48,6 +48,20 @@ def _split_cfg_list(value: str | None) -> list[str]:
     return [item.strip() for item in value.replace("\n", ",").split(",") if item.strip()]
 
 
+def _validate_posterior_resample_count(value: str) -> None:
+    cleaned = value.strip().lower()
+    if cleaned == "ess":
+        return
+    try:
+        count = int(cleaned)
+    except ValueError as exc:
+        raise ValueError(
+            "posterior_resample_count must be a positive integer or 'ess'"
+        ) from exc
+    if count <= 0:
+        raise ValueError("posterior_resample_count must be positive")
+
+
 @dataclass
 class SubmitConfig:
     parfile: str
@@ -65,7 +79,8 @@ class SubmitConfig:
     nested_dlogz: float | None
     num_chains: int | None
     num_warmup: int | None
-    num_samples: int
+    num_samples: int | None
+    posterior_resample_count: str | None
     seed: int
     acceptance_prob: float | None
     python_script: str
@@ -125,6 +140,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--num_chains", type=int, default=None)
     parser.add_argument("--num_warmup", type=int, default=None)
     parser.add_argument("--num_samples", type=int, default=None)
+    parser.add_argument("--posterior_resample_count", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--num_live_points", type=int, default=None)
     parser.add_argument("--nested_dlogz", type=float, default=None)
@@ -231,6 +247,10 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
     )
     num_samples = _coalesce(
         args.num_samples, _cfg_get(cfg, [("sampler_config", "num_samples")], int)
+    )
+    posterior_resample_count = _coalesce(
+        args.posterior_resample_count,
+        _cfg_get(cfg, [("sampler_config", "posterior_resample_count")]),
     )
     seed = _coalesce(args.seed, _cfg_get(cfg, [("sampler_config", "seed")], int))
     num_live_points = _coalesce(
@@ -355,11 +375,12 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         "cpus_per_task": cpus_per_task,
         "numeric_impl": numeric_impl,
         "sampler_backend": sampler_backend,
-        "num_samples": num_samples,
         "seed": seed,
     }
     if sampler_backend == "nuts":
         required["num_warmup"] = num_warmup
+    if sampler_backend == "nuts" or posterior_resample_count is None:
+        required["num_samples"] = num_samples
     missing = [k for k, v in required.items() if v is None]
     if missing:
         raise ValueError(f"Missing required submit options: {', '.join(missing)}")
@@ -380,8 +401,14 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         raise ValueError("gpus must be positive")
     if sampler_backend == "nuts" and int(num_warmup) < 0:
         raise ValueError("num_warmup must be non-negative")
-    if int(num_samples) <= 0:
+    if num_samples is not None and int(num_samples) <= 0:
         raise ValueError("num_samples must be positive")
+    if posterior_resample_count is not None:
+        if sampler_backend != "nested":
+            raise ValueError(
+                "posterior_resample_count is only valid with sampler_backend='nested'"
+            )
+        _validate_posterior_resample_count(str(posterior_resample_count))
     if num_live_points is not None and int(num_live_points) <= 0:
         raise ValueError("num_live_points must be positive")
     if nested_dlogz is not None and float(nested_dlogz) <= 0.0:
@@ -422,7 +449,12 @@ def resolve_submit_config(args: argparse.Namespace) -> SubmitConfig:
         nested_dlogz=None if nested_dlogz is None else float(nested_dlogz),
         num_chains=None if num_chains is None else int(num_chains),
         num_warmup=None if num_warmup is None else int(num_warmup),
-        num_samples=int(num_samples),
+        num_samples=None if num_samples is None else int(num_samples),
+        posterior_resample_count=(
+            None
+            if posterior_resample_count is None
+            else str(posterior_resample_count)
+        ),
         seed=int(seed),
         acceptance_prob=None if acceptance_prob is None else float(acceptance_prob),
         python_script=str(python_script),
@@ -462,11 +494,15 @@ def build_analysis_command(cfg: SubmitConfig) -> str:
         shlex.quote(cfg.model),
         "--sampler_backend",
         shlex.quote(cfg.sampler_backend),
-        "--num_samples",
-        str(cfg.num_samples),
         "--seed",
         str(cfg.seed),
     ]
+    if cfg.num_samples is not None:
+        parts.extend(["--num_samples", str(cfg.num_samples)])
+    if cfg.posterior_resample_count is not None:
+        parts.extend(
+            ["--posterior_resample_count", shlex.quote(cfg.posterior_resample_count)]
+        )
     if cfg.sampler_backend == "nuts":
         parts.extend(
             [

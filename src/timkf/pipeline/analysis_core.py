@@ -159,7 +159,8 @@ class AnalysisRunner:
         self,
         *,
         model_fn: Callable[..., object],
-        num_samples: int = 1000,
+        num_samples: int | None = 1000,
+        posterior_resample_count: int | str | None = None,
         seed: int = 0,
         model_args: tuple[object, ...] = (),
         model_kwargs: dict[str, object] | None = None,
@@ -170,6 +171,7 @@ class AnalysisRunner:
         return run_numpyro_model_nested(
             model_fn=model_fn,
             num_samples=num_samples,
+            posterior_resample_count=posterior_resample_count,
             seed=seed,
             model_args=model_args,
             model_kwargs=model_kwargs,

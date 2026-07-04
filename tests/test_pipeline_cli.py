@@ -625,6 +625,98 @@ def test_cli_nested_backend_requires_only_num_samples_and_seed(tmp_path: Path):
     assert cli.args.sampler_backend == "nested"
 
 
+def test_cli_nested_accepts_posterior_resample_count_without_num_samples(
+    tmp_path: Path,
+):
+    par = tmp_path / "nested_ess.par"
+    tim = tmp_path / "nested_ess.tim"
+    _touch(par)
+    _touch(tim)
+
+    cli = PipelineCLI(
+        argv=[
+            "--out_directory",
+            str(tmp_path / "out"),
+            "--tag",
+            "targetNestedEss",
+            "--parfile",
+            str(par),
+            "--timfile",
+            str(tim),
+            "--numeric_impl",
+            "jax",
+            "--dm_process",
+            "rw",
+            "--sampler_backend",
+            "nested",
+            "--posterior_resample_count",
+            "ess",
+            "--seed",
+            "0",
+        ]
+    )
+
+    assert cli.args.num_samples is None
+    assert cli.args.posterior_resample_count == "ess"
+    cfg = _read_cfg(Path(cli.local_cfg_path))
+    assert cfg.get("sampler_config", "posterior_resample_count") == "ess"
+
+
+def test_cli_rejects_posterior_resample_count_for_nuts(tmp_path: Path):
+    par = tmp_path / "nuts_resample.par"
+    tim = tmp_path / "nuts_resample.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="posterior_resample_count"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetNutsResample",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                *_required_runtime_args(),
+                "--posterior_resample_count",
+                "ess",
+            ]
+        )
+
+
+def test_cli_rejects_invalid_posterior_resample_count(tmp_path: Path):
+    par = tmp_path / "nested_bad_resample.par"
+    tim = tmp_path / "nested_bad_resample.tim"
+    _touch(par)
+    _touch(tim)
+
+    with pytest.raises(ValueError, match="posterior_resample_count"):
+        PipelineCLI(
+            argv=[
+                "--out_directory",
+                str(tmp_path / "out"),
+                "--tag",
+                "targetNestedBadResample",
+                "--parfile",
+                str(par),
+                "--timfile",
+                str(tim),
+                "--numeric_impl",
+                "jax",
+                "--dm_process",
+                "rw",
+                "--sampler_backend",
+                "nested",
+                "--posterior_resample_count",
+                "0",
+                "--seed",
+                "0",
+            ]
+        )
+
+
 def test_cli_nested_num_live_points_is_persisted(tmp_path: Path):
     par = tmp_path / "nested_live.par"
     tim = tmp_path / "nested_live.tim"
