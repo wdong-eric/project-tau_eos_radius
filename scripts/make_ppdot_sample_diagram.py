@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
-import base64
 import json
-import struct
 import warnings
 from pathlib import Path
 
@@ -15,24 +13,25 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize
 
 import scienceplots  # noqa: F401
 
-
 plt.style.use(["science", "no-latex"])
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POPULATION_REPO_ROOT = REPO_ROOT.parent / "project-psrtim_population"
-RESULT_ROOT_2C = (
+RESULT_ROOT_2C_OLD = (
     POPULATION_REPO_ROOT
     / "results-utmost"
     / "outdirDR1nlive2e3"
     / "s917-nw20-r8-tau2_9-Qc30_14-Qs30_14-lag2-EFAC0_4-EQUAD40_2-omgc_0"
 )
-RESULT_ROOT_WTN = (
-    POPULATION_REPO_ROOT
-    / "results-utmost"
-    / "outdirDR1_nullWTN"
-    / "omgc_0-omgc_dot-EFAC-EQUAD"
-)
+RESULT_ROOT_2C = REPO_ROOT / "results-utmost" / "strn2c"
+# RESULT_ROOT_WTN_OLD = (
+#     POPULATION_REPO_ROOT
+#     / "results-utmost"
+#     / "outdirDR1_nullWTN"
+#     / "omgc_0-omgc_dot-EFAC-EQUAD"
+# )
+RESULT_ROOT_WTN = REPO_ROOT / "results-utmost" / "wtn1c"
 RESULT_ROOT_STRN1C = REPO_ROOT / "results-utmost" / "strn1c"
 PLOTS_DIR = REPO_ROOT / "plots"
 
@@ -85,26 +84,24 @@ def read_bilby_log_evidence(path: Path) -> float:
     return float(result["log_evidence"])
 
 
-def decode_jax_scalar(value: dict[str, object], path: Path, key: str) -> float:
-    if value.get("__dtype__") != "float64" or value.get("__shape__") != []:
-        raise ValueError(f"Expected scalar float64 {key} in {path}")
-    data = value.get("__data__")
-    if not isinstance(data, str):
-        raise ValueError(f"Missing encoded data for {key} in {path}")
-    return struct.unpack("<d", base64.b64decode(data))[0]
+def read_nested_log_evidence(path: Path) -> float:
+    if not path.exists():
+        raise FileNotFoundError(f"Missing nested results file: {path}")
+    from timkf.sampling.nested import load_nested_results
+
+    results = load_nested_results(str(path))
+    return float(results.log_Z_mean)
+
+
+def read_wtn_log_evidence(root: Path, psr_name: str) -> float:
+    return read_nested_log_evidence(root / psr_name / "ns_results.json")
 
 
 def read_strn_log_evidence(root: Path, psr_name: str) -> tuple[float, str]:
     result_path = root / psr_name / "ns_results.json"
     if not result_path.exists():
         return float("nan"), STRN_STATUS_MISSING_RESULTS
-    with result_path.open() as handle:
-        result = json.load(handle)
-    try:
-        log_z_mean = result["__data__"]["log_Z_mean"]
-    except KeyError as exc:
-        raise ValueError(f"Missing __data__.log_Z_mean in {result_path}") from exc
-    return decode_jax_scalar(log_z_mean, result_path, "log_Z_mean"), STRN_STATUS_OK
+    return read_nested_log_evidence(result_path), STRN_STATUS_OK
 
 
 def read_model_comparison_rows(model_comparison_csv: Path) -> pd.DataFrame:
@@ -132,22 +129,17 @@ def build_three_model_sample(
     result_root_wtn: Path,
     result_root_strn1c: Path,
 ) -> pd.DataFrame:
-    model_comparison_csv = result_root_2c / "model_comparison.csv"
+    model_comparison_csv = RESULT_ROOT_2C_OLD / "model_comparison.csv"
     df = read_model_comparison_rows(model_comparison_csv)
 
     rows = []
     for row in df.to_dict(orient="records"):
         psr_name = row["PSRJ"]
-        log_evidence_2c = read_bilby_log_evidence(
-            result_file_for_pulsar(result_root_2c, psr_name, f"{psr_name}_result.json")
-        )
-        log_evidence_wtn = read_bilby_log_evidence(
-            result_file_for_pulsar(
-                result_root_wtn,
-                psr_name,
-                f"{psr_name}_WTNnullHypothesis_result.json",
-            )
-        )
+        # log_evidence_2c = read_bilby_log_evidence(
+        #     result_file_for_pulsar(result_root_2c, psr_name, f"{psr_name}_result.json")
+        # )
+        log_evidence_2c = read_wtn_log_evidence(result_root_2c, psr_name)
+        log_evidence_wtn = read_wtn_log_evidence(result_root_wtn, psr_name)
         log_evidence_strn, strn_evidence_status = read_strn_log_evidence(
             result_root_strn1c, psr_name
         )
@@ -428,7 +420,25 @@ def make_plot(df: pd.DataFrame, out_png: Path, out_pdf: Path) -> None:
     plt.close(fig)
 
 
-def write_outputs(df: pd.DataFrame, out_csv: Path, out_summary: Path) -> None:
+def write_selected_model_list(df: pd.DataFrame, out_model_list: Path) -> None:
+    model_order = [MODEL_2C, MODEL_STRN1C, MODEL_NON_WTN_AMBIGUOUS, MODEL_WTN]
+    lines = [
+        "Pulsars grouped by selected_model",
+        f"selection_rule_threshold_lnBF: {BAYES_FACTOR_THRESHOLD:g}",
+        "",
+    ]
+    for model in model_order:
+        pulsars = sorted(df.loc[df["selected_model"].eq(model), "PSRJ"].tolist())
+        lines.append(f"{model} ({len(pulsars)})")
+        lines.extend(pulsars)
+        lines.append("")
+    out_model_list.parent.mkdir(parents=True, exist_ok=True)
+    out_model_list.write_text("\n".join(lines).rstrip() + "\n")
+
+
+def write_outputs(
+    df: pd.DataFrame, out_csv: Path, out_summary: Path, out_model_list: Path
+) -> None:
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     ordered = [
         "PSRJ",
@@ -493,6 +503,7 @@ def write_outputs(df: pd.DataFrame, out_csv: Path, out_summary: Path) -> None:
         df["strn_evidence_status"].value_counts().sort_index().to_string(),
     ]
     out_summary.write_text("\n".join(lines) + "\n")
+    write_selected_model_list(df, out_model_list)
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -522,6 +533,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=Path,
         default=PLOTS_DIR / "ppdot_non_glitch_2C_resolved_tau_summary.txt",
     )
+    parser.add_argument(
+        "--out-selected-model-list",
+        type=Path,
+        default=PLOTS_DIR / "ppdot_non_glitch_2C_resolved_tau_selected_models.txt",
+    )
     parser.add_argument("--expected-all", type=int, default=EXPECTED_ALL)
     parser.add_argument(
         "--expected-resolved-tau", type=int, default=EXPECTED_RESOLVED_TAU
@@ -550,11 +566,12 @@ def main() -> None:
     )
 
     make_plot(df, args.out_png, args.out_pdf)
-    write_outputs(df, args.out_csv, args.out_summary)
+    write_outputs(df, args.out_csv, args.out_summary, args.out_selected_model_list)
     print(f"Wrote {display_path(args.out_png)}")
     print(f"Wrote {display_path(args.out_pdf)}")
     print(f"Wrote {display_path(args.out_csv)}")
     print(f"Wrote {display_path(args.out_summary)}")
+    print(f"Wrote {display_path(args.out_selected_model_list)}")
 
 
 if __name__ == "__main__":

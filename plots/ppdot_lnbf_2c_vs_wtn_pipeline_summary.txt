@@ -1,0 +1,40 @@
+2C-vs-WTN pipeline comparison
+source_csv: plots/ppdot_non_glitch_2C_resolved_tau.csv
+previous_table: git HEAD
+new_table: current working-tree CSV
+common_pulsars: 286
+threshold_rule: strict lnBF_2C_vs_WTN > 5
+old_lnBF_2C_vs_WTN_gt5: 105
+new_lnBF_2C_vs_WTN_gt5: 104
+crossed_up_count: 1
+crossed_up_psrs: J0934-5249
+crossed_down_count: 2
+crossed_down_psrs: J1356-5521, J1557-4258
+
+delta_lnBF_2C_vs_WTN_summary:
+mean: -3.07062
+std: 24.3522
+min: -355.916
+p05: -1.78945
+p25: -0.675728
+median: -0.33037
+p75: -0.0925545
+p95: 0.38419
+max: 21.058
+
+top15_abs_delta:
+J0738-4042: old=832.079, new=476.163, delta=-355.916, category=stable_above
+J1741-3927: old=182.088, new=14.903, delta=-167.185, category=stable_above
+J1752-2806: old=349.719, new=255.935, delta=-93.7838, category=stable_above
+J1622-4950: old=424.676, new=360.725, delta=-63.9504, category=stable_above
+J1709-1640: old=59.5795, new=23.325, delta=-36.2545, category=stable_above
+J0437-4715: old=65.6544, new=31.6768, delta=-33.9776, category=stable_above
+J1557-4258: old=33.3847, new=1.94862, delta=-31.436, category=crossed_down
+J1829-1751: old=199.563, new=220.621, delta=21.058, category=stable_above
+J1112-6613: old=30.3949, new=17.8425, delta=-12.5524, category=stable_above
+J2145-0750: old=25.3574, new=29.0114, delta=3.654, category=stable_above
+J1452-6036: old=40.4116, new=38.1935, delta=-2.21808, category=stable_above
+J1836-0436: old=-0.323618, new=-2.41494, delta=-2.09132, category=stable_below
+J1224-6407: old=424.372, new=426.417, delta=2.04434, category=stable_above
+J1210-5559: old=25.9885, new=23.9468, delta=-2.04168, category=stable_above
+J0711-6830: old=1.1687, new=-0.825568, delta=-1.99427, category=stable_below
