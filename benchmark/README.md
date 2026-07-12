@@ -1,5 +1,43 @@
 # Benchmarking On OzSTAR
 
+## Phase-Only State-Space GP Benchmark
+
+`scripts/benchmark_kf_runtime.py` compares the phase-only two-component
+likelihood implementations on single-channel and padded multi-channel data:
+
+- sequential and parallel Kalman likelihoods
+- an explicitly materialized state-space covariance
+- dense state-space plus low-rank Fourier GP covariance
+- innovation-whitened low-rank Fourier GP covariance
+- likelihood-only and `value_and_grad` runtimes
+
+Run a local CPU benchmark:
+
+```bash
+uv run python scripts/benchmark_kf_runtime.py \
+  --device cpu \
+  --output-json /private/tmp/timkf_phase_gp_cpu.json
+```
+
+Run on an OzSTAR GPU compute node with the CUDA extra installed:
+
+```bash
+uv run python scripts/benchmark_kf_runtime.py \
+  --device gpu \
+  --output-json /private/tmp/timkf_phase_gp_gpu.json
+```
+
+Add the 1000-epoch, 60-mode cases explicitly:
+
+```bash
+uv run python scripts/benchmark_kf_runtime.py --device gpu --include-stress
+```
+
+The default output path is under `/private/tmp`; machine-specific result files
+are not committed automatically.
+
+## Parallel KF Benchmark
+
 This directory contains a standalone benchmark for the synthetic narrowband parallel-KF notebook workflow in [parallel_kf-2Cdm-nb-injection.ipynb](/Users/Eric.Dong/Downloads/project-tau_eos_radius/notebooks/parallel_kf-2Cdm-nb-injection.ipynb).
 
 ## Files

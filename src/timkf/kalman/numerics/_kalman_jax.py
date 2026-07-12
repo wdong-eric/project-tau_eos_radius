@@ -101,6 +101,66 @@ class JaxKalmanFilterBasics:
         _, lls = jax.lax.scan(step, (x0, P0), inputs)
         return lls
 
+    def run_skf_innovation_whitening(
+        self,
+        *,
+        Fs,
+        Bs,
+        Hs,
+        Qs,
+        Rs,
+        ys,
+        x0,
+        P0,
+        basis,
+    ):
+        """Whiten observations and low-rank basis columns with one KF scan.
+
+        ``basis[t]`` is aligned with observation epoch ``t + 1``.  Its columns
+        are deterministic observation-space responses, so they share the KF
+        covariance recursion but start from zero state response and receive no
+        deterministic state forcing.
+        """
+
+        n_coeff = int(basis.shape[-1])
+        basis_state0 = jnp.zeros(
+            (self._Id.shape[0], n_coeff), dtype=self.op_dtype
+        )
+
+        def step(carry, inputs):
+            x, P, basis_state = carry
+            F, B, Q, y, H, R, basis_epoch = inputs
+
+            xpred, Ppred = self.predict(x, P, F, B, Q)
+            P_HT = Ppred @ H.T
+            residual = y - H @ xpred
+            S = H @ P_HT + R
+            chol_S = jnp.linalg.cholesky(S)
+            K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
+
+            x = xpred + K @ residual
+            I_minus_KH = self._Id - K @ H
+            P = I_minus_KH @ Ppred @ I_minus_KH.T + K @ R @ K.T
+
+            basis_pred = F @ basis_state
+            basis_residual = basis_epoch - H @ basis_pred
+            basis_state = basis_pred + K @ basis_residual
+
+            z = jsp.linalg.solve_triangular(chol_S, residual, lower=True)
+            whitened_basis = jsp.linalg.solve_triangular(
+                chol_S, basis_residual, lower=True
+            )
+            logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
+            return (x, P, basis_state), (z, whitened_basis, logdet_S)
+
+        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], basis)
+        _, (z, whitened_basis, logdet_S) = jax.lax.scan(
+            step,
+            (x0, P0, basis_state0),
+            inputs,
+        )
+        return z, whitened_basis, jnp.sum(logdet_S)
+
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
         """Run the parallel filtering scan and return filtered posterior moments.
 

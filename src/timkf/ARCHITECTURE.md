@@ -19,6 +19,11 @@
 - `timkf/kalman/kalman.py`
   - padded Kalman execution and JAX scan helpers.
   - `PreparedKFInputs` immutable runtime pack.
+- `timkf/kalman/gp_likelihood.py`
+  - experimental JAX-only dense state-space covariance and innovation-whitened
+    low-rank GP likelihoods.
+  - consumes the existing `PreparedKFInputs` contract and is not selected by
+    production model or pipeline APIs.
 - `timkf/pipeline/data_loader.py`
   - narrowband/wideband loading facade for real TOA data.
 - `timkf/pipeline/toa_proproc/narrowband.py`
@@ -63,3 +68,5 @@
   - `idata = run_numpyro_model_nuts(model_fn, ...)`
 - Runtime benchmark:
   - `uv run python scripts/benchmark_kf_runtime.py --repeat 7 --include-stress`
+- Experimental full-sampler comparison:
+  - `uv run python scripts/run_phase_gp_backend_study.py --output-directory /path/to/results`
