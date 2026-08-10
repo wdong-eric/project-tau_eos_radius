@@ -1,11 +1,12 @@
-from __future__ import annotations
-
 from typing import Callable, Literal
 
 import arviz as az
 import jax.numpy as jnp
 import numpy as np
 
+from timkf import NP_LONGDOUBLE_TYPE
+
+from ..constants import Z_OMGC0, Z_OMGC_DOT
 from ..sampling import run_numpyro_model_nested, run_numpyro_model_nuts
 from .prior_handling import (
     create_prior_specs,
@@ -13,8 +14,6 @@ from .prior_handling import (
     make_numpyro_model_fn,
     sample_initial_values,
 )
-from ..constants import Z_OMGC0, Z_OMGC_DOT
-from timkf import NP_LONGDOUBLE_TYPE
 
 
 class AnalysisRunner:

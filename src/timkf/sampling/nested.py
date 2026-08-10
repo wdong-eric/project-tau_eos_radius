@@ -1,7 +1,5 @@
-from __future__ import annotations
-
-import os
 import math
+import os
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, NamedTuple
@@ -10,12 +8,13 @@ import arviz as az
 import jax
 import jax.numpy as jnp
 import numpyro
-from numpyro.infer import Predictive
-from numpyro.handlers import reparam, seed, trace
-from numpyro.infer.util import _guess_max_plate_nesting, _validate_model, log_density
 import tensorflow_probability.substrates.jax as tfp
+from numpyro.handlers import reparam, seed, trace
+from numpyro.infer import Predictive
+from numpyro.infer.util import _guess_max_plate_nesting, _validate_model, log_density
 
 try:
+    from jaxns import Model, Prior
     from jaxns.nested_samplers.common.types import (
         LivePointCollection,
         NestedSamplerResults,
@@ -23,15 +22,14 @@ try:
         TerminationCondition,
         TerminationRegister,
     )
-    from jaxns.utils import (
-        resample,
-        load_results,
-        save_results,
-        load_pytree,
-        save_pytree,
-    )
     from jaxns.public import DefaultNestedSampler
-    from jaxns import Model, Prior
+    from jaxns.utils import (
+        load_pytree,
+        load_results,
+        resample,
+        save_pytree,
+        save_results,
+    )
     from numpyro.contrib.nested_sampling import UniformReparam
 
 except ImportError as exc:
@@ -250,7 +248,8 @@ def _build_ns_execution_context_from_numpyro_model(
         for site in prototype_trace.values()
     )
     if has_enum:
-        from numpyro.contrib.funsor import enum, log_density as log_density_
+        from numpyro.contrib.funsor import enum
+        from numpyro.contrib.funsor import log_density as log_density_
 
         max_plate_nesting = _guess_max_plate_nesting(prototype_trace)
         _validate_model(prototype_trace)
@@ -365,11 +364,11 @@ def _run_resumable_nested_sampler(
         create_init_termination_register,
     )
     from jaxns.nested_samplers.common.termination import determine_termination
-    from jaxns.samplers.uniform_samplers import UniformSampler
     from jaxns.nested_samplers.sharded.sharded_static import (
         _add_samples_to_state,
         _dynamic_posterior_refinement_iteration,
     )
+    from jaxns.samplers.uniform_samplers import UniformSampler
 
     nested_sampler = default_ns.nested_sampler
     mesh = create_mesh(

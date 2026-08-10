@@ -1,11 +1,9 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from typing import Any
 
 from timkf import NP_LONGDOUBLE_TYPE
 

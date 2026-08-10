@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import argparse
 import configparser
 from pathlib import Path

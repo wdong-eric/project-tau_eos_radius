@@ -1,7 +1,7 @@
+import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax import vmap
-import jax
 
 
 class JaxKalmanFilterBasics:
@@ -14,6 +14,7 @@ class JaxKalmanFilterBasics:
         """
         Model and data should both use the same dtype.
         """
+        self.n_states = n_states
         # save Identity matrix
         self._Id = jnp.eye(n_states, dtype=jnp.float64)
 
@@ -82,14 +83,10 @@ class JaxKalmanFilterBasics:
 
         inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
         carry = (x0, P0)
-        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(
-            step, carry, inputs
-        )
+        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
         return lls, xreturns, Preturns, xpreds, Ppreds
 
-    def run_skf_likelihood(
-        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch
-    ):
+    def run_skf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
             x, P = carry
             F, B, Q, y, H, R, dim_y = inputs
@@ -101,19 +98,7 @@ class JaxKalmanFilterBasics:
         _, lls = jax.lax.scan(step, (x0, P0), inputs)
         return lls
 
-    def run_skf_innovation_whitening(
-        self,
-        *,
-        Fs,
-        Bs,
-        Hs,
-        Qs,
-        Rs,
-        ys,
-        x0,
-        P0,
-        basis,
-    ):
+    def run_skf_innovation_whitening(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, basis):
         """Whiten observations and low-rank basis columns with one KF scan.
 
         ``basis[t]`` is aligned with observation epoch ``t + 1``.  Its columns
@@ -122,10 +107,9 @@ class JaxKalmanFilterBasics:
         deterministic state forcing.
         """
 
-        n_coeff = int(basis.shape[-1])
-        basis_state0 = jnp.zeros(
-            (self._Id.shape[0], n_coeff), dtype=self.op_dtype
-        )
+        n_basis = int(basis.shape[-1])
+        # the auxiliary response state X for \mathbf{\Upsilon}
+        basis_state0 = jnp.zeros((self.n_states, n_basis), dtype=self.op_dtype)
 
         def step(carry, inputs):
             x, P, basis_state = carry
@@ -133,12 +117,12 @@ class JaxKalmanFilterBasics:
 
             xpred, Ppred = self.predict(x, P, F, B, Q)
             P_HT = Ppred @ H.T
-            residual = y - H @ xpred
+            innov = y - H @ xpred
             S = H @ P_HT + R
             chol_S = jnp.linalg.cholesky(S)
             K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
 
-            x = xpred + K @ residual
+            x = xpred + K @ innov
             I_minus_KH = self._Id - K @ H
             P = I_minus_KH @ Ppred @ I_minus_KH.T + K @ R @ K.T
 
@@ -146,20 +130,24 @@ class JaxKalmanFilterBasics:
             basis_residual = basis_epoch - H @ basis_pred
             basis_state = basis_pred + K @ basis_residual
 
-            z = jsp.linalg.solve_triangular(chol_S, residual, lower=True)
+            # whiten the innovation and basis residuals 
+            # by solving S^{1/2} z = innov and S^{1/2} b = basis_residual
+            zp = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
             whitened_basis = jsp.linalg.solve_triangular(
                 chol_S, basis_residual, lower=True
             )
+            # because we have gotten the Cholesky factor of S
+            # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
             logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
-            return (x, P, basis_state), (z, whitened_basis, logdet_S)
+            return (x, P, basis_state), (zp, whitened_basis, logdet_S)
 
         inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], basis)
-        _, (z, whitened_basis, logdet_S) = jax.lax.scan(
+        _, (zp, whitened_basis, logdet_S) = jax.lax.scan(
             step,
             (x0, P0, basis_state0),
             inputs,
         )
-        return z, whitened_basis, jnp.sum(logdet_S)
+        return zp, whitened_basis, jnp.sum(logdet_S)
 
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
         """Run the parallel filtering scan and return filtered posterior moments.
@@ -182,9 +170,7 @@ class JaxKalmanFilterBasics:
         P_filt = Cs
         return x_filt, P_filt
 
-    def run_pkf_likelihood(
-        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch
-    ):
+    def run_pkf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         """Compute per-epoch likelihoods from parallel-filtered posteriors.
 
         The parallel scan first produces all filtered posteriors `(x_filt, P_filt)`.
@@ -229,14 +215,15 @@ def first_filtering_element(F01, B0, H1, Q0, R1, y1, x0, P0):
     Pp1 = F @ P0 @ F.T + Q
     S1 = H @ Pp1 @ H.T + R
     # direct inverse for computing (K@S).T = P@H.T is less precise than solving for K
+    CF, LOW = jsp.linalg.cho_factor(S1)
     # assume S1,Pp1 symmetric
-    K1 = jsp.linalg.solve(S1, H @ Pp1, assume_a="pos").T
+    # K1 = jsp.linalg.solve(S1, H @ Pp1, assume_a="pos").T
+    K1 = jsp.linalg.cho_solve((CF, LOW), H @ Pp1).T
 
     A1 = jnp.zeros_like(F)
     b1 = xp1 + K1 @ (y1 - H @ xp1)
     C1 = Pp1 - K1 @ S1 @ K1.T
 
-    CF, LOW = jsp.linalg.cho_factor(S1)
     # assume S1 symmetric
     eta1 = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), y1 - H @ B)
     J1 = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), H @ F)

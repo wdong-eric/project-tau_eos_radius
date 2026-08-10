@@ -1,22 +1,19 @@
-from __future__ import annotations
 from typing import Literal
 
 import jax.numpy as jnp
 import numpy as np
 
 from timkf.constants import OBS_KIND_DM_ID, OBS_KIND_PHASE_ID
+
 from ...kalman.kalman import KalmanFilterStandard, PreparedKFInputs
 from ...observations import (
-    materialize_R_padded,
     as_epoch_vectors,
     beta_dm_from_nu,
+    materialize_R_padded,
     prepare_phase_dm_observation_padded_cache_nb,
     prepare_phase_dm_observation_padded_cache_wb,
 )
-
-from .numerics import numpy_impl
-from .numerics import jax_impl
-
+from .numerics import jax_impl, numpy_impl
 
 N_STATES = 5
 _NUMERIC_BACKENDS = {

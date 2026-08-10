@@ -1,7 +1,5 @@
-from __future__ import annotations
-
-import configparser
 import ast
+import configparser
 from dataclasses import dataclass
 from typing import Callable, Literal
 

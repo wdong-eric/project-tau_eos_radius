@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from typing import Any, Callable, Literal, Mapping
 
 import arviz as az

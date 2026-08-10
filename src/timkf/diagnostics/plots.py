@@ -1,16 +1,14 @@
-from __future__ import annotations
-
 import arviz as az
-from matplotlib import rcParams
-import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.gridspec import GridSpec
 import corner
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib import rcParams
+from matplotlib.gridspec import GridSpec
 
+from timkf.constants import SECONDS_PER_DAY
 from timkf.kalman import KalmanFilterStandard
 from timkf.observations import unpack_padded_epochs
 from timkf.pipeline.toa_proproc.toa_preprocessing import DMXMetadata
-from timkf.constants import SECONDS_PER_DAY
 
 
 def idata_theta_to_2d(

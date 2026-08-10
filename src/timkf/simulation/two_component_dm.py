@@ -1,10 +1,9 @@
-from __future__ import annotations
-
 from typing import Any, Literal
 
 import numpy as np
 
 from timkf import NP_LONGDOUBLE_TYPE
+
 from ..constants import DEFAULT_SYSTEM_TAG
 from ..models import TwoComponentPhaseModelWithDM
 from ..observations import unpack_padded_epochs

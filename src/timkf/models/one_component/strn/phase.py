@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import jax.numpy as jnp
 import numpy as np
 
@@ -11,7 +9,6 @@ from timkf.observations import (
 )
 
 from .numerics import strn1c_jax
-
 
 N_STATES = 2
 _NUMERIC_BACKENDS = {

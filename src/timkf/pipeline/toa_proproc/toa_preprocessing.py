@@ -1,8 +1,6 @@
-from __future__ import annotations
-
+import re
 from dataclasses import dataclass
 from pathlib import Path
-import re
 from typing import Iterable
 
 import numpy as np
@@ -10,11 +8,11 @@ import numpy as np
 from timkf import NP_LONGDOUBLE_TYPE
 
 from ...constants import (
-    SECONDS_PER_DAY,
     DEFAULT_RAW_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG,
     DEFAULT_SYSTEM_TAG_FLAGS,
     DMX_PARAM_RE_MATCH,
+    SECONDS_PER_DAY,
 )
 
 

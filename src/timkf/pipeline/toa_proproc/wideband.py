@@ -4,11 +4,12 @@ from typing import Literal
 import numpy as np
 
 from timkf import NP_LONGDOUBLE_TYPE
-from timkf.constants import WIDEBAND_SYSTEM_TAG_FLAGS, WIDEBAND_DM_FLAG
+from timkf.constants import WIDEBAND_DM_FLAG, WIDEBAND_SYSTEM_TAG_FLAGS
+
 from .toa_preprocessing import (
     DMXMetadata,
-    _extract_sorted_base_toa_arrays,
     _extract_required_flagvals,
+    _extract_sorted_base_toa_arrays,
     _prepare_sorted_toa_inputs,
     load_tempopulsar,
     parse_dmx_metadata_from_parfile,

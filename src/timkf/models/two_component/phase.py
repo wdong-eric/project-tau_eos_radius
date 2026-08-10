@@ -1,11 +1,9 @@
-import numpy as np
 import jax.numpy as jnp
+import numpy as np
 
-from .numerics import numpy_impl
-from .numerics import jax_impl
 from ...kalman.kalman import KalmanFilterStandard, PreparedKFInputs
 from ...observations import materialize_R_padded, prepare_phase_observation_padded_cache
-
+from .numerics import jax_impl, numpy_impl
 
 _N_STATES = 4
 _NUMERIC_BACKENDS = {

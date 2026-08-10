@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from ..constants import (
     DEFAULT_GAP_THRESHOLD_SEC,
     DEFAULT_SYSTEM_TAG_FLAGS,
@@ -7,10 +5,14 @@ from ..constants import (
 )
 from .toa_proproc.narrowband import (
     NarrowbandTOAPayload,
+)
+from .toa_proproc.narrowband import (
     load_narrowband as _load_narrowband,
 )
 from .toa_proproc.wideband import (
     WidebandTOAPayload,
+)
+from .toa_proproc.wideband import (
     load_wideband as _load_wideband,
 )
 

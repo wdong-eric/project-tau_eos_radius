@@ -1,13 +1,15 @@
+import logging
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 
+from timkf import NP_LONGDOUBLE_TYPE
 from timkf.constants import (
     DEFAULT_GAP_THRESHOLD_SEC,
     DEFAULT_SYSTEM_TAG_FLAGS,
 )
-from timkf import NP_LONGDOUBLE_TYPE
+
 from .toa_preprocessing import (
     DMXMetadata,
     _extract_sorted_base_toa_arrays,
@@ -16,6 +18,12 @@ from .toa_preprocessing import (
     parse_dmx_metadata_from_parfile,
 )
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
 
 @dataclass(frozen=True)
 class NarrowbandTOAPayload:
@@ -95,6 +103,9 @@ def assign_epoch_ids_gap(
 
     epoch_id = np.zeros(times.shape[0], dtype=np.int32)
     epoch_id[1:] = np.cumsum(np.diff(times) > float(gap_threshold_sec), dtype=np.int32)
+    # log info
+    logger.info(f"Assigned {int(epoch_id.max()) + 1} epochs using gap threshold {gap_threshold_sec:.3f} sec")
+    logger.info(f"Maximum intra-epoch gap: {float(np.max(np.diff(times[epoch_id == epoch_id.max()]))) if np.any(epoch_id == epoch_id.max()) else 0.0:.3f} sec")
     return epoch_id
 
 

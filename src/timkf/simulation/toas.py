@@ -1,12 +1,12 @@
 import logging
-from libstempo import toasim as t2sim
+
 import numpy as np
+from libstempo import toasim as t2sim
 
 from timkf.pipeline.data_loader import PulsarDataLoader
 
-from .two_component_dm import simulate_two_component_dm_epochs
 from ..constants import SECONDS_PER_DAY
-
+from .two_component_dm import simulate_two_component_dm_epochs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(

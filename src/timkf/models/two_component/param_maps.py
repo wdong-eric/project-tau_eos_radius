@@ -88,17 +88,15 @@ class ParamSet2C(NamedTuple):
 
     @property
     def Nc(self):
-        return (
-            self._required("omgc_dot")
-            + self.x_s * self._required("lag") / self._required("tau")
-        )
+        return self._required("omgc_dot") + self.x_s * self._required(
+            "lag"
+        ) / self._required("tau")
 
     @property
     def Ns(self):
-        return (
-            self._required("omgc_dot")
-            - self.x_c * self._required("lag") / self._required("tau")
-        )
+        return self._required("omgc_dot") - self.x_c * self._required(
+            "lag"
+        ) / self._required("tau")
 
     def _required(self, field_name):
         value = getattr(self, field_name)
