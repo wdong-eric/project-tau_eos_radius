@@ -23,7 +23,7 @@ WIDEBAND_DM_FLAG = ("pp_dm", "pp_dme")
 DMX_PARAM_RE_MATCH = r"^(DMX|DMXR1|DMXR2)_(\d{4})$"
 
 # Default gap threshold for segmenting pulsar time series data for multi-channel DM estimation.
-DEFAULT_GAP_THRESHOLD_SEC = 180.0
+DEFAULT_GAP_THRESHOLD_SEC = 1.0
 
 # scale parameters for omgc_0 and omgc_dot (improves NUTS geometry)
 Z_OMGC0 = 1e-9

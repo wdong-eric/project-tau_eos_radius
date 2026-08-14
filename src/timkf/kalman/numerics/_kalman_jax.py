@@ -4,6 +4,81 @@ import jax.scipy as jsp
 from jax import vmap
 
 
+def log_likelihood(vec, chol_cov, dim_y):
+    dim_y = jnp.asarray(dim_y, dtype=jnp.float64)
+    # because we pass the Cholesky factor of S
+    # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
+    logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_cov)))
+    log_like = -0.5 * (
+        # log determinant is more stable than log of determinant
+        logdet_cov
+        + vec.T @ jsp.linalg.cho_solve((chol_cov, True), vec)
+        + dim_y * jnp.log(2 * jnp.pi)
+    )
+    return log_like
+
+
+def predict_state(x: jnp.array, F: jnp.array, B: jnp.array):
+    x_predict = F @ x + B
+    return x_predict
+
+
+def predict_covariance(P: jnp.array, F: jnp.array, Q: jnp.array):
+    P_predict = F @ P @ F.T + Q
+    return P_predict
+
+
+def update_state(x_predict: jnp.array, K: jnp.array, innovation: jnp.array):
+    x_update = x_predict + K @ innovation
+    return x_update
+
+
+def update_covariance(P_predict: jnp.array, K: jnp.array, H: jnp.array, R: jnp.array):
+    I_minus_KH = jnp.eye(P_predict.shape[0], dtype=jnp.float64) - K @ H
+    # Joseph formulation of covariance update: ensure symmetry & numerical stable
+    P_update = I_minus_KH @ P_predict @ I_minus_KH.T + K @ R @ K.T
+    return P_update
+
+
+def step_epoch(x_P, FBQyHR):
+    x, P = x_P
+    F, B, Q, y, H, R = FBQyHR
+    xpred = predict_state(x, F, B)
+    Ppred = predict_covariance(P, F, Q)
+
+    P_HT = Ppred @ H.T  # save intermediate step
+
+    innov = y - H @ xpred
+    S = H @ P_HT + R
+    # direct inverse for computing K = P@H.T @ S^-1 is less precise than solving for K
+    chol_S = jnp.linalg.cholesky(S)
+    K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T  # assume S symmetric
+
+    x = update_state(xpred, K, innov)
+    P = update_covariance(Ppred, K, H, R)
+    return (x, P), (innov, chol_S, K, xpred, Ppred)
+
+
+def step_epoch_whitening(carry, inputs):
+    x, P, Xi_state = carry
+    F, B, Q, y, H, R, Upsilon_epoch = inputs
+
+    (x, P), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
+
+    Xi_pred = F @ Xi_state
+    Upsilon_innov = Upsilon_epoch - H @ Xi_pred
+    Xi_state = Xi_pred + K @ Upsilon_innov
+
+    # whiten the innovation and basis residuals
+    # by solving L z = innov and L b = Upsilon_innov; S = L L^T
+    zp = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
+    whitened_upsilon_epoch = jsp.linalg.solve_triangular(chol_S, Upsilon_innov, lower=True)
+    # because we have gotten the Cholesky factor of S
+    # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
+    logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
+    return (x, P, Xi_state), (zp, whitened_upsilon_epoch, logdet_S)
+
+
 class JaxKalmanFilterBasics:
     """Basic JAX Kalman predict/update utilities used by higher-level wrappers."""
 
@@ -15,70 +90,15 @@ class JaxKalmanFilterBasics:
         Model and data should both use the same dtype.
         """
         self.n_states = n_states
-        # save Identity matrix
-        self._Id = jnp.eye(n_states, dtype=jnp.float64)
-
-        self.op_dtype = jnp.float64  # operation dtype for numpy
-        self.store_dtype = jnp.float64
-
-    def predict(
-        self, x: jnp.array, P: jnp.array, F: jnp.array, B: jnp.array, Q: jnp.array
-    ):
-        x_predict = F @ x + B
-        P_predict = F @ P @ F.T + Q
-        return x_predict, P_predict
-
-    def update(
-        self,
-        xp: jnp.array,
-        Pp: jnp.ndarray,
-        y: jnp.array,
-        H: jnp.array,
-        R: jnp.array,
-        dim_y,
-    ):
-        """
-        Kalman filter update step.
-
-        RETURNS:
-            x_est: [jnp.array]
-                estimated state
-            P_est: [jnp.array]
-                estimated state covariance matrix
-            ll: float
-                log likelihood of current measurement
-        """
-        P_HT = Pp @ H.T  # save intermediate step
-
-        res = y - H @ xp
-        S = H @ P_HT + R
-        # direct inverse for computing K = P@H.T @ S^-1 is less precise than solving for K
-        K = jsp.linalg.solve(S, P_HT.T, assume_a="pos").T  # assume S symmetric
-
-        x_est = xp + K @ res
-        I_minus_KH = self._Id - K @ H
-        # Joseph formulation of covariance update: ensure symmetry & numerical stable
-        P_est = I_minus_KH @ Pp @ I_minus_KH.T + K @ R @ K.T
-
-        ll = self.log_likelihood_numpyType(res, S, dim_y)
-        return x_est, P_est, ll, (res, S, K)
-
-    def log_likelihood_numpyType(self, res, S, dim_y):
-        dim_y = jnp.asarray(dim_y, dtype=jnp.float64)
-        log_like = -0.5 * (
-            # log determinant is more stable than log of determinant
-            jnp.linalg.slogdet(S)[1]
-            + res.T @ jnp.linalg.solve(S, res)
-            + dim_y * jnp.log(2 * jnp.pi)
-        )
-        return log_like
+        self.op_dtype = jnp.float64
 
     def run_skf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
-            x, P = carry
             F, B, Q, y, H, R, dim_y = inputs
-            xpred, Ppred = self.predict(x, P, F, B, Q)
-            x, P, ll, _ = self.update(xpred, Ppred, y, H, R, dim_y)
+            (x, P), (innov, chol_S, _, xpred, Ppred) = step_epoch(
+                carry, (F, B, Q, y, H, R)
+            )
+            ll = log_likelihood(innov, chol_S, dim_y)
             return (x, P), (x, P, xpred, Ppred, ll)
 
         inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
@@ -88,10 +108,9 @@ class JaxKalmanFilterBasics:
 
     def run_skf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
-            x, P = carry
             F, B, Q, y, H, R, dim_y = inputs
-            xpred, Ppred = self.predict(x, P, F, B, Q)
-            x, P, ll, _ = self.update(xpred, Ppred, y, H, R, dim_y)
+            (x, P), (innov, chol_S, _, _, _) = step_epoch(carry, (F, B, Q, y, H, R))
+            ll = log_likelihood(innov, chol_S, dim_y)
             return (x, P), ll
 
         inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
@@ -101,53 +120,20 @@ class JaxKalmanFilterBasics:
     def run_skf_innovation_whitening(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, basis):
         """Whiten observations and low-rank basis columns with one KF scan.
 
-        ``basis[t]`` is aligned with observation epoch ``t + 1``.  Its columns
-        are deterministic observation-space responses, so they share the KF
-        covariance recursion but start from zero state response and receive no
-        deterministic state forcing.
+        ``basis[t]`` is aligned with observation epoch ``t + 1``.  Its columns are deterministic observation-space responses, so they share the KF covariance recursion but start from zero state response and receive no deterministic state forcing.
         """
 
         n_basis = int(basis.shape[-1])
         # the auxiliary response state X for \mathbf{\Upsilon}
-        basis_state0 = jnp.zeros((self.n_states, n_basis), dtype=self.op_dtype)
-
-        def step(carry, inputs):
-            x, P, basis_state = carry
-            F, B, Q, y, H, R, basis_epoch = inputs
-
-            xpred, Ppred = self.predict(x, P, F, B, Q)
-            P_HT = Ppred @ H.T
-            innov = y - H @ xpred
-            S = H @ P_HT + R
-            chol_S = jnp.linalg.cholesky(S)
-            K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
-
-            x = xpred + K @ innov
-            I_minus_KH = self._Id - K @ H
-            P = I_minus_KH @ Ppred @ I_minus_KH.T + K @ R @ K.T
-
-            basis_pred = F @ basis_state
-            basis_residual = basis_epoch - H @ basis_pred
-            basis_state = basis_pred + K @ basis_residual
-
-            # whiten the innovation and basis residuals 
-            # by solving S^{1/2} z = innov and S^{1/2} b = basis_residual
-            zp = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
-            whitened_basis = jsp.linalg.solve_triangular(
-                chol_S, basis_residual, lower=True
-            )
-            # because we have gotten the Cholesky factor of S
-            # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
-            logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
-            return (x, P, basis_state), (zp, whitened_basis, logdet_S)
+        Xi_state0 = jnp.zeros((self.n_states, n_basis), dtype=self.op_dtype)
 
         inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], basis)
-        _, (zp, whitened_basis, logdet_S) = jax.lax.scan(
-            step,
-            (x0, P0, basis_state0),
+        _, (zp, whitened_upsilon, logdet_S) = jax.lax.scan(
+            step_epoch_whitening,
+            (x0, P0, Xi_state0),
             inputs,
         )
-        return zp, whitened_basis, jnp.sum(logdet_S)
+        return zp, whitened_upsilon, jnp.sum(logdet_S)
 
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
         """Run the parallel filtering scan and return filtered posterior moments.
@@ -187,21 +173,18 @@ class JaxKalmanFilterBasics:
             P0=P0,
         )
 
-        x_pred0, P_pred0 = self.predict(x0, P0, Fs[0], Bs[0], Qs[0])
-        x_pred_rest, P_pred_rest = vmap(self.predict)(
-            x_filt[:-1],
-            P_filt[:-1],
-            Fs[1:],
-            Bs[1:],
-            Qs[1:],
-        )
+        x_pred0 = predict_state(x0, Fs[0], Bs[0])
+        P_pred0 = predict_covariance(P0, Fs[0], Qs[0])
+        x_pred_rest = vmap(predict_state)(x_filt[:-1], Fs[1:], Bs[1:])
+        P_pred_rest = vmap(predict_covariance)(P_filt[:-1], Fs[1:], Qs[1:])
+
         x_pred = jnp.concatenate([jnp.expand_dims(x_pred0, axis=0), x_pred_rest])
         P_pred = jnp.concatenate([jnp.expand_dims(P_pred0, axis=0), P_pred_rest])
 
         lls = vmap(
-            lambda xp, Pp, y, H, R, dim_y: self.log_likelihood_numpyType(
+            lambda xp, Pp, y, H, R, dim_y: log_likelihood(
                 y - H @ xp,
-                H @ Pp @ H.T + R,
+                jnp.linalg.cholesky(H @ Pp @ H.T + R),
                 dim_y,
             )
         )(x_pred, P_pred, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])

@@ -105,7 +105,7 @@ def assign_epoch_ids_gap(
     epoch_id[1:] = np.cumsum(np.diff(times) > float(gap_threshold_sec), dtype=np.int32)
     # log info
     logger.info(f"Assigned {int(epoch_id.max()) + 1} epochs using gap threshold {gap_threshold_sec:.3f} sec")
-    logger.info(f"Maximum intra-epoch gap: {float(np.max(np.diff(times[epoch_id == epoch_id.max()]))) if np.any(epoch_id == epoch_id.max()) else 0.0:.3f} sec")
+    logger.info(f"Maximum intra-epoch gap: {float(np.max(np.diff(times)[epoch_id[1:] == epoch_id[:-1]])):.3f} sec")
     return epoch_id
 
 

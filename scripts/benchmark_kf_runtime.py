@@ -171,17 +171,21 @@ def memory_stats(compiled):
 
 
 def time_jitted(label: str, fn, args, *, repeat: int):
+    print(f"  {label}: clearing JAX caches", flush=True)
     if hasattr(jax, "clear_caches"):
         jax.clear_caches()
     jitted = jax.jit(fn)
+    print(f"  {label}: first execution and compilation", flush=True)
     t0 = time.perf_counter_ns()
     first = jitted(*args)
     block(first)
     first_ms = (time.perf_counter_ns() - t0) / 1.0e6
+    print(f"  {label}: lowering, compiling, and collecting memory statistics", flush=True)
     compiled = jitted.lower(*args).compile()
 
     samples = []
-    for _ in range(repeat):
+    for iteration in range(repeat):
+        print(f"  {label}: warm evaluation {iteration + 1}/{repeat}", flush=True)
         t0 = time.perf_counter_ns()
         block(compiled(*args))
         samples.append((time.perf_counter_ns() - t0) / 1.0e6)

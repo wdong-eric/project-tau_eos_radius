@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
-import sys
 from typing import Callable
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +37,6 @@ from timkf.pipeline import (
 )
 from timkf.pipeline.prior_handling import PriorSpec
 from timkf.sampling import format_nuts_diagnostics_summary
-
 
 LATEX_NAME_MAP = {
     "EFAC": r"$\rm{EFAC}$",

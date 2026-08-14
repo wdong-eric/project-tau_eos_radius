@@ -115,9 +115,6 @@ class KalmanFilterStandard:
         self._kf: JaxKalmanFilterBasics | NumpyKalmanFilterBasics = (
             self._kf_backend_type(self.n_states)
         )
-        self.store_dtype = self._kf.store_dtype
-        self.predict = self._kf.predict
-        self.update = self._kf.update
 
     def _cast_array(self, values):
         return self.xp.asarray(values, dtype=self.op_dtype)
@@ -150,7 +147,9 @@ class KalmanFilterStandard:
             lls, x_filts, P_filts, x_preds, P_preds = kf_results
             residual, S_hphr, K_gain = None, None, None
         else:
-            lls, x_filts, P_filts, x_preds, P_preds, residual, S_hphr, K_gain = kf_results
+            lls, x_filts, P_filts, x_preds, P_preds, residual, S_hphr, K_gain = (
+                kf_results
+            )
         return KFResult(
             loglike=lls,
             x_filt=x_filts,

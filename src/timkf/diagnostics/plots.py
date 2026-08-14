@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import arviz as az
 import corner
 import matplotlib.pyplot as plt
