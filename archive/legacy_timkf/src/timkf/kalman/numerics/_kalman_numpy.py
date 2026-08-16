@@ -105,30 +105,34 @@ class NumpyKalmanFilterBasics:
     def run_skf(self, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         x = x0.copy()
         P = P0.copy()
-        n_steps = int(np.asarray(ys).shape[0]) - 1
+        n_obs = int(np.asarray(ys).shape[0])
         n_states = int(np.asarray(Hs[0]).shape[-1])
         obs_dims = np.asarray(obs_dim_by_epoch, dtype=np.int32)
 
-        lls = np.zeros(n_steps, dtype=self.store_dtype)
-        x_f = np.zeros((n_steps, n_states), dtype=self.store_dtype)
-        x_p = np.zeros((n_steps, n_states), dtype=self.store_dtype)
-        P_f = np.zeros((n_steps, n_states, n_states), dtype=self.store_dtype)
-        P_p = np.zeros((n_steps, n_states, n_states), dtype=self.store_dtype)
+        lls = np.zeros(n_obs, dtype=self.store_dtype)
+        x_f = np.zeros((n_obs, n_states), dtype=self.store_dtype)
+        x_p = np.zeros((n_obs, n_states), dtype=self.store_dtype)
+        P_f = np.zeros((n_obs, n_states, n_states), dtype=self.store_dtype)
+        P_p = np.zeros((n_obs, n_states, n_states), dtype=self.store_dtype)
         residuals: list[np.ndarray] = []
         Ss: list[np.ndarray] = []
         Ks: list[np.ndarray] = []
 
-        for t in range(n_steps):
-            xp, Pp = self.predict(x, P, Fs[t], Bs[t], Qs[t])
+        for epoch in range(n_obs):
+            if epoch == 0:
+                xp, Pp = x, P
+            else:
+                step = epoch - 1
+                xp, Pp = self.predict(x, P, Fs[step], Bs[step], Qs[step])
             x, P, ll, (res, S, K) = self.update(
-                xp, Pp, ys[t + 1], Hs[t + 1], Rs[t + 1], obs_dims[t + 1]
+                xp, Pp, ys[epoch], Hs[epoch], Rs[epoch], obs_dims[epoch]
             )
 
-            lls[t] = np.asarray(ll, dtype=self.store_dtype)
-            x_f[t] = np.asarray(x).reshape(n_states)
-            P_f[t] = np.asarray(P).reshape((n_states, n_states))
-            x_p[t] = np.asarray(xp).reshape(n_states)
-            P_p[t] = np.asarray(Pp).reshape((n_states, n_states))
+            lls[epoch] = np.asarray(ll, dtype=self.store_dtype)
+            x_f[epoch] = np.asarray(x).reshape(n_states)
+            P_f[epoch] = np.asarray(P).reshape((n_states, n_states))
+            x_p[epoch] = np.asarray(xp).reshape(n_states)
+            P_p[epoch] = np.asarray(Pp).reshape((n_states, n_states))
             residuals.append(np.asarray(res))
             Ss.append(np.asarray(S))
             Ks.append(np.asarray(K))

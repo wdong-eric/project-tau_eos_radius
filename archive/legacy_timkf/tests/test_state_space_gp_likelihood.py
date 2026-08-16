@@ -62,9 +62,10 @@ def _prepared_inputs(*, q_scale=1.0) -> PreparedKFInputs:
 
 
 def _gp_inputs(prepared: PreparedKFInputs, *, amplitude=1.0) -> LowRankGPInputs:
-    basis = np.zeros((4, 2, 4), dtype=np.float64)
-    phase = np.linspace(0.2, 1.1, 4)
-    for epoch in range(4):
+    n_obs = prepared.y.shape[0]
+    basis = np.zeros((n_obs, 2, 4), dtype=np.float64)
+    phase = np.linspace(0.2, 1.1, n_obs)
+    for epoch in range(n_obs):
         row = np.asarray(
             [
                 np.sin(phase[epoch]),
@@ -73,7 +74,7 @@ def _gp_inputs(prepared: PreparedKFInputs, *, amplitude=1.0) -> LowRankGPInputs:
                 np.cos(2.0 * phase[epoch]),
             ]
         )
-        basis[epoch, : int(prepared.obs_dim_by_epoch[epoch + 1])] = row
+        basis[epoch, : int(prepared.obs_dim_by_epoch[epoch])] = row
     factor = jnp.asarray(
         [
             [0.12, 0.0, 0.0, 0.0],
@@ -90,7 +91,7 @@ def _gp_inputs(prepared: PreparedKFInputs, *, amplitude=1.0) -> LowRankGPInputs:
 
 
 def _zero_gp(prepared: PreparedKFInputs) -> LowRankGPInputs:
-    shape = (prepared.n_obs - 1, prepared.max_obs_dim, 0)
+    shape = (prepared.n_obs, prepared.max_obs_dim, 0)
     return LowRankGPInputs(
         basis=jnp.zeros(shape, dtype=jnp.float64),
         coefficient_factor=jnp.zeros((0, 0), dtype=jnp.float64),
@@ -100,9 +101,9 @@ def _zero_gp(prepared: PreparedKFInputs) -> LowRankGPInputs:
 def test_materialized_state_space_likelihood_matches_sequential_kf():
     prepared = _prepared_inputs()
     moments = materialize_state_space_observation_moments(prepared)
-    assert moments.mean.shape == (4, 2)
-    assert moments.covariance.shape == (4, 2, 4, 2)
-    dense_covariance = np.asarray(moments.covariance).reshape((8, 8))
+    assert moments.mean.shape == (5, 2)
+    assert moments.covariance.shape == (5, 2, 5, 2)
+    dense_covariance = np.asarray(moments.covariance).reshape((10, 10))
     np.testing.assert_allclose(dense_covariance, dense_covariance.T, rtol=0.0, atol=1e-14)
 
     expected = KalmanFilterStandard(prepared).get_likelihood()
@@ -124,7 +125,7 @@ def test_low_rank_gp_rejects_nonzero_padded_basis_rows():
     prepared = _prepared_inputs()
     gp = _gp_inputs(prepared)
     bad_basis = np.asarray(gp.basis).copy()
-    bad_basis[1, 1, 0] = 1.0
+    bad_basis[0, 1, 0] = 1.0
     bad_gp = LowRankGPInputs(
         basis=bad_basis,
         coefficient_factor=gp.coefficient_factor,
@@ -172,29 +173,31 @@ def test_phase_only_two_component_parameter_and_gp_gradients_agree():
         system_tag_by_epoch=systems,
         numeric_impl="jax",
     )
-    mask = np.asarray(model.prepare(
-        {
-            "tau": 100.0,
-            "lag": 1.0e-6,
-            "delta_omgc_dot": 1.0e-12,
-            "ratio": 0.25,
-            "Q_xitot": 1.0e-24,
-            "p_xic": 0.4,
-            "delta_phic_0": 0.0,
-            "delta_phis_0": 0.0,
-            "delta_omgc_0": 0.0,
-            "EFAC_GLOBAL": 1.0,
-            "EQUAD_GLOBAL": 0.0,
-            "jitter_GLOBAL": 0.0,
-        }
-    ).mask[1:])
+    mask = np.asarray(
+        model.prepare(
+            {
+                "tau": 100.0,
+                "lag": 1.0e-6,
+                "delta_omgc_dot": 1.0e-12,
+                "ratio": 0.25,
+                "Q_xitot": 1.0e-24,
+                "p_xic": 0.4,
+                "delta_phic_0": 0.0,
+                "delta_phis_0": 0.0,
+                "delta_omgc_0": 0.0,
+                "EFAC_GLOBAL": 1.0,
+                "EQUAD_GLOBAL": 0.0,
+                "jitter_GLOBAL": 0.0,
+            }
+        ).mask
+    )
     frequencies = np.arange(1, 3, dtype=np.float64) / (times[-1] - times[0])
     columns = []
     for frequency in frequencies:
         columns.extend(
             [
-                np.sin(2.0 * np.pi * frequency * times[1:]),
-                np.cos(2.0 * np.pi * frequency * times[1:]),
+                np.sin(2.0 * np.pi * frequency * times),
+                np.cos(2.0 * np.pi * frequency * times),
             ]
         )
     epoch_basis = np.stack(columns, axis=-1)

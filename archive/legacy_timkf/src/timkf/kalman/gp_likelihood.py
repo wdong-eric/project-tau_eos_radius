@@ -12,10 +12,9 @@ from .numerics._kalman_jax import JaxKalmanFilterBasics
 
 @dataclass(frozen=True)
 class LowRankGPInputs:
-    """Low-rank observation GP aligned with Kalman update epochs.
+    """Low-rank observation GP aligned with every Kalman observation epoch.
 
-    ``basis`` has shape ``(n_obs - 1, max_obs_dim, n_coeff)`` and excludes
-    the initial epoch, which is also excluded from the Kalman likelihood.
+    ``basis`` has shape ``(n_obs, max_obs_dim, n_coeff)``.
     ``coefficient_factor`` is a factor ``L`` such that the coefficient
     covariance is ``L @ L.T``.
     """
@@ -61,18 +60,18 @@ def _validate_inputs(prepared: PreparedKFInputs, gp: LowRankGPInputs) -> None:
     if prepared.numeric_impl != "jax":
         raise ValueError("State-space GP likelihoods require numeric_impl='jax'.")
 
-    n_steps = int(prepared.F.shape[0])
+    n_obs = int(prepared.y.shape[0])
     max_obs_dim = int(prepared.y.shape[1])
     basis_shape = tuple(gp.basis.shape)
     if len(basis_shape) != 3:
         raise ValueError(
             "LowRankGPInputs.basis must have shape "
-            "(n_obs - 1, max_obs_dim, n_coeff)."
+            "(n_obs, max_obs_dim, n_coeff)."
         )
-    if basis_shape[:2] != (n_steps, max_obs_dim):
+    if basis_shape[:2] != (n_obs, max_obs_dim):
         raise ValueError(
             "LowRankGPInputs.basis leading shape must match "
-            f"({n_steps}, {max_obs_dim}), got {basis_shape[:2]}."
+            f"({n_obs}, {max_obs_dim}), got {basis_shape[:2]}."
         )
 
     factor_shape = tuple(gp.coefficient_factor.shape)
@@ -85,7 +84,7 @@ def _validate_inputs(prepared: PreparedKFInputs, gp: LowRankGPInputs) -> None:
 
     try:
         basis_np = np.asarray(gp.basis)
-        mask_np = np.asarray(prepared.mask[1:], dtype=bool)
+        mask_np = np.asarray(prepared.mask, dtype=bool)
     except jax.errors.TracerArrayConversionError:
         return
     if np.any(basis_np[~mask_np] != 0.0):
@@ -93,15 +92,30 @@ def _validate_inputs(prepared: PreparedKFInputs, gp: LowRankGPInputs) -> None:
 
 
 def _realized_observation_count(prepared: PreparedKFInputs):
-    return jnp.sum(
-        jnp.asarray(prepared.obs_dim_by_epoch[1:], dtype=jnp.float64)
+    return jnp.sum(jnp.asarray(prepared.obs_dim_by_epoch, dtype=jnp.float64))
+
+
+def innovation_whiten(prepared: PreparedKFInputs, basis):
+    """Whiten residuals and response columns with one Kalman scan."""
+
+    backend = JaxKalmanFilterBasics(int(prepared.H.shape[-1]))
+    return backend.run_skf_innovation_whitening(
+        Fs=jnp.asarray(prepared.F, dtype=jnp.float64),
+        Bs=jnp.asarray(prepared.B, dtype=jnp.float64),
+        Hs=jnp.asarray(prepared.H, dtype=jnp.float64),
+        Qs=jnp.asarray(prepared.Q, dtype=jnp.float64),
+        Rs=jnp.asarray(prepared.R, dtype=jnp.float64),
+        ys=jnp.asarray(prepared.y, dtype=jnp.float64),
+        x0=jnp.asarray(prepared.x0, dtype=jnp.float64),
+        P0=jnp.asarray(prepared.P0, dtype=jnp.float64),
+        basis=jnp.asarray(basis, dtype=jnp.float64),
     )
 
 
 def materialize_state_space_observation_moments(
     prepared: PreparedKFInputs,
 ) -> StateSpaceObservationMoments:
-    """Materialize unconditional update-epoch observation moments."""
+    """Materialize unconditional moments at every observation epoch."""
 
     if prepared.numeric_impl != "jax":
         raise ValueError("State-space covariance materialization requires JAX inputs.")
@@ -121,35 +135,35 @@ def materialize_state_space_observation_moments(
         covariance = F @ covariance @ F.T + Q
         return (mean, covariance), (mean, covariance)
 
-    _, (state_means, state_covariances) = jax.lax.scan(
+    _, (propagated_means, propagated_covariances) = jax.lax.scan(
         predict_moments,
         (x0, P0),
         (Fs, Bs, Qs),
     )
-    update_Hs = Hs[1:]
-    update_Rs = Rs[1:]
-    observation_mean = jax.vmap(lambda H, mean: H @ mean)(
-        update_Hs, state_means
+    state_means = jnp.concatenate((x0[None, :], propagated_means), axis=0)
+    state_covariances = jnp.concatenate(
+        (P0[None, :, :], propagated_covariances), axis=0
     )
+    observation_mean = jax.vmap(lambda H, mean: H @ mean)(Hs, state_means)
 
-    n_steps = int(Fs.shape[0])
+    n_obs = int(Hs.shape[0])
     max_obs_dim = int(Hs.shape[1])
     observation_covariance = jnp.zeros(
-        (n_steps, max_obs_dim, n_steps, max_obs_dim),
+        (n_obs, max_obs_dim, n_obs, max_obs_dim),
         dtype=jnp.float64,
     )
 
     def fill_column(j, covariance):
-        H_j = update_Hs[j]
+        H_j = Hs[j]
         state_cross = state_covariances[j]
-        diagonal = H_j @ state_cross @ H_j.T + update_Rs[j]
+        diagonal = H_j @ state_cross @ H_j.T + Rs[j]
         covariance = covariance.at[j, :, j, :].set(diagonal)
 
         def fill_later_row(i, carry):
             def update_later_row(carry_inner):
                 covariance_inner, state_cross_inner = carry_inner
-                state_cross_inner = Fs[i] @ state_cross_inner
-                block = update_Hs[i] @ state_cross_inner @ H_j.T
+                state_cross_inner = Fs[i - 1] @ state_cross_inner
+                block = Hs[i] @ state_cross_inner @ H_j.T
                 covariance_inner = covariance_inner.at[i, :, j, :].set(block)
                 covariance_inner = covariance_inner.at[j, :, i, :].set(block.T)
                 return covariance_inner, state_cross_inner
@@ -158,7 +172,7 @@ def materialize_state_space_observation_moments(
 
         covariance, _ = jax.lax.fori_loop(
             0,
-            n_steps,
+            n_obs,
             fill_later_row,
             (covariance, state_cross),
         )
@@ -166,7 +180,7 @@ def materialize_state_space_observation_moments(
 
     observation_covariance = jax.lax.fori_loop(
         0,
-        n_steps,
+        n_obs,
         fill_column,
         observation_covariance,
     )
@@ -190,9 +204,9 @@ def dense_low_rank_gp_loglike(
 
     _validate_inputs(prepared, gp)
     moments = materialize_state_space_observation_moments(prepared)
-    residual = (
-        jnp.asarray(prepared.y[1:], dtype=jnp.float64) - moments.mean
-    ).reshape(-1)
+    residual = (jnp.asarray(prepared.y, dtype=jnp.float64) - moments.mean).reshape(
+        -1
+    )
     covariance = moments.covariance.reshape((residual.size, residual.size))
     loading = _loading_matrix(gp).reshape((residual.size, -1))
     covariance = covariance + loading @ loading.T
@@ -211,18 +225,7 @@ def innovation_low_rank_gp_loglike(
     """Evaluate a low-rank GP after implicit Kalman innovation whitening."""
 
     _validate_inputs(prepared, gp)
-    backend = JaxKalmanFilterBasics(int(prepared.H.shape[-1]))
-    z, whitened_basis, base_logdet = backend.run_skf_innovation_whitening(
-        Fs=jnp.asarray(prepared.F, dtype=jnp.float64),
-        Bs=jnp.asarray(prepared.B, dtype=jnp.float64),
-        Hs=jnp.asarray(prepared.H, dtype=jnp.float64),
-        Qs=jnp.asarray(prepared.Q, dtype=jnp.float64),
-        Rs=jnp.asarray(prepared.R, dtype=jnp.float64),
-        ys=jnp.asarray(prepared.y, dtype=jnp.float64),
-        x0=jnp.asarray(prepared.x0, dtype=jnp.float64),
-        P0=jnp.asarray(prepared.P0, dtype=jnp.float64),
-        basis=jnp.asarray(gp.basis, dtype=jnp.float64),
-    )
+    z, whitened_basis, base_logdet = innovation_whiten(prepared, gp.basis)
 
     z_flat = z.reshape(-1)
     factor = jnp.asarray(gp.coefficient_factor, dtype=jnp.float64)

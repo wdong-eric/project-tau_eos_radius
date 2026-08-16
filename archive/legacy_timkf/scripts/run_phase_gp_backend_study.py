@@ -197,15 +197,15 @@ def build_phase_gp_problem(
     )
     prepared_jax = model.prepare(truth_physical_jax)
     basis = build_achromatic_fourier_basis(
-        times[1:],
+        times,
         frequencies,
-        prepared_jax.mask[1:],
+        prepared_jax.mask,
     )
 
-    physical_flat = np.concatenate(physical_by_epoch[1:])
-    measurement_flat = np.concatenate(measurement_by_epoch[1:])
+    physical_flat = np.concatenate(physical_by_epoch)
+    measurement_flat = np.concatenate(measurement_by_epoch)
     repeated_gp = np.concatenate(
-        [np.full(channel_counts[i], gp_by_epoch[i]) for i in range(1, n_epochs)]
+        [np.full(channel_counts[i], gp_by_epoch[i]) for i in range(n_epochs)]
     )
     rms = {
         "physical": float(np.sqrt(np.mean(physical_flat**2))),

@@ -64,7 +64,7 @@ def test_two_component_dm_injection_smoke():
 
     states = kf.get_states()
     dm_filt = np.asarray(states.x_filt)[:, 4]
-    dm_true = np.asarray(sim["x_true"][1:, 4])
+    dm_true = np.asarray(sim["x_true"][:, 4])
     corr = np.corrcoef(dm_filt, dm_true)[0, 1]
 
     # Smoke-level recovery check: filtered DM should track injected DM trend.

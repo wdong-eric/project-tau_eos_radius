@@ -258,7 +258,7 @@ def test_extract_narrowband_sorted_toa_arrays_from_psr_fake_object():
             self.pulse_number = np.array([102, 100, 101], dtype=np.float64)
             self.toaerrs = np.array([1.0, 1.0, 1.0], dtype=np.float64)
             self.freqs = np.array([1400.0, 700.0, 900.0], dtype=np.float64)
-            self._time_res = np.array([0.02, 0.00, 0.01], dtype=np.float64)
+            self._time_res = np.array([0.02, 0.03, 0.01], dtype=np.float64)
             self._flag_sys = np.array(["A", "A", "B"], dtype=object)
             self._params = {
                 "F0": _Param(10.0),
@@ -288,6 +288,12 @@ def test_extract_narrowband_sorted_toa_arrays_from_psr_fake_object():
     assert np.all(np.diff(arrays["times_toa_sec"]) >= 0.0)
     assert arrays["phase_pn_rad"].shape == (3,)
     assert arrays["phase_tempo_resid_rad"].shape == (3,)
+    expected_time_res_s = np.array([0.03, 0.01, 0.02], dtype=np.float64)
+    np.testing.assert_allclose(
+        arrays["phase_tempo_resid_rad"],
+        -2.0 * np.pi * 10.0 * expected_time_res_s,
+    )
+    assert arrays["phase_tempo_resid_rad"][0] != 0.0
     assert arrays["var_phase_rad2"].shape == (3,)
     assert arrays["freq_mhz"].shape == (3,)
     assert arrays["raw_system_tag_toa"].tolist() == ["A", "B", "A"]

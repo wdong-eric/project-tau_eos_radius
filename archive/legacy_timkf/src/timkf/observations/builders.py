@@ -10,6 +10,7 @@ from timkf.constants import (
     K_DM,
     OBS_KIND_DM_ID,
     OBS_KIND_PHASE_ID,
+    OBS_KIND_TIMING_ID,
     PADDED_R_DIAG,
 )
 
@@ -280,6 +281,132 @@ def prepare_phase_observation_padded_cache(
     return _finalize_padded_cache(
         backend=backend,
         data_mode="phase",
+        y_padded=y_padded,
+        H_padded=H_padded,
+        var_padded=var_padded,
+        mask_padded=mask_padded,
+        obs_kind_padded=obs_kind_padded,
+        system_index_padded=system_index_padded,
+        obs_dim_by_epoch=obs_dim_by_epoch,
+        nu_by_epoch=nu_by_epoch,
+        system_tags_unique=system_tags_unique,
+        n_states=n_states,
+    )
+
+
+def prepare_timing_observation_padded_cache(
+    residual_s,
+    measurement_variance_s2,
+    omega_ref_rad_s,
+    system_tag=None,
+    *,
+    backend: str = "jax",
+    n_states: int,
+    phase_state_index: int = 0,
+) -> PhaseDMObservationPaddedCache:
+    """Precompute padded seconds-facing timing-observation tensors.
+
+    The latent phase convention is ``delta_phi = phi - phi_ref`` in radians,
+    while public timing residuals are in seconds.  Each realized row therefore
+    uses ``H_phase = -1 / omega_ref``.  Measurement variances are supplied in
+    seconds squared and are not modified by backend-noise parameters here.
+    """
+    if int(n_states) != n_states or int(n_states) <= 0:
+        raise ValueError("n_states must be a positive integer")
+    n_states = int(n_states)
+    if int(phase_state_index) != phase_state_index or not (
+        0 <= int(phase_state_index) < n_states
+    ):
+        raise ValueError("phase_state_index must identify a valid state column")
+    phase_state_index = int(phase_state_index)
+
+    y_by_epoch = as_epoch_vectors(residual_s)
+    if not y_by_epoch:
+        raise ValueError("Timing residual data cannot be empty")
+    if any(y_t.size == 0 for y_t in y_by_epoch):
+        raise ValueError("Each timing epoch must contain at least one realized row")
+
+    variance_is_scalar = not isinstance(
+        measurement_variance_s2, (list, tuple)
+    ) and np.asarray(measurement_variance_s2).ndim == 0
+    if variance_is_scalar:
+        variance_value = np.asarray(measurement_variance_s2).item()
+        var_by_epoch = [
+            np.full(y_t.shape, variance_value, dtype=NP_LONGDOUBLE_TYPE)
+            for y_t in y_by_epoch
+        ]
+    else:
+        var_by_epoch = _broadcast_epoch_vectors(
+            measurement_variance_s2, y_by_epoch
+        )
+
+    omega_is_scalar = not isinstance(omega_ref_rad_s, (list, tuple)) and np.asarray(
+        omega_ref_rad_s
+    ).ndim == 0
+    if omega_is_scalar:
+        omega_value = np.asarray(omega_ref_rad_s).item()
+        omega_by_epoch = [
+            np.full(y_t.shape, omega_value, dtype=NP_LONGDOUBLE_TYPE)
+            for y_t in y_by_epoch
+        ]
+    else:
+        omega_by_epoch = _broadcast_epoch_vectors(omega_ref_rad_s, y_by_epoch)
+    if system_tag is None:
+        system_tags_by_epoch = [
+            np.full(y_t.shape, DEFAULT_SYSTEM_TAG, dtype=object)
+            for y_t in y_by_epoch
+        ]
+    else:
+        system_tags_by_epoch = _normalize_system_tag_epoch_vectors(
+            system_tag, y_by_epoch
+        )
+    system_tags_unique, key_to_index = _encode_system_vectors(system_tags_by_epoch)
+
+    for epoch, (y_t, var_t, omega_t) in enumerate(
+        zip(y_by_epoch, var_by_epoch, omega_by_epoch)
+    ):
+        if not np.all(np.isfinite(y_t)):
+            raise ValueError(f"Epoch {epoch}: residual_s must be finite")
+        if not np.all(np.isfinite(var_t)) or np.any(var_t <= 0):
+            raise ValueError(
+                f"Epoch {epoch}: measurement_variance_s2 must be finite and positive"
+            )
+        if not np.all(np.isfinite(omega_t)) or np.any(omega_t <= 0):
+            raise ValueError(
+                f"Epoch {epoch}: omega_ref_rad_s must be finite and positive"
+            )
+
+    n_obs = len(y_by_epoch)
+    obs_dim_by_epoch = np.asarray([y.size for y in y_by_epoch], dtype=np.int32)
+    m_max = int(obs_dim_by_epoch.max())
+    y_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    H_padded = np.zeros((n_obs, m_max, n_states), dtype=NP_LONGDOUBLE_TYPE)
+    var_padded = np.full((n_obs, m_max), PADDED_R_DIAG, dtype=NP_LONGDOUBLE_TYPE)
+    mask_padded = np.zeros((n_obs, m_max), dtype=NP_LONGDOUBLE_TYPE)
+    obs_kind_padded = np.full(
+        (n_obs, m_max), OBS_KIND_TIMING_ID, dtype=np.int8
+    )
+    system_index_padded = np.zeros((n_obs, m_max), dtype=np.int32)
+
+    for epoch, (y_t, var_t, omega_t, system_t) in enumerate(
+        zip(y_by_epoch, var_by_epoch, omega_by_epoch, system_tags_by_epoch)
+    ):
+        m_t = y_t.size
+        system_idx = np.asarray(
+            [key_to_index[str(v).strip()] for v in system_t], dtype=np.int32
+        )
+        y_padded[epoch, :m_t] = y_t
+        var_padded[epoch, :m_t] = var_t
+        mask_padded[epoch, :m_t] = 1.0
+        H_padded[epoch, :m_t, phase_state_index] = -1.0 / omega_t
+        system_index_padded[epoch, :m_t] = system_idx
+
+    nu_by_epoch = tuple(
+        np.empty(0, dtype=NP_LONGDOUBLE_TYPE) for _ in range(n_obs)
+    )
+    return _finalize_padded_cache(
+        backend=backend,
+        data_mode="timing",
         y_padded=y_padded,
         H_padded=H_padded,
         var_padded=var_padded,

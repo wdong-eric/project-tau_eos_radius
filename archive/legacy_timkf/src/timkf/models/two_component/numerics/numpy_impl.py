@@ -78,6 +78,51 @@ def make_KFmats_FQB_2C_xi(dts, tau, lag, d_omgc_dot, ratio, Q_xitot, p_xic):
     return F, Q, B
 
 
+def make_KFmats_FQB_2C_xi3(dts, tau, lag, d_omgc_dot, ratio, Q_xitot, p_xic):
+    """Project the independent four-state NumPy reference onto the closed 3D state."""
+    F4, Q4, B4 = make_KFmats_FQB_2C_xi(
+        dts=dts,
+        tau=tau,
+        lag=lag,
+        d_omgc_dot=d_omgc_dot,
+        ratio=ratio,
+        Q_xitot=Q_xitot,
+        p_xic=p_xic,
+    )
+    state_indices = np.array([0, 2, 3])
+    F3 = np.take(np.take(F4, state_indices, axis=1), state_indices, axis=2)
+    Q3 = np.take(np.take(Q4, state_indices, axis=1), state_indices, axis=2)
+    B3 = np.take(B4, state_indices, axis=1)
+    return F3, Q3, B3
+
+
+def make_initial_state_2C_xi3(
+    delta_phic_0, delta_omgc_0, lag, delta_lag_0
+):
+    """Build the sampled state at the first retained observation-block time.
+
+    ``delta_lag_0`` measures departure from the equilibrium lag, so the
+    superfluid-frequency offset is not an independent production parameter.
+    The sampled state is conditioned at that state time; consequently its prior
+    covariance is exactly zero.
+    """
+    delta_phic_0 = dtype(delta_phic_0)
+    delta_omgc_0 = dtype(delta_omgc_0)
+    lag = dtype(lag)
+    delta_lag_0 = dtype(delta_lag_0)
+
+    x0 = np.array(
+        [
+            delta_phic_0,
+            delta_omgc_0,
+            delta_omgc_0 - lag + delta_lag_0,
+        ],
+        dtype=dtype,
+    )
+    P0 = np.zeros((3, 3), dtype=dtype)
+    return x0, P0
+
+
 def make_KFmats_FQB_2C_legacy_qc_qs(dts, tau, lag, d_omgc_dot, ratio, Qc, Qs):
     """Compatibility path for old production parameters."""
     params = ParamSet2C.from_legacy_qc_qs_ratio(

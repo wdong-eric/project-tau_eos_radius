@@ -173,8 +173,6 @@ def _extract_sorted_base_toa_arrays(
     time_res_s = np.asarray(
         psr.residuals(removemean=False)[isort], dtype=NP_LONGDOUBLE_TYPE
     )
-    # set the zero point of the residuals to the first TOA
-    time_res_s -= time_res_s[0]
 
     # f_0 is in units of Hz
     f_0 = NP_LONGDOUBLE_TYPE(psr["F0"].val)

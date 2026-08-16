@@ -25,6 +25,7 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
+
 @dataclass(frozen=True)
 class NarrowbandTOAPayload:
     """Epoch-local real-data payload for DM/KF modeling."""
@@ -104,8 +105,25 @@ def assign_epoch_ids_gap(
     epoch_id = np.zeros(times.shape[0], dtype=np.int32)
     epoch_id[1:] = np.cumsum(np.diff(times) > float(gap_threshold_sec), dtype=np.int32)
     # log info
-    logger.info(f"Assigned {int(epoch_id.max()) + 1} epochs using gap threshold {gap_threshold_sec:.3f} sec")
-    logger.info(f"Maximum intra-epoch gap: {float(np.max(np.diff(times)[epoch_id[1:] == epoch_id[:-1]])):.3f} sec")
+    logger.info(
+        f"Assigned {int(epoch_id.max()) + 1} epochs using gap threshold {gap_threshold_sec:.3f} sec"
+    )
+    logger.info(
+        f"Maximum intra-epoch gap: {float(np.max(np.diff(times)[epoch_id[1:] == epoch_id[:-1]])):.3f} sec"
+    )
+    logger.info(
+        f"Minimum inter-epoch gap: {float(np.min(np.diff(times)[epoch_id[1:] != epoch_id[:-1]])):.3f} sec"
+    )
+    width_epochs = []
+    for e in range(int(epoch_id.max()) + 1):
+        idx = epoch_id == e
+        width_epochs.append(float(np.max(times[idx]) - np.min(times[idx])))
+    logger.info(
+        f"Maximum fractional difference between epoch widths and inter-epoch gaps: {float(np.max(np.abs(width_epochs[:-1] / (width_epochs[:-1] - np.diff(times)[epoch_id[1:] != epoch_id[:-1]])))):.3e}"
+    )
+    logger.info(
+        f"Maximum fractional difference between epoch widths and inter-epoch gaps: {float(np.max(np.abs(width_epochs[1:] / (width_epochs[1:] - np.diff(times)[epoch_id[1:] != epoch_id[:-1]])))):.3e}"
+    )
     return epoch_id
 
 
