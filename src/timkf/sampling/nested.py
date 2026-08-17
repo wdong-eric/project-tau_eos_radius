@@ -1,8 +1,9 @@
 import math
 import os
 import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import arviz as az
 import jax
@@ -40,7 +41,8 @@ except ImportError as exc:
 tfpd = tfp.distributions
 
 
-_CHECKPOINT_SCHEMA_VERSION = 1
+_CHECKPOINT_SCHEMA_VERSION = 2
+_TERMINATION_DLOGZ = 4
 
 
 class NSCheckpointMetadata(NamedTuple):
@@ -54,6 +56,7 @@ class NSCheckpointMetadata(NamedTuple):
     num_live_points: int
     max_samples: int
     num_devices: int
+    run_identity: str | None = None
 
 
 class NSCheckpoint(NamedTuple):
@@ -68,6 +71,7 @@ class _NSExecutionContext(NamedTuple):
     model: Any
     reparam_model: Callable[..., Any]
     param_names: tuple[str, ...]
+    base_names: tuple[str, ...]
     deterministics: tuple[str, ...]
 
 
@@ -127,12 +131,29 @@ def _save_nested_checkpoint(checkpoint: NSCheckpoint, checkpoint_path: Path) -> 
         raise
 
 
+def _save_nested_results(results: NestedSamplerResults, results_path: Path) -> None:
+    results_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        prefix=f".{results_path.stem}.",
+        suffix=".tmp.json",
+        dir=results_path.parent,
+        delete=False,
+    ) as tmp_file:
+        tmp_path = Path(tmp_file.name)
+    try:
+        save_results(results, str(tmp_path))
+        os.replace(tmp_path, results_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def load_nested_checkpoint(
     checkpoint_path: str = "nested_checkpoint.json",
 ) -> NSCheckpoint:
     checkpoint = load_pytree(str(Path(checkpoint_path)))
     if not isinstance(checkpoint, NSCheckpoint):
-        raise ValueError(
+        raise TypeError(
             f"Expected a NSCheckpoint at {checkpoint_path}, got {type(checkpoint)}."
         )
     return checkpoint
@@ -149,9 +170,11 @@ def _build_checkpoint_metadata(
     num_live_points: int,
     max_samples: int,
     num_devices: int,
+    run_identity: str | None,
 ) -> NSCheckpointMetadata:
     constructor_config = dict(constructor_kwargs)
     constructor_config.pop("devices", None)
+    constructor_config.pop("verbose", None)
     return NSCheckpointMetadata(
         schema_version=_CHECKPOINT_SCHEMA_VERSION,
         seed=seed,
@@ -163,6 +186,7 @@ def _build_checkpoint_metadata(
         num_live_points=num_live_points,
         max_samples=max_samples,
         num_devices=num_devices,
+        run_identity=run_identity,
     )
 
 
@@ -188,10 +212,12 @@ def _validate_checkpoint(
         raise ValueError(
             f"Incompatible checkpoint dimensionality: expected {expected.u_ndims}, got {metadata.u_ndims}."
         )
-    if metadata.constructor_kwargs != expected.constructor_kwargs:
+    saved_constructor_kwargs = dict(metadata.constructor_kwargs)
+    saved_constructor_kwargs.pop("verbose", None)
+    if saved_constructor_kwargs != expected.constructor_kwargs:
         raise ValueError(
             "Incompatible checkpoint constructor kwargs: "
-            f"expected {expected.constructor_kwargs}, got {metadata.constructor_kwargs}."
+            f"expected {expected.constructor_kwargs}, got {saved_constructor_kwargs}."
         )
     if metadata.termination_kwargs != expected.termination_kwargs:
         raise ValueError(
@@ -212,6 +238,14 @@ def _validate_checkpoint(
         raise ValueError(
             "Incompatible checkpoint device count: "
             f"expected {expected.num_devices}, got {metadata.num_devices}."
+        )
+    if (
+        expected.run_identity is not None
+        and metadata.run_identity != expected.run_identity
+    ):
+        raise ValueError(
+            "Incompatible checkpoint run identity: "
+            f"expected {expected.run_identity!r}, got {metadata.run_identity!r}."
         )
 
 
@@ -257,15 +291,20 @@ def _build_ns_execution_context_from_numpyro_model(
     else:
         log_density_ = log_density
 
-    # Jaxns requires loglikelihood function to have explicit signatures.
-    # A loglikelihood function with explicit signatures is dynamically defined for the reparameterized model.
+    # Jaxns requires an explicit Python signature. NumPyro site names are not
+    # necessarily valid identifiers (Discovery names contain '+'), so bridge
+    # them through positional names that are safe in generated source.
+    base_names = tuple(f"u{index}" for index in range(len(param_names)))
     local_dict: dict[str, Any] = {}
     loglik_fn_def = """def loglik_fn({}):\n
-    \tparams = dict({})\n
+    \tparams = {{{}}}\n
     \treturn log_density_(reparam_model, model_args, model_kwargs, params)[0]
     """.format(
-        ", ".join(f"{name}_base" for name in param_names),
-        ", ".join(f"{name}_base={name}_base" for name in param_names),
+        ", ".join(base_names),
+        ", ".join(
+            f"{f'{name}_base'!r}: {base_name}"
+            for name, base_name in zip(param_names, base_names)
+        ),
     )
     exec(loglik_fn_def, locals(), local_dict)
     loglik_fn = local_dict["loglik_fn"]
@@ -273,11 +312,11 @@ def _build_ns_execution_context_from_numpyro_model(
     # use NestedSampler with identity prior chain
     def prior_model():
         params = []
-        for name in param_names:
+        for name, base_name in zip(param_names, base_names):
             shape = prototype_trace[name]["fn"].shape()
             param = yield Prior(
                 tfpd.Uniform(low=jnp.zeros(shape), high=jnp.ones(shape)),
-                name=f"{name}_base",
+                name=base_name,
             )
             params.append(param)
         return tuple(params)
@@ -287,6 +326,7 @@ def _build_ns_execution_context_from_numpyro_model(
         model=model,
         reparam_model=reparam_model,
         param_names=param_names,
+        base_names=base_names,
         deterministics=deterministics,
     )
 
@@ -296,6 +336,7 @@ def _transform_results_samples(
     reparam_model,
     results: NestedSamplerResults,
     param_names: list,
+    base_names: list,
     deterministics: list,
     rng_key: jax.Array,
     model_args: tuple[Any, ...],
@@ -305,7 +346,10 @@ def _transform_results_samples(
     - Here we only transform the first valid num_samples samples. NB: the number of weighted samples obtained from jaxns is results.num_samples and only the first num_samples values of results.samples are valid.
     """
     # num_samples = results.total_num_samples
-    samples = results.samples
+    samples = {
+        f"{name}_base": results.samples[base_name]
+        for name, base_name in zip(param_names, base_names)
+    }
     predictive = Predictive(
         reparam_model,
         samples,
@@ -356,6 +400,7 @@ def _run_resumable_nested_sampler(
     termination_kwargs: Mapping[str, Any],
     checkpoint_path: Path,
     checkpoint_every: int,
+    run_identity: str | None,
 ) -> tuple[NestedSamplerState, int, bool]:
     from jaxns.internals.maps import create_mesh
     from jaxns.internals.mixed_precision import mp_policy
@@ -386,6 +431,7 @@ def _run_resumable_nested_sampler(
         num_live_points=int(nested_sampler.num_live_points),
         max_samples=int(nested_sampler.max_samples),
         num_devices=len(nested_sampler.devices),
+        run_identity=run_identity,
     )
 
     resumed_from_checkpoint = False
@@ -552,6 +598,7 @@ def run_numpyro_model_nested(
     results_path: str | None = "ns_results.json",
     checkpoint_path: str | None = None,
     checkpoint_every: int = 250,
+    run_identity: str | None = None,
 ) -> az.InferenceData:
     """Run NumPyro's nested sampler on an existing NumPyro model."""
     numpyro.enable_x64()
@@ -599,13 +646,14 @@ def run_numpyro_model_nested(
         termination_kwargs=termination_kwargs,
         checkpoint_path=checkpoint_file,
         checkpoint_every=checkpoint_every,
+        run_identity=run_identity,
     )
     resolved_results_path = Path(results_path) if results_path is not None else None
     reuse_saved_results = (
         resolved_results_path is not None and resolved_results_path.exists()
     )
     if reuse_saved_results:
-        results = load_results(str(resolved_results_path))
+        results = load_nested_results(str(resolved_results_path))
     else:
         results = default_ns.to_results(
             termination_reason=termination_reason,
@@ -617,6 +665,7 @@ def run_numpyro_model_nested(
             reparam_model=execution_context.reparam_model,
             results=results,
             param_names=execution_context.param_names,
+            base_names=execution_context.base_names,
             deterministics=execution_context.deterministics,
             rng_key=rng_predictive,
             model_args=model_args,
@@ -627,8 +676,7 @@ def run_numpyro_model_nested(
     # Save nested sampling results.
     # Note that the samples are weighted samples and not directly usable as posterior samples until we resample them.
     if resolved_results_path is not None and not reuse_saved_results:
-        resolved_results_path.parent.mkdir(parents=True, exist_ok=True)
-        save_results(results, str(resolved_results_path))
+        _save_nested_results(results, resolved_results_path)
     # Draw posterior samples by resampling from the weighted samples obtained from jaxns.
     resolved_posterior_resample_count, posterior_resample_count_source = (
         _resolve_posterior_resample_count(
@@ -658,11 +706,18 @@ def run_numpyro_model_nested(
     idata.attrs["ess"] = float(results.ESS)
     idata.attrs["posterior_resample_count"] = int(resolved_posterior_resample_count)
     idata.attrs["posterior_resample_count_source"] = posterior_resample_count_source
-    idata.attrs["information"] = float(results.H_mean)
+    # jaxns stores H_mean with the opposite sign from the conventional
+    # posterior information E_post[log L] - log Z.
+    idata.attrs["information"] = -float(results.H_mean)
     idata.attrs["total_num_samples"] = int(results.total_num_samples)
     idata.attrs["total_num_likelihood_evaluations"] = int(
         results.total_num_likelihood_evaluations
     )
+    termination_reason = int(results.termination_reason)
+    idata.attrs["termination_reason"] = termination_reason
+    idata.attrs["converged"] = int(bool(termination_reason & _TERMINATION_DLOGZ))
+    if run_identity is not None:
+        idata.attrs["run_identity"] = run_identity
     return idata
 
 
@@ -689,7 +744,7 @@ def _resolve_posterior_resample_count(
                     "Cannot use posterior_resample_count='ess' because nested ESS "
                     f"is not finite and at least 1: {ess_value}."
                 )
-            return int(round(ess_value)), "ess"
+            return round(ess_value), "ess"
         return _parse_positive_resample_count(value), "posterior_resample_count"
 
     return (
@@ -700,9 +755,7 @@ def _resolve_posterior_resample_count(
 
 def _parse_positive_resample_count(value: int | str) -> int:
     if isinstance(value, bool):
-        raise ValueError(
-            "posterior_resample_count must be a positive integer or 'ess'."
-        )
+        raise TypeError("posterior_resample_count must be a positive integer or 'ess'.")
     if isinstance(value, int):
         count = value
     elif isinstance(value, str):
@@ -713,9 +766,7 @@ def _parse_positive_resample_count(value: int | str) -> int:
                 "posterior_resample_count must be a positive integer or 'ess'."
             ) from exc
     else:
-        raise ValueError(
-            "posterior_resample_count must be a positive integer or 'ess'."
-        )
+        raise TypeError("posterior_resample_count must be a positive integer or 'ess'.")
     if count <= 0:
         raise ValueError("posterior_resample_count must be positive.")
     return count
@@ -723,7 +774,14 @@ def _parse_positive_resample_count(value: int | str) -> int:
 
 def load_nested_results(results_path: str = "ns_results.json") -> NestedSamplerResults:
     """Load saved jaxns nested-sampler results. Wrapper around jaxns.utils.load_results."""
-    return load_results(str(Path(results_path)))
+    path = Path(results_path)
+    try:
+        return load_results(str(path))
+    except Exception as exc:
+        raise ValueError(
+            f"Could not read nested-sampler results at {path}; "
+            "the file may be incomplete or corrupted."
+        ) from exc
 
 
 def draw_from_nested_results(

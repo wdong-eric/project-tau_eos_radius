@@ -1,4 +1,5 @@
-from typing import Any, Callable, Literal, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any, Literal
 
 import arviz as az
 import jax
@@ -19,19 +20,10 @@ def _normalize_numpyro_model_idata(idata: az.InferenceData) -> az.InferenceData:
     return idata
 
 
-def summarize_nuts_diagnostics(idata: az.InferenceData) -> dict[str, float | int | None]:
-    """Summarize key NUTS trajectory diagnostics from sample_stats."""
-    if not hasattr(idata, "sample_stats"):
-        return {
-            "acceptance_rate_mean": None,
-            "divergence_count": None,
-            "divergence_rate": None,
-            "n_steps_median": None,
-            "n_steps_p90": None,
-            "n_steps_max": None,
-        }
-
-    stats = idata.sample_stats
+def summarize_nuts_diagnostics(
+    idata: az.InferenceData,
+) -> dict[str, float | int | None]:
+    """Summarize posterior convergence and NUTS trajectory diagnostics."""
     out: dict[str, float | int | None] = {
         "acceptance_rate_mean": None,
         "divergence_count": None,
@@ -39,23 +31,48 @@ def summarize_nuts_diagnostics(idata: az.InferenceData) -> dict[str, float | int
         "n_steps_median": None,
         "n_steps_p90": None,
         "n_steps_max": None,
+        "r_hat_max": None,
+        "ess_bulk_min": None,
+        "ess_tail_min": None,
     }
 
-    if "acceptance_rate" in stats:
-        acc = np.asarray(stats["acceptance_rate"].values, dtype=np.float64)
-        out["acceptance_rate_mean"] = float(np.mean(acc))
+    if hasattr(idata, "sample_stats"):
+        stats = idata.sample_stats
 
-    if "diverging" in stats:
-        div = np.asarray(stats["diverging"].values, dtype=np.int32)
-        out["divergence_count"] = int(np.sum(div))
-        out["divergence_rate"] = float(np.mean(div))
+        if "acceptance_rate" in stats:
+            acc = np.asarray(stats["acceptance_rate"].values, dtype=np.float64)
+            out["acceptance_rate_mean"] = float(np.mean(acc))
 
-    n_steps_key = "n_steps" if "n_steps" in stats else "num_steps" if "num_steps" in stats else None
-    if n_steps_key is not None:
-        n_steps = np.asarray(stats[n_steps_key].values, dtype=np.float64)
-        out["n_steps_median"] = float(np.median(n_steps))
-        out["n_steps_p90"] = float(np.percentile(n_steps, 90.0))
-        out["n_steps_max"] = int(np.max(n_steps))
+        if "diverging" in stats:
+            div = np.asarray(stats["diverging"].values, dtype=np.int32)
+            out["divergence_count"] = int(np.sum(div))
+            out["divergence_rate"] = float(np.mean(div))
+
+        n_steps_key = (
+            "n_steps"
+            if "n_steps" in stats
+            else "num_steps"
+            if "num_steps" in stats
+            else None
+        )
+        if n_steps_key is not None:
+            n_steps = np.asarray(stats[n_steps_key].values, dtype=np.float64)
+            out["n_steps_median"] = float(np.median(n_steps))
+            out["n_steps_p90"] = float(np.percentile(n_steps, 90.0))
+            out["n_steps_max"] = int(np.max(n_steps))
+
+    if hasattr(idata, "posterior") and idata.posterior.data_vars:
+        convergence = az.summary(idata, kind="diagnostics", round_to="none")
+        for column, key, reduction in (
+            ("r_hat", "r_hat_max", np.max),
+            ("ess_bulk", "ess_bulk_min", np.min),
+            ("ess_tail", "ess_tail_min", np.min),
+        ):
+            if column in convergence:
+                values = np.asarray(convergence[column], dtype=np.float64)
+                finite_values = values[np.isfinite(values)]
+                if finite_values.size:
+                    out[key] = float(reduction(finite_values))
 
     return out
 
@@ -85,7 +102,10 @@ def format_nuts_diagnostics_summary(
         f"n_steps(med/p90/max)="
         f"{_fmt_num(s['n_steps_median'])}/"
         f"{_fmt_num(s['n_steps_p90'])}/"
-        f"{_fmt_int(s['n_steps_max'])}"
+        f"{_fmt_int(s['n_steps_max'])}, "
+        f"r_hat_max={_fmt_num(s['r_hat_max'])}, "
+        f"ess_bulk_min={_fmt_num(s['ess_bulk_min'])}, "
+        f"ess_tail_min={_fmt_num(s['ess_tail_min'])}"
     )
 
 
@@ -131,7 +151,12 @@ def run_numpyro_model_nuts(
         raise ValueError("num_samples must be positive")
     if acceptance_prob is not None and not (0.0 < float(acceptance_prob) < 1.0):
         raise ValueError("acceptance_prob must be between 0 and 1 (exclusive)")
-    numpyro.set_host_device_count(int(num_chains))
+    local_device_count = jax.local_device_count()
+    if chain_method == "parallel" and local_device_count < num_chains:
+        raise ValueError(
+            "chain_method='parallel' requires at least one local JAX device per "
+            f"chain; requested {num_chains} chains but found {local_device_count} devices."
+        )
 
     if model_kwargs is None:
         model_kwargs = {}
@@ -144,7 +169,9 @@ def run_numpyro_model_nuts(
     if init_values is not None:
         # Keep init values in JAX float64 where possible for consistency with
         # KF log-likelihood numerics.
-        init_vals = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in init_values.items()}
+        init_vals = {
+            k: jnp.asarray(v, dtype=jnp.float64) for k, v in init_values.items()
+        }
         kernel_kwargs["init_strategy"] = init_to_value(values=init_vals)
 
     kernel = NUTS(model_fn, **kernel_kwargs)
@@ -175,7 +202,7 @@ def run_numpyro_model_nuts(
     mcmc.print_summary()
 
     sampled_param_names = tuple(
-        getattr(model_fn, "_timkf_sampled_param_names", tuple())
+        getattr(model_fn, "_timkf_sampled_param_names", ())
     )
     coords = {"param": list(sampled_param_names)} if sampled_param_names else None
     dims = {"theta": ["param"]} if sampled_param_names else None
@@ -186,4 +213,7 @@ def run_numpyro_model_nuts(
         dims=dims,
     )
     out = _normalize_numpyro_model_idata(idata)
+    out.attrs["chain_method"] = chain_method
+    out.attrs["num_chains"] = int(num_chains)
+    out.attrs["local_device_count"] = int(local_device_count)
     return out
