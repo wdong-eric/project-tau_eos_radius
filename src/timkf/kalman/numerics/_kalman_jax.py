@@ -1,3 +1,5 @@
+"""JAX/x64 Kalman-filter numerical primitives."""
+
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -9,54 +11,60 @@ def log_likelihood(vec, chol_cov, dim_y):
     # because we pass the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_cov)))
-    log_like = -0.5 * (
-        # log determinant is more stable than log of determinant
+    return -0.5 * (
         logdet_cov
         + vec.T @ jsp.linalg.cho_solve((chol_cov, True), vec)
-        + dim_y * jnp.log(2 * jnp.pi)
+        + dim_y * jnp.log(2.0 * jnp.pi)
     )
-    return log_like
 
 
-def predict_state(x: jnp.array, F: jnp.array, B: jnp.array):
-    x_predict = F @ x + B
-    return x_predict
+def predict_state(x, F, B):
+    return F @ x + B
 
 
-def predict_covariance(P: jnp.array, F: jnp.array, Q: jnp.array):
-    P_predict = F @ P @ F.T + Q
-    return P_predict
+def predict_covariance(P, F, Q):
+    return F @ P @ F.T + Q
 
 
-def update_state(x_predict: jnp.array, K: jnp.array, innovation: jnp.array):
-    x_update = x_predict + K @ innovation
-    return x_update
+def update_state(x_predict, K, innovation):
+    return x_predict + K @ innovation
 
 
-def update_covariance(P_predict: jnp.array, K: jnp.array, H: jnp.array, R: jnp.array):
-    I_minus_KH = jnp.eye(P_predict.shape[0], dtype=jnp.float64) - K @ H
-    # Joseph formulation of covariance update: ensure symmetry & numerical stable
-    P_update = I_minus_KH @ P_predict @ I_minus_KH.T + K @ R @ K.T
-    return P_update
+def update_covariance(P_predict, K, H, R):
+    id_minus_KH = jnp.eye(P_predict.shape[0], dtype=jnp.float64) - K @ H
+    # Joseph formulation of covariance update: ensure symmetry & numerical stability
+    return id_minus_KH @ P_predict @ id_minus_KH.T + K @ R @ K.T
+
+
+def _prepend_initial_transition(Fs, Bs, Qs):
+    """Prepend the initial transition matrices to the arrays of per-epoch matrices.
+    The identity transition is used for the prior at epoch 0.
+    """
+    id = jnp.eye(Fs.shape[-1], dtype=Fs.dtype)[None, :, :]
+    return (
+        jnp.concatenate((id, Fs), axis=0),
+        jnp.concatenate((jnp.zeros_like(Bs[:1]), Bs), axis=0),
+        jnp.concatenate((jnp.zeros_like(Qs[:1]), Qs), axis=0),
+    )
 
 
 def step_epoch(x_P, FBQyHR):
     x, P = x_P
     F, B, Q, y, H, R = FBQyHR
-    xpred = predict_state(x, F, B)
-    Ppred = predict_covariance(P, F, Q)
+    x_pred = predict_state(x, F, B)
+    P_pred = predict_covariance(P, F, Q)
 
-    P_HT = Ppred @ H.T  # save intermediate step
+    P_HT = P_pred @ H.T  # save intermediate step
 
-    innov = y - H @ xpred
+    innov = y - H @ x_pred
     S = H @ P_HT + R
     # direct inverse for computing K = P@H.T @ S^-1 is less precise than solving for K
     chol_S = jnp.linalg.cholesky(S)
-    K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T  # assume S symmetric
+    K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
 
-    x = update_state(xpred, K, innov)
-    P = update_covariance(Ppred, K, H, R)
-    return (x, P), (innov, chol_S, K, xpred, Ppred)
+    x = update_state(x_pred, K, innov)
+    P = update_covariance(P_pred, K, H, R)
+    return (x, P), (innov, chol_S, K, x_pred, P_pred)
 
 
 def step_epoch_whitening(carry, inputs):
@@ -64,79 +72,69 @@ def step_epoch_whitening(carry, inputs):
     F, B, Q, y, H, R, Upsilon_epoch = inputs
 
     (x, P), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
-
     Xi_pred = F @ Xi_state
     Upsilon_innov = Upsilon_epoch - H @ Xi_pred
     Xi_state = Xi_pred + K @ Upsilon_innov
 
-    # whiten the innovation and basis residuals
-    # by solving L z = innov and L b = Upsilon_innov; S = L L^T
-    zp = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
-    whitened_upsilon_epoch = jsp.linalg.solve_triangular(chol_S, Upsilon_innov, lower=True)
+    # whitening by solving L z = innov and L b = Upsilon_innov; S = L L^T
+    z = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
+    whitened_basis = jsp.linalg.solve_triangular(chol_S, Upsilon_innov, lower=True)
     # because we have gotten the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
-    return (x, P, Xi_state), (zp, whitened_upsilon_epoch, logdet_S)
+    return (x, P, Xi_state), (z, whitened_basis, logdet_S)
 
 
 class JaxKalmanFilterBasics:
     """Basic JAX Kalman predict/update utilities used by higher-level wrappers."""
 
-    def __init__(
-        self,
-        n_states: int,
-    ):
-        """
-        Model and data should both use the same dtype.
-        """
+    def __init__(self, n_states: int):
         self.n_states = n_states
         self.op_dtype = jnp.float64
 
     def run_skf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
             F, B, Q, y, H, R, dim_y = inputs
-            (x, P), (innov, chol_S, _, xpred, Ppred) = step_epoch(
+            (x, P), (innov, chol_S, K, x_pred, P_pred) = step_epoch(
                 carry, (F, B, Q, y, H, R)
             )
             ll = log_likelihood(innov, chol_S, dim_y)
-            return (x, P), (x, P, xpred, Ppred, ll)
+            S = chol_S @ chol_S.T
+            return (x, P), (x, P, x_pred, P_pred, ll, innov, S, K)
 
-        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
-        carry = (x0, P0)
-        _, (xreturns, Preturns, xpreds, Ppreds, lls) = jax.lax.scan(step, carry, inputs)
-        return lls, xreturns, Preturns, xpreds, Ppreds
+        scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
+        inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, obs_dim_by_epoch)
+        _, outputs = jax.lax.scan(step, (x0, P0), inputs)
+        x_filt, P_filt, x_pred, P_pred, ll, innovation, S, K = outputs
+        return ll, x_filt, P_filt, x_pred, P_pred, innovation, S, K
 
     def run_skf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         def step(carry, inputs):
             F, B, Q, y, H, R, dim_y = inputs
             (x, P), (innov, chol_S, _, _, _) = step_epoch(carry, (F, B, Q, y, H, R))
-            ll = log_likelihood(innov, chol_S, dim_y)
-            return (x, P), ll
+            return (x, P), log_likelihood(innov, chol_S, dim_y)
 
-        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
-        _, lls = jax.lax.scan(step, (x0, P0), inputs)
-        return lls
+        scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
+        inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, obs_dim_by_epoch)
+        _, loglikes = jax.lax.scan(step, (x0, P0), inputs)
+        return loglikes
 
     def run_skf_innovation_whitening(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, basis):
-        """Whiten observations and low-rank basis columns with one KF scan.
-
-        ``basis[t]`` is aligned with observation epoch ``t + 1``.  Its columns are deterministic observation-space responses, so they share the KF covariance recursion but start from zero state response and receive no deterministic state forcing.
-        """
-
+        """Whiten observations and low-rank basis columns with one KF scan."""
         n_basis = int(basis.shape[-1])
-        # the auxiliary response state X for \mathbf{\Upsilon}
+        # the auxiliary response state \Xi for \mathbf{\Upsilon} (the basis argument)
         Xi_state0 = jnp.zeros((self.n_states, n_basis), dtype=self.op_dtype)
-
-        inputs = (Fs, Bs, Qs, ys[1:], Hs[1:], Rs[1:], basis)
-        _, (zp, whitened_upsilon, logdet_S) = jax.lax.scan(
+        scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
+        inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, basis)
+        _, (z, whitened_basis, logdet_S) = jax.lax.scan(
             step_epoch_whitening,
             (x0, P0, Xi_state0),
             inputs,
         )
-        return zp, whitened_upsilon, jnp.sum(logdet_S)
+        return z, whitened_basis, jnp.sum(logdet_S)
 
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
-        """Run the parallel filtering scan and return filtered posterior moments.
+        """Return filtered posterior moments from the parallel scan.
 
         Returns:
             bs: Filtered state means at each update epoch. These are the same
@@ -150,11 +148,7 @@ class JaxKalmanFilterBasics:
         _, bs, Cs, _, _ = jax.lax.associative_scan(
             filtering_assoc_operator, initial_elements
         )
-        # The scan stores the filtered posterior moments in the `b` and `C`
-        # slots of each prefix element.
-        x_filt = bs
-        P_filt = Cs
-        return x_filt, P_filt
+        return bs, Cs  # (x_filt, P_filt)
 
     def run_pkf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
         """Compute per-epoch likelihoods from parallel-filtered posteriors.
@@ -173,59 +167,51 @@ class JaxKalmanFilterBasics:
             P0=P0,
         )
 
-        x_pred0 = predict_state(x0, Fs[0], Bs[0])
-        P_pred0 = predict_covariance(P0, Fs[0], Qs[0])
-        x_pred_rest = vmap(predict_state)(x_filt[:-1], Fs[1:], Bs[1:])
-        P_pred_rest = vmap(predict_covariance)(P_filt[:-1], Fs[1:], Qs[1:])
+        x_pred_rest = vmap(predict_state)(x_filt[:-1], Fs, Bs)
+        P_pred_rest = vmap(predict_covariance)(P_filt[:-1], Fs, Qs)
+        x_pred = jnp.concatenate((x0[None, :], x_pred_rest), axis=0)
+        P_pred = jnp.concatenate((P0[None, :, :], P_pred_rest), axis=0)
 
-        x_pred = jnp.concatenate([jnp.expand_dims(x_pred0, axis=0), x_pred_rest])
-        P_pred = jnp.concatenate([jnp.expand_dims(P_pred0, axis=0), P_pred_rest])
-
-        lls = vmap(
+        loglike = vmap(
             lambda xp, Pp, y, H, R, dim_y: log_likelihood(
                 y - H @ xp,
                 jnp.linalg.cholesky(H @ Pp @ H.T + R),
                 dim_y,
             )
-        )(x_pred, P_pred, ys[1:], Hs[1:], Rs[1:], obs_dim_by_epoch[1:])
-        return lls, x_filt, P_filt, x_pred, P_pred
+        )(x_pred, P_pred, ys, Hs, Rs, obs_dim_by_epoch)
+        return loglike, x_filt, P_filt, x_pred, P_pred
 
 
-def first_filtering_element(F01, B0, H1, Q0, R1, y1, x0, P0):
-    """Construct the first associative element using prior `(x0, P0)` and `y1`."""
-    F, B, H, Q, R = F01, B0, H1, Q0, R1
-    xp1 = F @ x0 + B
-    Pp1 = F @ P0 @ F.T + Q
-    S1 = H @ Pp1 @ H.T + R
+def first_filtering_element(F0, B0, H0, Q0, R0, y0, x0, P0):
+    """Construct the first associative element using prior `(x0, P0)`."""
+    x_pred0 = F0 @ x0 + B0
+    P_pred0 = F0 @ P0 @ F0.T + Q0
+    S0 = H0 @ P_pred0 @ H0.T + R0
     # direct inverse for computing (K@S).T = P@H.T is less precise than solving for K
-    CF, LOW = jsp.linalg.cho_factor(S1)
-    # assume S1,Pp1 symmetric
-    # K1 = jsp.linalg.solve(S1, H @ Pp1, assume_a="pos").T
-    K1 = jsp.linalg.cho_solve((CF, LOW), H @ Pp1).T
+    chol, lower = jsp.linalg.cho_factor(S0)
+    K0 = jsp.linalg.cho_solve((chol, lower), H0 @ P_pred0).T
 
-    A1 = jnp.zeros_like(F)
-    b1 = xp1 + K1 @ (y1 - H @ xp1)
-    C1 = Pp1 - K1 @ S1 @ K1.T
-
-    # assume S1 symmetric
-    eta1 = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), y1 - H @ B)
-    J1 = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), H @ F)
+    A1 = jnp.zeros_like(F0)
+    b1 = x_pred0 + K0 @ (y0 - H0 @ x_pred0)
+    C1 = P_pred0 - K0 @ S0 @ K0.T
+    eta1 = F0.T @ H0.T @ jsp.linalg.cho_solve((chol, lower), y0 - H0 @ B0)
+    J1 = F0.T @ H0.T @ jsp.linalg.cho_solve((chol, lower), H0 @ F0)
     return A1, b1, C1, J1, eta1
 
 
 def generic_filtering_element(F, B, H, Q, R, y):
     """Construct an associative element for a non-initial time step."""
     S = H @ Q @ H.T + R
-    CF, LOW = jsp.linalg.cho_factor(S)
-    K = jsp.linalg.cho_solve((CF, LOW), H @ Q).T  # assume S,Q symmetric
-    I_minus_KH = jnp.eye(F.shape[0]) - K @ H
-    res = y - H @ B
+    chol, lower = jsp.linalg.cho_factor(S)
+    K = jsp.linalg.cho_solve((chol, lower), H @ Q).T
+    id_minus_KH = jnp.eye(F.shape[0], dtype=F.dtype) - K @ H
+    innov = y - H @ B
 
-    A = I_minus_KH @ F
-    b = B + K @ res
-    C = I_minus_KH @ Q
-    eta = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), res)
-    J = F.T @ H.T @ jsp.linalg.cho_solve((CF, LOW), H @ F)
+    A = id_minus_KH @ F
+    b = B + K @ innov
+    C = id_minus_KH @ Q
+    eta = F.T @ H.T @ jsp.linalg.cho_solve((chol, lower), innov)
+    J = F.T @ H.T @ jsp.linalg.cho_solve((chol, lower), H @ F)
     return A, b, C, J, eta
 
 
@@ -234,52 +220,38 @@ def filtering_assoc_operator(elem_i, elem_j):
     """Associative merge operator for filtering elements `(A, b, C, J, eta)`."""
     A1, b1, C1, J1, eta1 = elem_i
     A2, b2, C2, J2, eta2 = elem_j
-    dim = A1.shape[0]
-    I_eye = jnp.eye(dim)
+    id = jnp.eye(A1.shape[0], dtype=A1.dtype)
 
-    I_C1J2 = I_eye + C1 @ J2
-    temp = jsp.linalg.solve(I_C1J2.T, A2.T).T
+    temp = jsp.linalg.solve((id + C1 @ J2).T, A2.T).T
     A = temp @ A1
     b = temp @ (b1 + C1 @ eta2) + b2
     C = temp @ C1 @ A2.T + C2
 
-    I_J2C1 = I_eye + J2 @ C1
-    temp = jsp.linalg.solve(I_J2C1.T, A1).T
-
+    temp = jsp.linalg.solve((id + J2 @ C1).T, A1).T
     eta = temp @ (eta2 - J2 @ b1) + eta1
     J = temp @ J2 @ A1 + J1
-
     return A, b, C, J, eta
 
 
 def make_associative_filtering_elements(Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
-    """Build parallel filtering scan elements from explicit Kalman inputs.
-
-    The returned tuple has slots `(A, b, C, J, eta)`.
-    After running `jax.lax.associative_scan(...)` with `filtering_assoc_operator`, the prefix values stored in `b` and `C` are the filtered posterior moments `(x_filt, P_filt)` at each update epoch.
-    """
-    first_elems = first_filtering_element(
-        Fs[0],
-        Bs[0],
-        Hs[1],
-        Qs[0],
-        Rs[1],
-        ys[1],
+    """Build parallel filtering scan elements consumed by ``jax.lax.associative_scan``."""
+    first = first_filtering_element(
+        jnp.eye(Fs.shape[-1], dtype=Fs.dtype),
+        jnp.zeros_like(Bs[0]),
+        Hs[0],
+        jnp.zeros_like(Qs[0]),
+        Rs[0],
+        ys[0],
         x0,
         P0,
     )
-    scan_idx = jnp.arange(1, len(Fs)).astype(int)
-    generic_elems = vmap(
+    scan_idx = jnp.arange(len(Fs), dtype=jnp.int32)
+    remaining = vmap(
         lambda t: generic_filtering_element(
-            Fs[t],
-            Bs[t],
-            Hs[t + 1],
-            Qs[t],
-            Rs[t + 1],
-            ys[t + 1],
+            Fs[t], Bs[t], Hs[t + 1], Qs[t], Rs[t + 1], ys[t + 1]
         )
     )(scan_idx)
     return tuple(
-        jnp.concatenate([jnp.expand_dims(first_elem, axis=0), generic_elem])
-        for first_elem, generic_elem in zip(first_elems, generic_elems)
+        jnp.concatenate((first_elem[None, ...], remaining_elem), axis=0)
+        for first_elem, remaining_elem in zip(first, remaining)
     )

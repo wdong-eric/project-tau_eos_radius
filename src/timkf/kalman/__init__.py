@@ -1,4 +1,4 @@
-from .kalman import KFResult, KalmanFilterStandard, PreparedKFInputs
+from .kalman import KalmanFilterStandard, KFResult, PreparedKFInputs
 
 __all__ = [
     "KFResult",
