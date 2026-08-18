@@ -38,24 +38,8 @@ class _TimingModelBase(ABC):
         """Construct the physical model on a measurement-block time grid."""
         return cls(state_times_s)
 
-    def _validate_parameter_keys(self, params: dict) -> None:
-        actual = frozenset(params)
-        missing = sorted(self.PARAMETER_KEYS - actual)
-        unknown = sorted(actual - self.PARAMETER_KEYS)
-        if missing or unknown:
-            details = []
-            if missing:
-                details.append(f"missing={missing}")
-            if unknown:
-                details.append(f"unknown={unknown}")
-            raise ValueError(
-                f"{type(self).__name__} requires its exact physical parameter set: "
-                + ", ".join(details)
-            )
-
     def prepare_dynamics(self, params: dict):
         """Return ``F, Q, B, x0, P0`` for one physical parameter point."""
-        self._validate_parameter_keys(params)
         return self._make_dynamics_and_initial_state(params)
 
     @abstractmethod
@@ -121,9 +105,7 @@ class OneComponentTimingModel(_TimingModelBase):
 
     def _make_dynamics_and_initial_state(self, params: dict):
         F, Q, B = strn1c_jax.make_KFmats_FQB_1C_STRN(
-            dts=self.dts,
-            delta_omgc_dot=params["delta_omgc_dot"],
-            Qc=params["Qc"],
+            dts=self.dts, delta_omgc_dot=params["delta_omgc_dot"], Qc=params["Qc"]
         )
         x0, P0 = strn1c_jax.make_initial_state_1C_timing(
             params["delta_phic_0"], params["delta_omgc_0"]

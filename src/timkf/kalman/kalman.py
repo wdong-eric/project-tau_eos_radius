@@ -38,7 +38,6 @@ class PreparedKFInputs:
     Q: Any
     x0: Any
     P0: Any
-    mask: Any
     obs_dim_by_epoch: Any
 
     @property
@@ -59,41 +58,38 @@ class KalmanFilterStandard:
 
     _ATTRS_TO_SET_DEVICE = ("F", "B", "Q", "x0", "P0", "y", "H", "R")
 
-    def __init__(self, prepared: PreparedKFInputs):
-        self._load_prepared(prepared)
+    def __init__(self, kf_inputs: PreparedKFInputs):
+        self._load_kf_inputs(kf_inputs)
         self._kf = JaxKalmanFilterBasics(self.n_states)
 
-    def _load_prepared(self, prepared: PreparedKFInputs) -> None:
-        if prepared.n_obs < 2:
+    def _load_kf_inputs(self, kf_inputs: PreparedKFInputs) -> None:
+        if kf_inputs.n_obs < 2:
             raise ValueError("Need at least 2 observation epochs")
 
-        self.n_obs = prepared.n_obs
-        self.n_states = prepared.n_states
-        self.max_meas_states = prepared.max_obs_dim
-        self.obs_dim_by_epoch = jnp.asarray(prepared.obs_dim_by_epoch, dtype=jnp.int32)
+        self.n_obs = kf_inputs.n_obs
+        self.n_states = kf_inputs.n_states
+        self.max_meas_states = kf_inputs.max_obs_dim
+        self.obs_dim_by_epoch = jnp.asarray(kf_inputs.obs_dim_by_epoch, dtype=jnp.int32)
         n_steps = self.n_obs - 1
 
-        self.y = self._cast_array(prepared.y).reshape(
+        self.y = self._cast_array(kf_inputs.y).reshape(
             (self.n_obs, self.max_meas_states)
         )
-        self.H = self._cast_array(prepared.H).reshape(
+        self.H = self._cast_array(kf_inputs.H).reshape(
             (self.n_obs, self.max_meas_states, self.n_states)
         )
-        self.R = self._cast_array(prepared.R).reshape(
+        self.R = self._cast_array(kf_inputs.R).reshape(
             (self.n_obs, self.max_meas_states, self.max_meas_states)
         )
-        self.F = self._cast_array(prepared.F).reshape(
+        self.F = self._cast_array(kf_inputs.F).reshape(
             (n_steps, self.n_states, self.n_states)
         )
-        self.B = self._cast_array(prepared.B).reshape((n_steps, self.n_states))
-        self.Q = self._cast_array(prepared.Q).reshape(
+        self.B = self._cast_array(kf_inputs.B).reshape((n_steps, self.n_states))
+        self.Q = self._cast_array(kf_inputs.Q).reshape(
             (n_steps, self.n_states, self.n_states)
         )
-        self.x0 = self._cast_array(prepared.x0).reshape((self.n_states,))
-        self.P0 = self._cast_array(prepared.P0).reshape((self.n_states, self.n_states))
-        self.mask = self._cast_array(prepared.mask).reshape(
-            (self.n_obs, self.max_meas_states)
-        )
+        self.x0 = self._cast_array(kf_inputs.x0).reshape((self.n_states,))
+        self.P0 = self._cast_array(kf_inputs.P0).reshape((self.n_states, self.n_states))
 
     @staticmethod
     def _cast_array(values):

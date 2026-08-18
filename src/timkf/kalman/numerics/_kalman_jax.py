@@ -69,20 +69,22 @@ def step_epoch(x_P, FBQyHR):
 
 def step_epoch_whitening(carry, inputs):
     x, P, Xi_state = carry
-    F, B, Q, y, H, R, Upsilon_epoch = inputs
+    F, B, Q, y, H, R, design_matrix_epoch = inputs
 
     (x, P), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
     Xi_pred = F @ Xi_state
-    Upsilon_innov = Upsilon_epoch - H @ Xi_pred
-    Xi_state = Xi_pred + K @ Upsilon_innov
+    design_innov = design_matrix_epoch - H @ Xi_pred
+    Xi_state = Xi_pred + K @ design_innov
 
-    # whitening by solving L z = innov and L b = Upsilon_innov; S = L L^T
+    # Whiten by solving L z = innov and L T_tilde = design_innov; S = L L^T.
     z = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
-    whitened_basis = jsp.linalg.solve_triangular(chol_S, Upsilon_innov, lower=True)
+    whitened_design_matrix = jsp.linalg.solve_triangular(
+        chol_S, design_innov, lower=True
+    )
     # because we have gotten the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
-    return (x, P, Xi_state), (z, whitened_basis, logdet_S)
+    return (x, P, Xi_state), (z, whitened_design_matrix, logdet_S)
 
 
 class JaxKalmanFilterBasics:
@@ -119,19 +121,20 @@ class JaxKalmanFilterBasics:
         _, loglikes = jax.lax.scan(step, (x0, P0), inputs)
         return loglikes
 
-    def run_skf_innovation_whitening(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, basis):
-        """Whiten observations and low-rank basis columns with one KF scan."""
-        n_basis = int(basis.shape[-1])
-        # the auxiliary response state \Xi for \mathbf{\Upsilon} (the basis argument)
-        Xi_state0 = jnp.zeros((self.n_states, n_basis), dtype=self.op_dtype)
+    def run_skf_innovation_whitening(
+        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, design_matrix
+    ):
+        """Whiten observations and design-matrix columns with one KF scan."""
+        n_latent_coeffs = int(design_matrix.shape[-1])
+        # Auxiliary response state  response to the shared latent coefficients.
+        # which is used for whitening the design matrix in parallel with the innovations.
+        Xi_state0 = jnp.zeros((self.n_states, n_latent_coeffs), dtype=self.op_dtype)
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
-        inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, basis)
-        _, (z, whitened_basis, logdet_S) = jax.lax.scan(
-            step_epoch_whitening,
-            (x0, P0, Xi_state0),
-            inputs,
+        inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, design_matrix)
+        _, (z, whitened_design_matrix, logdet_S) = jax.lax.scan(
+            step_epoch_whitening, (x0, P0, Xi_state0), inputs
         )
-        return z, whitened_basis, jnp.sum(logdet_S)
+        return z, whitened_design_matrix, jnp.sum(logdet_S)
 
     def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
         """Return filtered posterior moments from the parallel scan.
@@ -157,14 +160,7 @@ class JaxKalmanFilterBasics:
         With those in hand, every predicted pair `(x_pred[t], P_pred[t])` can be formed independently from either `(x0, P0)` or the previous filtered posterior, so the innovation likelihoods can also be evaluated in parallel across epochs.
         """
         x_filt, P_filt = self.run_pkf(
-            Fs=Fs,
-            Bs=Bs,
-            Hs=Hs,
-            Qs=Qs,
-            Rs=Rs,
-            ys=ys,
-            x0=x0,
-            P0=P0,
+            Fs=Fs, Bs=Bs, Hs=Hs, Qs=Qs, Rs=Rs, ys=ys, x0=x0, P0=P0
         )
 
         x_pred_rest = vmap(predict_state)(x_filt[:-1], Fs, Bs)
@@ -174,9 +170,7 @@ class JaxKalmanFilterBasics:
 
         loglike = vmap(
             lambda xp, Pp, y, H, R, dim_y: log_likelihood(
-                y - H @ xp,
-                jnp.linalg.cholesky(H @ Pp @ H.T + R),
-                dim_y,
+                y - H @ xp, jnp.linalg.cholesky(H @ Pp @ H.T + R), dim_y
             )
         )(x_pred, P_pred, ys, Hs, Rs, obs_dim_by_epoch)
         return loglike, x_filt, P_filt, x_pred, P_pred
