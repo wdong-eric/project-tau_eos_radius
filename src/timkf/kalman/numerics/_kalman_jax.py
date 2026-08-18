@@ -1,4 +1,4 @@
-"""JAX/x64 Kalman-filter numerical primitives."""
+"""JAX/x64 numerical primitives for Kalman filtering."""
 
 import jax
 import jax.numpy as jnp
@@ -126,8 +126,8 @@ class JaxKalmanFilterBasics:
     ):
         """Whiten observations and design-matrix columns with one KF scan."""
         n_latent_coeffs = int(design_matrix.shape[-1])
-        # Auxiliary response state  response to the shared latent coefficients.
-        # which is used for whitening the design matrix in parallel with the innovations.
+        # Auxiliary-state response to the shared latent coefficients, used to
+        # whiten the design matrix in parallel with the innovations.
         Xi_state0 = jnp.zeros((self.n_states, n_latent_coeffs), dtype=self.op_dtype)
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
         inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, design_matrix)

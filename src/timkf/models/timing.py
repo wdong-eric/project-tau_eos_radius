@@ -6,9 +6,10 @@ from typing import ClassVar
 import jax.numpy as jnp
 import numpy as np
 
-from timkf.models.one_component.strn.numerics import strn1c_jax
-from timkf.models.two_component.numerics import jax_impl
 from timkf.parameters import ParameterDomain
+
+from .one_component.strn.numerics import strn1c_jax
+from .two_component.numerics import jax_impl
 
 
 class _TimingModelBase(ABC):
@@ -30,8 +31,6 @@ class _TimingModelBase(ABC):
 
         self.state_times_s = jnp.asarray(times, dtype=jnp.float64)
         self.dts = jnp.asarray(dts, dtype=jnp.float64)
-        self.n_obs = int(times.size)
-        self.n_states = self.N_STATES
 
     @classmethod
     def for_hybrid(cls, state_times_s):

@@ -2,7 +2,7 @@
 
 import jax.numpy as jnp
 
-from .kalman import PreparedKFInputs
+from .filter import PreparedKFInputs
 from .numerics._kalman_jax import JaxKalmanFilterBasics
 
 

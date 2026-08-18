@@ -4,12 +4,9 @@ The state is ``(delta_phi_c, delta_omega_c, delta_omega_s)``.  Standard
 timing noise and all observation terms live outside this physical model.
 """
 
-import jax
 import jax.numpy as jnp
 
 from timkf.models.two_component.param_maps import ParamSet2C
-
-jax.config.update("jax_enable_x64", True)
 
 dtype = jnp.float64
 TAYLOR_THRESHOLD = 1.0e-5

@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from typing import Any
 
-import jax
 import jax.numpy as jnp
+import numpy as np
 
 from .numerics._kalman_jax import JaxKalmanFilterBasics
 
@@ -23,7 +23,7 @@ class KFResult:
 
 @dataclass(frozen=True)
 class PreparedKFInputs:
-    """Immutable padded inputs for one physical parameter point.
+    """Padded inputs for one physical parameter point.
 
     ``x0`` and ``P0`` are prior moments at the first observation epoch, so the
     first row of ``y`` contributes to the likelihood.  ``F``, ``B``, and ``Q``
@@ -56,19 +56,46 @@ class PreparedKFInputs:
 class KalmanFilterStandard:
     """JAX/x64 padded Kalman filter fed by :class:`PreparedKFInputs`."""
 
-    _ATTRS_TO_SET_DEVICE = ("F", "B", "Q", "x0", "P0", "y", "H", "R")
-
     def __init__(self, kf_inputs: PreparedKFInputs):
         self._load_kf_inputs(kf_inputs)
         self._kf = JaxKalmanFilterBasics(self.n_states)
 
     def _load_kf_inputs(self, kf_inputs: PreparedKFInputs) -> None:
-        if kf_inputs.n_obs < 2:
+        y_shape = np.shape(kf_inputs.y)
+        H_shape = np.shape(kf_inputs.H)
+        if len(y_shape) != 2 or len(H_shape) != 3:
+            raise ValueError("KF inputs y and H must be rank 2 and 3, respectively")
+        n_obs, max_obs_dim = y_shape
+        n_states = H_shape[-1]
+        if n_obs < 2:
             raise ValueError("Need at least 2 observation epochs")
+        if max_obs_dim < 1 or n_states < 1:
+            raise ValueError(
+                "KF state and padded observation dimensions must be positive"
+            )
 
-        self.n_obs = kf_inputs.n_obs
-        self.n_states = kf_inputs.n_states
-        self.max_meas_states = kf_inputs.max_obs_dim
+        expected_shapes = {
+            "H": (n_obs, max_obs_dim, n_states),
+            "R": (n_obs, max_obs_dim, max_obs_dim),
+            "F": (n_obs - 1, n_states, n_states),
+            "B": (n_obs - 1, n_states),
+            "Q": (n_obs - 1, n_states, n_states),
+            "x0": (n_states,),
+            "P0": (n_states, n_states),
+            "obs_dim_by_epoch": (n_obs,),
+        }
+        for name, expected in expected_shapes.items():
+            if np.shape(getattr(kf_inputs, name)) != expected:
+                raise ValueError(f"KF input {name} must have shape {expected}")
+        obs_dim_by_epoch = np.asarray(kf_inputs.obs_dim_by_epoch)
+        if obs_dim_by_epoch.dtype.kind not in "iu":
+            raise TypeError("obs_dim_by_epoch must contain integers")
+        if np.any(obs_dim_by_epoch < 1) or np.any(obs_dim_by_epoch > max_obs_dim):
+            raise ValueError("obs_dim_by_epoch must be between 1 and max_obs_dim")
+
+        self.n_obs = n_obs
+        self.n_states = n_states
+        self.max_meas_states = max_obs_dim
         self.obs_dim_by_epoch = jnp.asarray(kf_inputs.obs_dim_by_epoch, dtype=jnp.int32)
         n_steps = self.n_obs - 1
 
@@ -123,9 +150,6 @@ class KalmanFilterStandard:
             )
         return jnp.sum(lls)
 
-    def get_states(self) -> KFResult:
-        return self.run_skf()
-
     def run_skf(self) -> KFResult:
         (
             loglike,
@@ -158,9 +182,8 @@ class KalmanFilterStandard:
             kalman_gain=kalman_gain,
         )
 
-    def run_pkf(self, device=None):
+    def run_pkf(self):
         """Return parallel-scan filtered state means and covariances."""
-        set_device(self, device)
         return self._kf.run_pkf(
             Fs=self.F,
             Bs=self.B,
@@ -171,8 +194,3 @@ class KalmanFilterStandard:
             x0=self.x0,
             P0=self.P0,
         )
-
-
-def set_device(model, device):
-    for attr in KalmanFilterStandard._ATTRS_TO_SET_DEVICE:
-        setattr(model, attr, jax.device_put(getattr(model, attr), device=device))
