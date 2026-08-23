@@ -1,11 +1,11 @@
 from .timing_blocks import (
-    TimingMeasurementBlockLayout,
     TimingMeasurementBlocks,
-    build_timing_measurement_block_layout,
+    TimingObservationModel,
+    build_timing_observation_model,
 )
 
 __all__ = [
-    "TimingMeasurementBlockLayout",
     "TimingMeasurementBlocks",
-    "build_timing_measurement_block_layout",
+    "TimingObservationModel",
+    "build_timing_observation_model",
 ]

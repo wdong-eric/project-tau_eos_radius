@@ -37,16 +37,11 @@ def _dataset(*, retain_timing: bool = True) -> TimingDataset:
         nominal_uncertainty_s=np.array([1.0, 1.5, 2.0, 2.5]) * 1.0e-6,
         frequency_mhz=np.array([700.0, 1400.0, 900.0, 1600.0]),
         backend_flags=np.array(["A", "A", "B", "B"]),
-        omega_ref_rad_s=np.full(4, 2.0 * np.pi * 100.0),
+        omega_ref_rad_s=2.0 * np.pi * 100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=timing_design_matrix,
         timing_design_labels=timing_labels,
         timing_design_units=timing_units,
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=np.arange(4),
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "unit-test"),),
     )
 
 
@@ -170,7 +165,7 @@ def test_linear_model_matches_discovery_design_and_full_coefficient_covariance()
         "J1234+5678_dmGP_log10_A",
     )
     assert linear_model.n_latent_coefficients == 10
-    np.testing.assert_array_equal(linear_model.row_id, dataset.row_id)
+    assert linear_model.n_rows == dataset.n_rows
     assert linear_model.component_counts == {
         "n_dm_fourier_modes": 2,
         "n_chromatic_fourier_modes": 1,

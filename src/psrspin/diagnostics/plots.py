@@ -5,29 +5,6 @@ import numpy as np
 from matplotlib import rcParams
 
 
-def idata_theta_to_2d(
-    idata: az.InferenceData, expected_names: list[str] | None = None
-) -> np.ndarray:
-    """Stack scalar posterior sites in the requested parameter order."""
-    if not hasattr(idata, "posterior"):
-        raise ValueError("InferenceData is missing posterior group.")
-
-    posterior = idata.posterior
-    if expected_names is None:
-        expected_names = list(posterior.data_vars)
-
-    columns = []
-    for name in expected_names:
-        values = np.asarray(posterior[name].values, dtype=np.float64)
-        if values.ndim != 2:
-            raise ValueError(
-                f"Posterior site '{name}' has shape {values.shape}; "
-                "expected (chain, draw)."
-            )
-        columns.append(values.reshape(-1))
-    return np.column_stack(columns)
-
-
 def make_cornerplot(
     *,
     idata: az.InferenceData,

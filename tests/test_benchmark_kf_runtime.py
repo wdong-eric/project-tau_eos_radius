@@ -42,7 +42,7 @@ def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
         "n_dm_fourier_modes": 2,
     }
     for block, rows in enumerate(
-        runtime.measurement_block_layout.row_indices_by_block
+        runtime.likelihood.observation_model.row_indices_by_block
     ):
         np.testing.assert_array_equal(rows, np.arange(3 * block, 3 * block + 3))
         assert np.unique(dataset.state_time_s[rows]).size == 1
@@ -51,26 +51,28 @@ def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
     )
     assert dataset.state_time_s[-1] == 10.0 * case["tau_s"]
     assert np.any(dataset.residual_s != 0.0)
+    assert dataset.omega_ref_rad_s == pytest.approx(2.0 * np.pi * 100.0)
 
 
 def test_fixture_uses_exact_discovery_parameters_and_dm_mode_count(
     canonical_case,
 ):
     _, dataset, runtime = canonical_case
+    likelihood = runtime.likelihood
 
     assert runtime.config.input is None
-    assert runtime.physical_model.N_STATES == 3
+    assert likelihood.physical_model.N_STATES == 3
     assert dataset.timing_design_matrix.shape == (18, 0)
-    assert runtime.measurement_adapter.parameter_names == (
+    assert likelihood.observation_model.parameter_names == (
         "J1234+5678_A_efac",
         "J1234+5678_A_log10_t2equad",
         "J1234+5678_A_log10_ecorr",
     )
-    assert runtime.linear_model.parameter_names == (
+    assert likelihood.linear_model.parameter_names == (
         "J1234+5678_dmGP_gamma",
         "J1234+5678_dmGP_log10_A",
     )
-    assert runtime.linear_model.n_latent_coefficients == 4
+    assert likelihood.linear_model.n_latent_coefficients == 4
     assert set(runtime.registry.parameter_names) == set(runtime.config.parameters)
 
 
@@ -106,6 +108,8 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
     assert inventory["groups"]["layout.padded_ecorr_support_mask"][
         "shapes"
     ] == ["(6, 3, 3)"]
+    assert "layout.residual_s_by_block" not in inventory["groups"]
+    assert "layout.omega_ref_rad_s_by_block" not in inventory["groups"]
     assert {
         name for name in inventory["groups"] if name.startswith("measurement.")
     } == {
@@ -148,6 +152,7 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
         "new_empty_private_directory_per_case_and_target"
     )
     assert isinstance(saved["environment"]["hostname"], str)
+    assert saved["synthetic_fixture"]["name"] == "canonical_benchmark_v1"
     physical_memory = saved["environment"]["physical_memory_bytes"]
     assert physical_memory is None or physical_memory > 0
     assert set(saved["environment"]["cpu_model"]) == {"value", "source"}
@@ -162,4 +167,3 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
         "value_and_grad",
     ]
     assert all(call[2]["repeat"] == 2 for call in calls)
-    assert len(saved["source_hashes"]["benchmark_script_sha256"]) == 64

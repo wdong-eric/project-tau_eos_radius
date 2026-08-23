@@ -9,14 +9,11 @@ registry constructs the same NumPyro model for NUTS and local jaxns.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import jax.numpy as jnp
-import numpy as np
 
 if TYPE_CHECKING:
     from psrspin.likelihood import HybridLikelihood
@@ -295,48 +292,6 @@ class ParameterRegistry:
         """Map each public parameter name to its consuming model component."""
         return {entry.name: entry.owner for entry in self.entries}
 
-    def draw_initial_values(self, rng: np.random.Generator) -> dict[str, np.float64]:
-        """Draw native-coordinate initial values for sampled parameters.
-
-        Uniform declarations are drawn linearly.  Log-uniform declarations are
-        drawn uniformly in log space and exponentiated before being returned.
-        Fixed entries are omitted because the NumPyro model injects them
-        directly.
-
-        Examples
-        --------
-        >>> registry = ParameterRegistry(
-        ...     (
-        ...         ParameterEntry(
-        ...             "scale",
-        ...             "physical",
-        ...             ParameterSpec("log_uniform", low=1.0, high=10.0),
-        ...         ),
-        ...         ParameterEntry(
-        ...             "offset",
-        ...             "physical",
-        ...             ParameterSpec("fixed", value=0.0),
-        ...         ),
-        ...     )
-        ... )
-        >>> values = registry.draw_initial_values(np.random.default_rng(7))
-        >>> tuple(values)
-        ('scale',)
-        >>> bool(1.0 <= values["scale"] <= 10.0)
-        True
-        """
-        values: dict[str, np.float64] = {}
-        for entry in self.entries:
-            spec = entry.specification
-            if spec.kind == "uniform":
-                value = rng.uniform(spec.low, spec.high)
-            elif spec.kind == "log_uniform":
-                value = np.exp(rng.uniform(np.log(spec.low), np.log(spec.high)))
-            else:
-                continue
-            values[entry.name] = np.float64(value)
-        return values
-
     def make_numpyro_model(self, likelihood: HybridLikelihood):
         """Return the one NumPyro model consumed by NUTS and local jaxns.
 
@@ -394,60 +349,6 @@ class ParameterRegistry:
 
         model._psrspin_sampled_param_names = sampled_names
         return model
-
-    def metadata(self) -> list[dict[str, str | float]]:
-        """Return JSON-ready ordered prior and ownership records.
-
-        Examples
-        --------
-        >>> registry = ParameterRegistry(
-        ...     (
-        ...         ParameterEntry(
-        ...             "tau",
-        ...             "physical",
-        ...             ParameterSpec("uniform", low=1.0, high=2.0),
-        ...         ),
-        ...     )
-        ... )
-        >>> registry.metadata()
-        [{'name': 'tau', 'owner': 'physical', 'kind': 'uniform', 'low': 1.0, 'high': 2.0}]
-        """
-        records = []
-        for entry in self.entries:
-            record: dict[str, str | float] = {
-                "name": entry.name,
-                "owner": entry.owner,
-                "kind": entry.specification.kind,
-            }
-            for field in ("low", "high", "value"):
-                value = getattr(entry.specification, field)
-                if value is not None:
-                    record[field] = float(value)
-            records.append(record)
-        return records
-
-    @property
-    def fingerprint(self) -> str:
-        """Return the SHA-256 identity of ordered registry metadata.
-
-        The fingerprint binds names, owners, prior kinds, and supplied scalar
-        values.  It does not independently hash the likelihood implementation.
-
-        Examples
-        --------
-        >>> entry = ParameterEntry(
-        ...     "tau", "physical", ParameterSpec("fixed", value=1.0)
-        ... )
-        >>> registry = ParameterRegistry((entry,))
-        >>> len(registry.fingerprint)
-        64
-        >>> registry.fingerprint == ParameterRegistry((entry,)).fingerprint
-        True
-        """
-        payload = json.dumps(
-            self.metadata(), sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
 
 
 __all__ = [

@@ -31,7 +31,7 @@ PINT residual/design data
 
 Introduce three public contracts:
 
-- `TimingDataset`: validated, repository-owned residuals in seconds with one exact ordered `row_id` array; native input `site_toa_mjd` before PINT clock/`TIME` corrections; unaveraged `ssb_toa_s` after PINT's standard pre-binary delays (including configured dispersion terms) for timing/GP design-matrix rows; full-delay `state_time_s` for pulse-emission/physical evolution; nominal uncertainties, frequencies, backend flags, PINT design matrix with labels and units, one constant fixed-`F0` reference spin frequency, input/version hashes, and one derived dataset fingerprint. Observational runs construct it from `.par/.tim`; synthetic work constructs it directly and supplies it to `assemble_runtime`.
+- `TimingDataset`: validated, repository-owned residuals in seconds in one canonical array order; native input `site_toa_mjd` before PINT clock/`TIME` corrections; unaveraged `ssb_toa_s` after PINT's standard pre-binary delays (including configured dispersion terms) for timing/GP design-matrix rows; full-delay `state_time_s` for pulse-emission/physical evolution; nominal uncertainties, frequencies, backend flags, PINT design matrix with labels and units, and one scalar fixed-`F0` reference spin frequency. Observational runs construct it from `.par/.tim`; synthetic work constructs it directly and supplies it to `assemble_runtime`.
 
 - `ParameterRegistry`: assembled from the selected physical model and Discovery components. Every parameter has exactly one owner and one explicit prior or fixed value; missing and unknown entries are errors.
 
@@ -64,7 +64,7 @@ Introduce three public contracts:
 
    - Add a PINT adapter that evaluates one fixed timing solution and labeled linear design matrix. Sampling never calls PINT.
    - Remove the 2C-owned offset/F0/F1 columns before any normalization or SVD. Retain other astrometric, binary, jump, DM/DMX, and higher-spin columns only with explicit proper zero-mean Gaussian priors bound to their original PINT labels and units. PINT's fitter design-matrix sign cancels in the marginalized covariance; any future nonzero prior mean must handle that sign explicitly.
-   - Use Discovery’s diagonal noise factory with the explicit T2EQUAD convention, \(N_j={\rm EFAC}_b^2(\sigma_j^2+{\rm EQUAD}_b^2)\), and its `enterprise=False` ECORR support-matrix/covariance factory, including singleton epochs, for backend selection and amplitudes. Record both choices in adapter/run metadata.
+   - Use Discovery’s diagonal noise factory with the explicit T2EQUAD convention, \(N_j={\rm EFAC}_b^2(\sigma_j^2+{\rm EQUAD}_b^2)\), and its `enterprise=False` ECORR support-matrix/covariance factory, including singleton epochs, for backend selection and amplitudes. Lock both choices in adapter tests and document them in the runtime architecture.
    - Construct each KF measurement block as
      \[
      R_i=\operatorname{diag}(N_i)
@@ -94,7 +94,7 @@ Introduce three public contracts:
    - Use exact likelihood-coordinate parameter names with explicit fixed, uniform, or log-uniform declarations; do not retain legacy aliases or latent transforms. The labeled Gaussian timing prior remains analytically marginalized rather than sampled.
    - Allow zero Fourier/timing coefficients so the same runtime also covers a pure-KF 1C or 2C run.
    - Use the same normalized likelihood and registry for NumPyro NUTS and local jaxns evidence.
-   - Preserve ArviZ output, resolved configuration, software/input hashes, sampler diagnostics, and evidence metadata.
+   - Preserve ArviZ output, resolved configuration, top-level input snapshots, sampler diagnostics, and evidence metadata. Treat each output directory as one trusted run workspace instead of maintaining a second fingerprint/resume protocol around the sampler.
    - After parity gates pass, move superseded paths into `archive/legacy_timkf/` with a replacement map and no runtime compatibility shims. Milestone 4 archives the INI/CLI/prior factories, old run/population/Slurm wrappers, WTN wrapper, mpmath backend, and their tests. Milestone 5A archives the remaining libstempo, four-/five-state, NumPy-backend, local-GP, old observation-builder, DM-state diagnostic, notebook, benchmark, and container island after replacing its scientific coverage. Active nonproduction checks live explicitly under `psrspin.reference`; active synthetic data use `simulate_hybrid_residuals` with the same three-state dynamics and Discovery components as inference.
    - Retain a small independent NumPy/SciPy reference based on continuous-time matrix exponentials/Van Loan covariance construction, avoiding a second copy of the production closed-form JAX formulas.
 
@@ -158,7 +158,7 @@ plan.
   C=C_{\rm 2C}+R+\Psi\Phi\Psi^T+M\Lambda_\beta M^T.
   \]
   Require log-likelihood agreement at `rtol=atol=1e-8` and physical/linear-component gradients at `rtol=atol=1e-5`.
-- Add hard failures for ordered-row-ID mismatch, missing units, unknown parameters, incomplete prior coverage, non-SPD timing priors, duplicated ownership, and retained offset/F0/F1 timing columns.
+- Add hard failures for invalid positional permutations or coverage, missing units, unknown parameters, incomplete prior coverage, non-SPD timing priors, duplicated ownership, and retained offset/F0/F1 timing columns.
 - Add deterministic NUTS and jaxns synthetic smoke/recovery tests using the same likelihood, plus the pinned Discovery test suite.
 - Benchmark that production performs one KF scan, never materializes \(W\) or an \(N_{\rm TOA}^2\) covariance during inference, and allocates only observation/response arrays plus coefficient-space matrices after the documented one-shot dense Discovery ECORR preprocessing exception.
 - Preserve the dirty staged and untracked user work throughout migration; archive or replace it only after its behavior is covered by the new tests.
@@ -168,7 +168,7 @@ plan.
 - V1 is single-pulsar, fixed-PINT-linearization, JAX/x64, and timing-residual-only.
 - JAX/x64 is the only runtime numerical backend. NumPy/SciPy is retained only in independent reference calculations, never as a selectable model mode.
 - V1 uses PINT's fixed-`F0` seconds convention, Discovery T2EQUAD, and singleton-inclusive `enterprise=False` ECORR.
-- ECORR uses the selected epoch-block \(R_i\) convention; sub-epoch physical evolution is intentionally represented by one fixed pulse-emission/state time, while timing/GP response rows retain their unaveraged SSB TOAs, and both choices are documented in run metadata.
+- ECORR uses the selected epoch-block \(R_i\) convention; sub-epoch physical evolution is intentionally represented by one fixed pulse-emission/state time, while timing/GP response rows retain their unaveraged SSB TOAs. The runtime logs the resulting block dimensions and maximum spans.
 - Discovery DM GP is the only stochastic DM owner; no local Markov DM state.
 - Additional achromatic GP components are explicitly named robustness hypotheses, not automatically interpreted as intrinsic red noise or a GWB.
 - Cross-pulsar PTA/GWB support and per-posterior-draw latent smoothing are deferred; trajectory reconstruction is post-processing at selected parameter points.

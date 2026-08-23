@@ -33,19 +33,18 @@ def _specifications():
     }
 
 
-def test_registry_preserves_exact_likelihood_ownership_and_prior_metadata():
+def test_registry_preserves_exact_likelihood_ownership_and_prior_order():
     registry = ParameterRegistry.from_likelihood(_Likelihood(), _specifications())
 
     assert registry.parameter_names == ("tau", "lag", "efac", "log10_A")
     assert registry.sampled_names == ("tau", "lag", "log10_A")
     assert dict(registry.fixed_values) == {"efac": 1.0}
-    assert registry.owner_by_name["log10_A"] == "linear_model"
-    assert [record["owner"] for record in registry.metadata()] == [
-        "physical",
-        "physical",
-        "measurement",
-        "linear_model",
-    ]
+    assert registry.owner_by_name == {
+        "tau": "physical",
+        "lag": "physical",
+        "efac": "measurement",
+        "log10_A": "linear_model",
+    }
 
 
 def test_registry_rejects_missing_and_unknown_specifications():
@@ -59,6 +58,7 @@ def test_registry_rejects_missing_and_unknown_specifications():
             _Likelihood(),
             {**_specifications(), "extra": ParameterSpec("fixed", value=0.0)},
         )
+
 
 def test_parameter_spec_rejects_incomplete_or_invalid_distributions():
     with pytest.raises(ValueError, match="requires exactly"):
@@ -112,13 +112,3 @@ def test_registry_numpyro_model_injects_fixed_values_without_duplicate_theta():
     assert model._psrspin_sampled_param_names == ("tau", "lag", "log10_A")
     assert "theta" not in trace
     assert np.isfinite(np.asarray(trace["log_likelihood"]["fn"].log_factor))
-
-
-def test_registry_draws_initial_values_only_for_sampled_parameters():
-    registry = ParameterRegistry.from_likelihood(_Likelihood(), _specifications())
-    values = registry.draw_initial_values(np.random.default_rng(12))
-
-    assert set(values) == {"tau", "lag", "log10_A"}
-    assert 1.0 <= values["tau"] <= 100.0
-    assert -20.0 <= values["log10_A"] <= -10.0
-    assert len(registry.fingerprint) == 64

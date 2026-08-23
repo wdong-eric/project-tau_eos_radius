@@ -77,38 +77,6 @@ def summarize_nuts_diagnostics(
     return out
 
 
-def format_nuts_diagnostics_summary(
-    idata: az.InferenceData,
-    *,
-    prefix: str = "NUTS diagnostics",
-) -> str:
-    """Format a compact one-line NUTS diagnostics summary."""
-    s = summarize_nuts_diagnostics(idata)
-
-    def _fmt_num(val, *, digits: int = 3) -> str:
-        if val is None:
-            return "NA"
-        return f"{float(val):.{digits}g}"
-
-    def _fmt_int(val) -> str:
-        if val is None:
-            return "NA"
-        return str(int(val))
-
-    return (
-        f"{prefix}: "
-        f"accept_mean={_fmt_num(s['acceptance_rate_mean'])}, "
-        f"divergences={_fmt_int(s['divergence_count'])}, "
-        f"n_steps(med/p90/max)="
-        f"{_fmt_num(s['n_steps_median'])}/"
-        f"{_fmt_num(s['n_steps_p90'])}/"
-        f"{_fmt_int(s['n_steps_max'])}, "
-        f"r_hat_max={_fmt_num(s['r_hat_max'])}, "
-        f"ess_bulk_min={_fmt_num(s['ess_bulk_min'])}, "
-        f"ess_tail_min={_fmt_num(s['ess_tail_min'])}"
-    )
-
-
 def run_numpyro_model_nuts(
     model_fn: Callable[..., Any],
     *,

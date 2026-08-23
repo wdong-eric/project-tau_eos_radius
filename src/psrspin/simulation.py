@@ -22,9 +22,6 @@ class HybridResidualSimulation:
 
     Attributes
     ----------
-    row_id
-        Canonical timing-row identifiers. Every row-aligned result below uses
-        this same positional order.
     residual_s
         Total simulated timing residual in seconds.
     physical_state_by_block
@@ -46,7 +43,6 @@ class HybridResidualSimulation:
     inferred from data.
     """
 
-    row_id: np.ndarray
     residual_s: np.ndarray
     physical_state_by_block: np.ndarray
     physical_residual_s: np.ndarray
@@ -55,63 +51,21 @@ class HybridResidualSimulation:
     latent_coefficients: np.ndarray
 
 
-def _draw_gaussian(rng: np.random.Generator, covariance, *, name: str) -> np.ndarray:
-    """Draw a zero-mean Gaussian while enforcing covariance semantics.
-
-    The covariance must be square and finite. Symmetry and positive
-    semidefiniteness are checked with a scale- and dimension-aware floating-point
-    tolerance. Only asymmetry and negative eigenvalues within that explicit
-    roundoff tolerance are symmetrized or projected to zero; larger violations
-    raise ``ValueError``. The eigendecomposition supports singular covariance
-    matrices, unlike a Cholesky-only draw.
-
-    Parameters
-    ----------
-    rng
-        NumPy random generator that owns the draw state.
-    covariance
-        Square covariance matrix. An empty ``(0, 0)`` matrix produces an empty
-        draw.
-    name
-        Scientific label included in validation errors.
-
-    Returns
-    -------
-    numpy.ndarray
-        One vector with length ``covariance.shape[0]``.
-
-    Examples
-    --------
-    A zero covariance gives a deterministic zero draw; no fallback variance is
-    substituted:
-
-    >>> draw = _draw_gaussian(
-    ...     np.random.default_rng(7), np.zeros((2, 2)), name="zero covariance"
-    ... )
-    >>> draw.shape, int(np.count_nonzero(draw))
-    ((2,), 0)
-    """
+def _draw_zero_mean_gaussian(
+    rng: np.random.Generator, covariance, *, name: str
+) -> np.ndarray:
+    """Draw a zero-mean Gaussian, delegating covariance checks to np.random.multivariate_normal."""
     covariance = np.asarray(covariance, dtype=np.float64)
-    if covariance.ndim != 2 or covariance.shape[0] != covariance.shape[1]:
-        raise ValueError(f"{name} must be a square matrix")
-    if not np.all(np.isfinite(covariance)):
-        raise ValueError(f"{name} must be finite")
-    if covariance.size == 0:
+    if covariance.shape == (0, 0):
         return np.empty(0, dtype=np.float64)
-
-    scale = max(float(np.max(np.abs(covariance))), np.finfo(np.float64).tiny)
-    tolerance = 64.0 * np.finfo(np.float64).eps * max(1, covariance.shape[0]) * scale
-    asymmetry = float(np.max(np.abs(covariance - covariance.T)))
-    if asymmetry > tolerance:
-        raise ValueError(f"{name} must be symmetric")
-
-    covariance = 0.5 * (covariance + covariance.T)
-    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-    if float(eigenvalues[0]) < -tolerance:
-        raise ValueError(f"{name} must be positive semidefinite")
-    # Only eigenvalues within the explicit roundoff bound reach this projection.
-    eigenvalues = np.where(eigenvalues < 0.0, 0.0, eigenvalues)
-    return eigenvectors @ (np.sqrt(eigenvalues) * rng.standard_normal(eigenvalues.size))
+    try:
+        return rng.multivariate_normal(
+            mean=np.zeros(covariance.shape[0], dtype=np.float64),
+            cov=covariance,
+            check_valid="raise",
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid covariance matrix for {name}: {exc}") from exc
 
 
 def simulate_hybrid_residuals(
@@ -120,7 +74,7 @@ def simulate_hybrid_residuals(
     *,
     seed: int,
 ) -> HybridResidualSimulation:
-    """Draw physical, linear-component, and measurement residuals by row ID.
+    """Draw physical, linear-component, and measurement residuals by row position.
 
     ``likelihood.prepare(parameters)`` fixes the block geometry and all model
     matrices. The simulator then performs three independent draws from one
@@ -153,8 +107,8 @@ def simulate_hybrid_residuals(
     Returns
     -------
     HybridResidualSimulation
-        Total and component residuals in ``measurement_block_layout.row_id``
-        order, together with physical states and latent coefficients.
+        Total and component residuals in the observation model's canonical
+        positional order, together with physical states and latent coefficients.
 
     Raises
     ------
@@ -162,21 +116,17 @@ def simulate_hybrid_residuals(
         If ``seed`` is not an integer.
     ValueError
         If the integer seed is invalid for ``numpy.random.default_rng``, ``P0``
-        is not exactly zero, ``x0`` is non-finite, or any sampled covariance
-        violates the finite, symmetry, or positive-semidefinite contracts
-        enforced by :func:`_draw_gaussian`.
+        is not exactly zero, ``x0`` is non-finite, or NumPy rejects a sampled
+        covariance.
 
     Examples
     --------
-    Schematic example -- constructing ``likelihood`` requires a validated
+    Schematic example -- constructing ``likelihood`` requires a canonical
     timing dataset and its physical and Discovery collaborators:
 
     .. code-block:: python
 
         simulation = simulate_hybrid_residuals(likelihood, theta, seed=314)
-        assert np.array_equal(
-            simulation.row_id, likelihood.measurement_block_layout.row_id
-        )
         np.testing.assert_allclose(
             simulation.residual_s,
             simulation.physical_residual_s
@@ -204,7 +154,7 @@ def simulate_hybrid_residuals(
     H = np.asarray(kf_inputs.H, dtype=np.float64)
     R = np.asarray(kf_inputs.R, dtype=np.float64)
     design_matrix = np.asarray(design_matrix, dtype=np.float64)
-    rows_by_block = likelihood.measurement_block_layout.row_indices_by_block
+    rows_by_block = likelihood.observation_model.row_indices_by_block
     n_blocks = len(rows_by_block)
     n_states = x0.size
     if P0.shape != (n_states, n_states) or not np.array_equal(P0, np.zeros_like(P0)):
@@ -212,15 +162,13 @@ def simulate_hybrid_residuals(
     if not np.all(np.isfinite(x0)):
         raise ValueError("KF input x0 must be finite")
 
-    n_rows = likelihood.measurement_block_layout.n_rows
+    n_rows = likelihood.observation_model.n_rows
 
     physical_states_by_block = np.empty((n_blocks, n_states), dtype=np.float64)
     physical_states_by_block[0] = x0
     for block in range(1, n_blocks):
-        process_noise = _draw_gaussian(
-            rng,
-            Q[block - 1],
-            name=f"process covariance for block {block}",
+        process_noise = _draw_zero_mean_gaussian(
+            rng, Q[block - 1], name=f"process covariance for block {block}"
         )
         physical_states_by_block[block] = (
             F[block - 1] @ physical_states_by_block[block - 1]
@@ -234,10 +182,8 @@ def simulate_hybrid_residuals(
     coefficient_covariance = likelihood.linear_model.evaluate_coefficient_covariance(
         linear_model_parameters
     )
-    coefficients = _draw_gaussian(
-        rng,
-        coefficient_covariance,
-        name="linear-model coefficient covariance",
+    coefficients = _draw_zero_mean_gaussian(
+        rng, coefficient_covariance, name="linear-model coefficient covariance"
     )
 
     physical_residual = np.empty(n_rows, dtype=np.float64)
@@ -247,7 +193,7 @@ def simulate_hybrid_residuals(
         size = rows.size
         physical_residual[rows] = H[block, :size] @ physical_states_by_block[block]
         linear_component[rows] = design_matrix[block, :size] @ coefficients
-        measurement_noise[rows] = _draw_gaussian(
+        measurement_noise[rows] = _draw_zero_mean_gaussian(
             rng,
             R[block, :size, :size],
             name=f"measurement covariance for block {block}",
@@ -255,7 +201,6 @@ def simulate_hybrid_residuals(
 
     residual = physical_residual + linear_component + measurement_noise
     return HybridResidualSimulation(
-        row_id=likelihood.measurement_block_layout.row_id,
         residual_s=residual,
         physical_state_by_block=physical_states_by_block,
         physical_residual_s=physical_residual,

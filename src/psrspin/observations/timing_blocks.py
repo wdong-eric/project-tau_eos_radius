@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
-from operator import index as integer_index
+from collections.abc import Mapping
+from dataclasses import InitVar, dataclass, field
 from typing import Any
 
 import jax.numpy as jnp
@@ -13,7 +12,9 @@ import numpy as np
 from psrspin.adapters.discovery_measurement import (
     DiscoveryMeasurementAdapter,
     DiscoveryMeasurementEvaluation,
+    build_discovery_measurement_adapter,
 )
+from psrspin.parameters import ParameterDomain
 from psrspin.timing_dataset import TimingDataset
 
 PADDED_VARIANCE_S2 = 1.0
@@ -102,57 +103,6 @@ def _stable_groups(labels: np.ndarray) -> tuple[np.ndarray, ...]:
 
 
 @dataclass(frozen=True)
-class _PaddedCovarianceBlocks(Sequence[Any]):
-    """Expose realized covariance blocks without slicing them during tracing."""
-
-    padded: Any
-    obs_dim_by_epoch: np.ndarray
-
-    def __len__(self) -> int:
-        """Return the number of physical measurement blocks.
-
-        Examples
-        --------
-        >>> blocks = _PaddedCovarianceBlocks(
-        ...     np.zeros((2, 2, 2)), np.array([2, 1])
-        ... )
-        >>> len(blocks)
-        2
-        """
-        return self.obs_dim_by_epoch.size
-
-    def __getitem__(self, block: int | slice) -> Any:
-        """Return one realized covariance, or a tuple selected by a slice.
-
-        Only the leading ``obs_dim_by_epoch[block]`` square is realized; the
-        fixed-width padding is excluded.
-
-        Examples
-        --------
-        >>> padded = np.array(
-        ...     [
-        ...         [[2.0, 0.5], [0.5, 3.0]],
-        ...         [[4.0, 0.0], [0.0, PADDED_VARIANCE_S2]],
-        ...     ]
-        ... )
-        >>> blocks = _PaddedCovarianceBlocks(padded, np.array([2, 1]))
-        >>> np.asarray(blocks[-1]).tolist()
-        [[4.0]]
-        >>> tuple(np.asarray(covariance).shape for covariance in blocks[:])
-        ((2, 2), (1, 1))
-        """
-        if isinstance(block, slice):
-            return tuple(self[index] for index in range(*block.indices(len(self))))
-        block = integer_index(block)
-        if block < 0:
-            block += len(self)
-        if not 0 <= block < len(self):
-            raise IndexError("measurement covariance block index out of range")
-        size = int(self.obs_dim_by_epoch[block])
-        return self.padded[block, :size, :size]
-
-
-@dataclass(frozen=True)
 class TimingMeasurementBlocks:
     """Evaluated full-``R_i`` observation blocks and their padded KF tensors.
 
@@ -163,7 +113,6 @@ class TimingMeasurementBlocks:
     Discovery global epoch.
     """
 
-    measurement_covariance_s2_by_block: Sequence[Any]
     y_padded: Any
     H_padded: Any
     R_padded: Any
@@ -175,21 +124,18 @@ class TimingMeasurementBlockLayout:
     """Parameter-independent grouping of row-aligned timing data.
 
     ``row_indices_by_block`` and ``_padded_row_index`` contain zero-based
-    positions in the row-aligned dataset arrays. They are distinct from
-    ``row_id``, which retains the ordered scientific row identities used for
-    alignment checks.
+    positions in the canonical row-aligned dataset arrays.
     """
 
     row_indices_by_block: tuple[np.ndarray, ...]
     state_time_s: np.ndarray
     max_state_time_span_s: np.ndarray
     max_unaveraged_ssb_span_s: np.ndarray
-    residual_s_by_block: tuple[np.ndarray, ...]
-    omega_ref_rad_s_by_block: tuple[np.ndarray, ...]
     ecorr_local_supports_by_block: tuple[tuple[np.ndarray, ...], ...]
     ecorr_coefficient_indices_by_block: tuple[np.ndarray, ...]
-    row_id: np.ndarray
     n_rows: int
+    residual_s: InitVar[np.ndarray]
+    omega_ref_rad_s: InitVar[float]
     _padded_row_index: np.ndarray = field(init=False, repr=False, compare=False)
     _padded_row_mask: np.ndarray = field(init=False, repr=False, compare=False)
     _padded_residual_s: np.ndarray = field(init=False, repr=False, compare=False)
@@ -204,15 +150,15 @@ class TimingMeasurementBlockLayout:
     )
     _obs_dim_by_epoch: np.ndarray = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(
+        self, residual_s: np.ndarray, omega_ref_rad_s: float
+    ) -> None:
         """Precompute fixed-width gathers, masks, and phase responses.
 
         Examples
         --------
-        If the row-aligned arrays have ``row_id = [42, 7, 99]`` while the
-        physical blocks contain array positions ``[0, 2]`` and ``[1]``, the
-        first block contains scientific row identities ``[42, 99]``. The
-        maximum block width is two and the static packing begins as
+        If the physical blocks contain array positions ``[0, 2]`` and ``[1]``,
+        the maximum block width is two and the static packing begins as
 
         .. code-block:: text
 
@@ -255,10 +201,8 @@ class TimingMeasurementBlockLayout:
         for block, rows in enumerate(self.row_indices_by_block):
             padded_index[block, : rows.size] = rows
             padded_mask[block, : rows.size] = True
-            padded_residual[block, : rows.size] = self.residual_s_by_block[block]
-            padded_phase_response[block, : rows.size] = (
-                -1.0 / self.omega_ref_rad_s_by_block[block]
-            )
+            padded_residual[block, : rows.size] = residual_s[rows]
+            padded_phase_response[block, : rows.size] = -1.0 / omega_ref_rad_s
             for support, coefficient in zip(
                 self.ecorr_local_supports_by_block[block],
                 self.ecorr_coefficient_indices_by_block[block],
@@ -350,11 +294,6 @@ class TimingMeasurementBlockLayout:
         final channel of block 1 is inert padding because its realized
         dimension is one.
         """
-        if not np.array_equal(measurement_evaluation.row_id, self.row_id):
-            raise ValueError(
-                "Discovery measurement evaluation and block layout row orders differ"
-            )
-
         diagonal = measurement_evaluation.diagonal_variance_s2
         coefficient_variance = measurement_evaluation.ecorr_coefficient_variance_s2
         padded_index = jnp.asarray(self._padded_row_index)
@@ -374,10 +313,7 @@ class TimingMeasurementBlockLayout:
         y = jnp.asarray(self._padded_residual_s)
         phase_column = jnp.arange(n_states) == 0
         H = jnp.asarray(self._padded_phase_response_s_rad)[..., None] * phase_column
-        block_covariances = _PaddedCovarianceBlocks(R, self._obs_dim_by_epoch)
-
         return TimingMeasurementBlocks(
-            measurement_covariance_s2_by_block=block_covariances,
             y_padded=y,
             H_padded=H,
             R_padded=R,
@@ -425,11 +361,6 @@ class TimingMeasurementBlockLayout:
             raise ValueError("Measurement block dimensions differ from the layout")
 
         n_blocks, max_rows = self._padded_row_index.shape
-        if len(measurement_blocks.measurement_covariance_s2_by_block) != n_blocks:
-            raise ValueError(
-                "Measurement covariance block count differs from the layout"
-            )
-
         padded_R = np.asarray(measurement_blocks.R_padded, dtype=np.float64)
         padded_y = np.asarray(measurement_blocks.y_padded, dtype=np.float64)
         padded_H = np.asarray(measurement_blocks.H_padded, dtype=np.float64)
@@ -455,8 +386,8 @@ class TimingMeasurementBlockLayout:
                 self.ecorr_coefficient_indices_by_block,
             )
         ):
-            covariance = measurement_blocks.measurement_covariance_s2_by_block[block]
-            covariance = np.asarray(covariance, dtype=np.float64)
+            size = int(expected_obs_dim[block])
+            covariance = padded_R[block, :size, :size]
             expected = np.diag(diagonal[rows])
             for local_support, coefficient_index in zip(
                 local_supports, coefficient_indices
@@ -471,7 +402,6 @@ class TimingMeasurementBlockLayout:
             expected_padded = PADDED_VARIANCE_S2 * np.eye(
                 max_rows, dtype=np.float64
             )
-            size = int(expected_obs_dim[block])
             expected_padded[:size, :size] = expected
             if not np.array_equal(padded_R[block], expected_padded):
                 raise ValueError(
@@ -482,6 +412,71 @@ class TimingMeasurementBlockLayout:
                 padded_H[block, size:] != 0
             ):
                 raise ValueError("Padded residual and response channels are not inert")
+
+
+@dataclass(frozen=True, eq=False)
+class TimingObservationModel:
+    """Canonical timing-observation interface used by the hybrid likelihood.
+
+    The facade owns Discovery's measurement-noise adapter together with the
+    corresponding fixed block layout.  Keeping that composition private gives
+    downstream scientific code one observation object without removing the
+    lower-level stages used by dense-oracle and grouping diagnostics.
+    """
+
+    _measurement_adapter: DiscoveryMeasurementAdapter = field(
+        repr=False, compare=False
+    )
+    _block_layout: TimingMeasurementBlockLayout = field(repr=False, compare=False)
+
+    @property
+    def parameter_names(self) -> tuple[str, ...]:
+        """Return the exact Discovery-owned measurement parameter names."""
+        return self._measurement_adapter.parameter_names
+
+    @property
+    def parameter_domains(self) -> dict[str, ParameterDomain]:
+        """Return implementation-required domains for measurement parameters."""
+        return self._measurement_adapter.parameter_domains
+
+    @property
+    def state_time_s(self) -> np.ndarray:
+        """Return the representative physical-state time of each block."""
+        return self._block_layout.state_time_s
+
+    @property
+    def row_indices_by_block(self) -> tuple[np.ndarray, ...]:
+        """Return dataset row positions grouped into physical blocks."""
+        return self._block_layout.row_indices_by_block
+
+    @property
+    def n_rows(self) -> int:
+        """Return the number of realized timing rows."""
+        return self._block_layout.n_rows
+
+    @property
+    def max_state_time_span_s(self) -> np.ndarray:
+        """Return the maximum state-clock span within each block."""
+        return self._block_layout.max_state_time_span_s
+
+    @property
+    def max_unaveraged_ssb_span_s(self) -> np.ndarray:
+        """Return the maximum unaveraged SSB-clock span within each block."""
+        return self._block_layout.max_unaveraged_ssb_span_s
+
+    def evaluate(
+        self, parameters: Mapping[str, Any], *, n_states: int
+    ) -> TimingMeasurementBlocks:
+        """Evaluate Discovery noise and assemble the corresponding KF blocks."""
+        measurement_evaluation = self._measurement_adapter.evaluate(parameters)
+        return self._block_layout.evaluate(
+            measurement_evaluation,
+            n_states=n_states,
+        )
+
+    def pad_row_responses(self, flat_responses: Any):
+        """Pack row-aligned responses into this model's padded block geometry."""
+        return self._block_layout.pad_row_responses(flat_responses)
 
 
 def build_timing_measurement_block_layout(
@@ -526,10 +521,9 @@ def build_timing_measurement_block_layout(
     ssb_time = dataset.ssb_toa_s
     uncertainty = dataset.nominal_uncertainty_s
     omega = dataset.omega_ref_rad_s
-    row_id = dataset.row_id
     n_rows = dataset.n_rows
-    if not np.array_equal(row_id, measurement_adapter.row_id):
-        raise ValueError("TimingDataset and Discovery adapter row orders differ")
+    if n_rows != measurement_adapter.n_rows:
+        raise ValueError("TimingDataset and Discovery adapter row counts differ")
     discovery_toas = measurement_adapter.discovery_quantization_toa_s
     ecorr_supports = measurement_adapter.ecorr_support_rows
 
@@ -599,14 +593,35 @@ def build_timing_measurement_block_layout(
         state_time_s=weighted_times,
         max_state_time_span_s=state_spans,
         max_unaveraged_ssb_span_s=ssb_spans,
-        residual_s_by_block=tuple(residual[rows] for rows in components),
-        omega_ref_rad_s_by_block=tuple(omega[rows] for rows in components),
         ecorr_local_supports_by_block=tuple(
             tuple(supports) for supports in local_supports
         ),
         ecorr_coefficient_indices_by_block=tuple(
             np.asarray(indices, dtype=np.int64) for indices in coefficient_indices
         ),
-        row_id=row_id,
         n_rows=n_rows,
+        residual_s=residual,
+        omega_ref_rad_s=omega,
+    )
+
+
+def build_timing_observation_model(dataset: TimingDataset) -> TimingObservationModel:
+    """Build the canonical Discovery measurement and timing-block composition.
+
+    Parameters
+    ----------
+    dataset
+        Canonical row-aligned timing data.
+
+    Returns
+    -------
+    TimingObservationModel
+        One observation collaborator owning measurement parameters, grouping,
+        covariance assembly, and response padding.
+    """
+    measurement_adapter = build_discovery_measurement_adapter(dataset)
+    block_layout = build_timing_measurement_block_layout(dataset, measurement_adapter)
+    return TimingObservationModel(
+        _measurement_adapter=measurement_adapter,
+        _block_layout=block_layout,
     )

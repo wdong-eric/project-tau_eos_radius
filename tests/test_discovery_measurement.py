@@ -10,6 +10,11 @@ from psrspin.observations.timing_blocks import (
     PADDED_VARIANCE_S2,
     build_timing_measurement_block_layout,
 )
+from psrspin.reference import (
+    materialize_ecorr_support_matrix_oracle,
+    materialize_flat_covariance_oracle,
+    validate_discovery_measurement_covariance,
+)
 from psrspin.statespace import KalmanFilterStandard, PreparedKFInputs
 from psrspin.timing_dataset import TimingDataset
 
@@ -23,12 +28,11 @@ def _dataset(**overrides) -> TimingDataset:
         "nominal_uncertainty_s": np.array([1.0, 2.0, 3.0, 4.0, 5.0]) * 1.0e-6,
         "frequency_mhz": np.array([700.0, 800.0, 900.0, 1000.0, 1100.0]),
         "backend_flags": np.array(["A", "A", "B", "A", "B"]),
-        "omega_ref_rad_s": np.full(5, 100.0),
+        "omega_ref_rad_s": 100.0,
         "sky_position_icrs": np.array([1.0, 0.0, 0.0]),
     }
     values.update(overrides)
     n_rows = np.asarray(values["residual_s"]).size
-    values.setdefault("row_id", np.arange(n_rows, dtype=np.int64))
     values.setdefault(
         "site_toa_mjd",
         np.longdouble("60000")
@@ -42,10 +46,6 @@ def _dataset(**overrides) -> TimingDataset:
         timing_design_matrix=np.empty((n_rows, 0)),
         timing_design_labels=(),
         timing_design_units=(),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "unit-test"),),
     )
 
 
@@ -116,9 +116,9 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons():
     dataset = _dataset()
     adapter = build_discovery_measurement_adapter(dataset)
     result = adapter.evaluate(_parameters(adapter))
-    adapter.validate_evaluation(result)
-    flat_covariance = adapter.materialize_flat_covariance_oracle(result)
-    support_matrix_oracle = adapter.materialize_ecorr_support_matrix_oracle()
+    validate_discovery_measurement_covariance(adapter, result)
+    flat_covariance = materialize_flat_covariance_oracle(adapter, result)
+    support_matrix_oracle = materialize_ecorr_support_matrix_oracle(adapter)
 
     sigma2 = dataset.nominal_uncertainty_s**2
     expected_diagonal = np.array(
@@ -280,9 +280,8 @@ def test_mixed_backend_rows_share_physical_block_and_use_weighted_state_time():
     np.testing.assert_allclose(
         layout.max_unaveraged_ssb_span_s, [0.3, 0.0, 0.0]
     )
-    np.testing.assert_array_equal(
-        layout.omega_ref_rad_s_by_block[0], [100.0, 100.0, 100.0]
-    )
+    assert "residual_s_by_block" not in vars(layout)
+    assert "omega_ref_rad_s_by_block" not in vars(layout)
     local_supports = [
         [support.tolist() for support in supports]
         for supports in layout.ecorr_local_supports_by_block
@@ -308,7 +307,7 @@ def test_ecorr_support_transitively_bridges_global_discovery_epochs():
         nominal_uncertainty_s=np.array([1.0, 2.0, 1.0, 1.0]) * 1.0e-6,
         frequency_mhz=np.full(4, 1400.0),
         backend_flags=np.array(["B", "A", "A", "B"]),
-        omega_ref_rad_s=np.full(4, 100.0),
+        omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(dataset)
     layout = build_timing_measurement_block_layout(dataset, adapter)
@@ -338,7 +337,7 @@ def test_equal_weighted_state_times_are_rejected():
         nominal_uncertainty_s=np.full(3, 1.0e-6),
         frequency_mhz=np.full(3, 1400.0),
         backend_flags=np.repeat("A", 3),
-        omega_ref_rad_s=np.full(3, 100.0),
+        omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(dataset)
 
@@ -354,7 +353,7 @@ def test_weighted_state_time_and_span_diagnostics_use_their_declared_clocks():
         nominal_uncertainty_s=np.full(3, 1.0e-6),
         frequency_mhz=np.full(3, 1400.0),
         backend_flags=np.repeat("A", 3),
-        omega_ref_rad_s=np.full(3, 100.0),
+        omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(dataset)
     layout = build_timing_measurement_block_layout(dataset, adapter)
@@ -375,7 +374,7 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
         nominal_uncertainty_s=np.full(n_rows, 1.0e-6),
         frequency_mhz=np.full(n_rows, 1400.0),
         backend_flags=np.repeat("A", n_rows),
-        omega_ref_rad_s=np.full(n_rows, 100.0),
+        omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(dataset)
     layout = build_timing_measurement_block_layout(dataset, adapter)
@@ -399,25 +398,26 @@ def test_blocks_equal_flat_oracle_and_padding_is_inert():
     dataset = _dataset()
     adapter = build_discovery_measurement_adapter(dataset)
     result = adapter.evaluate(_parameters(adapter))
-    adapter.validate_evaluation(result)
-    flat_covariance = adapter.materialize_flat_covariance_oracle(result)
+    validate_discovery_measurement_covariance(adapter, result)
+    flat_covariance = materialize_flat_covariance_oracle(adapter, result)
     layout = build_timing_measurement_block_layout(dataset, adapter)
     measurement_blocks = layout.evaluate(result, n_states=3)
     layout.validate_evaluation(measurement_blocks, result)
 
-    for rows, covariance in zip(
-        layout.row_indices_by_block,
-        measurement_blocks.measurement_covariance_s2_by_block,
-    ):
-        covariance = np.asarray(covariance)
+    for block, rows in enumerate(layout.row_indices_by_block):
+        size = rows.size
+        covariance = np.asarray(measurement_blocks.R_padded)[
+            block, :size, :size
+        ]
         np.testing.assert_array_equal(
             covariance, np.asarray(flat_covariance)[np.ix_(rows, rows)]
         )
+    assert not hasattr(measurement_blocks, "measurement_covariance_s2_by_block")
 
     np.testing.assert_array_equal(measurement_blocks.obs_dim_by_epoch, [3, 1, 1])
     np.testing.assert_allclose(
         measurement_blocks.H_padded[0, :, 0],
-        -1.0 / dataset.omega_ref_rad_s[:3],
+        -1.0 / dataset.omega_ref_rad_s,
     )
     np.testing.assert_array_equal(measurement_blocks.H_padded[:, :, 1:], 0.0)
     np.testing.assert_array_equal(measurement_blocks.R_padded[1, 0, 1:], 0.0)
@@ -452,7 +452,6 @@ def test_layout_validation_rejects_truncated_block_outputs():
     measurement_blocks = layout.evaluate(result, n_states=3)
     truncated = replace(
         measurement_blocks,
-        measurement_covariance_s2_by_block=(),
         y_padded=measurement_blocks.y_padded[:0],
         H_padded=measurement_blocks.H_padded[:0],
         R_padded=measurement_blocks.R_padded[:0],
@@ -463,19 +462,14 @@ def test_layout_validation_rejects_truncated_block_outputs():
         layout.validate_evaluation(truncated, result)
 
 
-def test_ordered_row_ids_must_match():
+def test_dataset_and_adapter_row_counts_must_match_at_layout_construction():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
-    parameters = _parameters(adapter)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
-    reordered_row_id = np.array([1, 0, 2, 3, 4], dtype=np.int64)
-    bad_result = replace(adapter.evaluate(parameters), row_id=reordered_row_id)
-    with pytest.raises(ValueError, match="row orders differ"):
-        layout.evaluate(bad_result, n_states=3)
-    with pytest.raises(ValueError, match="row orders differ"):
-        build_timing_measurement_block_layout(
-            _dataset(row_id=reordered_row_id), adapter
-        )
+    adapter = replace(
+        build_discovery_measurement_adapter(dataset),
+        discovery_quantization_toa_s=np.arange(dataset.n_rows - 1),
+    )
+    with pytest.raises(ValueError, match="row counts differ"):
+        build_timing_measurement_block_layout(dataset, adapter)
 
 
 def test_sampled_measurement_parameters_remain_jax_differentiable():

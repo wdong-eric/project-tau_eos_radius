@@ -9,17 +9,14 @@ from psrspin.adapters.discovery_linear_model import (
     TimingPrior,
     build_discovery_linear_model,
 )
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
 from psrspin.likelihood import HybridLikelihood
-from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
+from psrspin.observations import build_timing_observation_model
 from psrspin.simulation import simulate_hybrid_residuals
 from psrspin.statespace import PreparedKFInputs, TwoComponentTimingModel
 from psrspin.timing_dataset import TimingDataset
 
 
 def _dataset() -> TimingDataset:
-    # Preserve the original row identities while satisfying TimingDataset's
-    # canonical chronological state-time order.
     row_order = np.array([1, 2, 3, 0], dtype=np.int64)
     times = np.array([20.0, 0.0, 0.2, 10.0], dtype=np.float64)[row_order]
     uncertainty_s = np.array([1.0, 1.5, 2.0, 1.2]) * 1.0e-5
@@ -37,25 +34,17 @@ def _dataset() -> TimingDataset:
         nominal_uncertainty_s=uncertainty_s[row_order],
         frequency_mhz=frequency_mhz[row_order],
         backend_flags=np.full(times.size, "A"),
-        omega_ref_rad_s=np.full(times.size, 100.0),
+        omega_ref_rad_s=100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=timing_design_matrix[row_order],
         timing_design_labels=("PX",),
         timing_design_units=("mas",),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=row_order,
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "unit-test"),),
     )
 
 
 def _likelihood_and_parameters():
     dataset = _dataset()
-    measurement_noise_model = build_discovery_measurement_adapter(dataset)
-    measurement_block_layout = build_timing_measurement_block_layout(
-        dataset, measurement_noise_model
-    )
+    observation_model = build_timing_observation_model(dataset)
     linear_model = build_discovery_linear_model(
         dataset,
         n_dm_fourier_modes=0,
@@ -68,9 +57,8 @@ def _likelihood_and_parameters():
         ),
     )
     likelihood = HybridLikelihood(
-        TwoComponentTimingModel.for_hybrid(measurement_block_layout.state_time_s),
-        measurement_noise_model,
-        measurement_block_layout,
+        TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
+        observation_model,
         linear_model,
     )
     parameters = {
@@ -84,7 +72,7 @@ def _likelihood_and_parameters():
         "delta_omgc_0": 0.0,
         "delta_lag_0": 1.0e-3,
     }
-    for name in measurement_noise_model.parameter_names:
+    for name in observation_model.parameter_names:
         if name.endswith("_efac"):
             parameters[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
@@ -94,14 +82,11 @@ def _likelihood_and_parameters():
     return likelihood, parameters
 
 
-def test_canonical_simulator_uses_hybrid_components_and_original_row_order():
+def test_canonical_simulator_uses_hybrid_components_and_positional_row_order():
     likelihood, parameters = _likelihood_and_parameters()
     simulation = simulate_hybrid_residuals(likelihood, parameters, seed=314)
     kf_inputs, design_matrix = likelihood.prepare(parameters)
 
-    np.testing.assert_array_equal(
-        simulation.row_id, likelihood.measurement_block_layout.row_id
-    )
     assert simulation.residual_s.shape == (4,)
     assert simulation.physical_state_by_block.shape == (3, 3)
     assert simulation.latent_coefficients.shape == (1,)
@@ -116,9 +101,7 @@ def test_canonical_simulator_uses_hybrid_components_and_original_row_order():
             simulation.physical_state_by_block[block], expected
         )
 
-    for block, rows in enumerate(
-        likelihood.measurement_block_layout.row_indices_by_block
-    ):
+    for block, rows in enumerate(likelihood.observation_model.row_indices_by_block):
         size = rows.size
         np.testing.assert_allclose(
             simulation.physical_residual_s[rows],
@@ -136,7 +119,7 @@ def test_canonical_simulator_uses_hybrid_components_and_original_row_order():
         + simulation.measurement_noise_s,
     )
 
-    first_rows = likelihood.measurement_block_layout.row_indices_by_block[0]
+    first_rows = likelihood.observation_model.row_indices_by_block[0]
     first_phase = simulation.physical_state_by_block[0, 0]
     np.testing.assert_allclose(
         simulation.physical_residual_s[first_rows], -first_phase / 100.0
@@ -170,8 +153,7 @@ class _EmptyLinearModel:
 class _FakeLikelihood:
     linear_model_parameter_names = ()
     linear_model = _EmptyLinearModel()
-    measurement_block_layout = SimpleNamespace(
-        row_id=np.array([0, 1], dtype=np.int64),
+    observation_model = SimpleNamespace(
         row_indices_by_block=(np.array([0]), np.array([1])),
         n_rows=2,
     )
@@ -204,13 +186,13 @@ def _fake_kf_inputs():
         ({"P0": jnp.diag(jnp.array([1.0, 0.0]))}, "exact P0=0"),
         (
             {"Q": jnp.array([[[1.0, 1.0e-4], [0.0, 1.0]]])},
-            "must be symmetric",
+            "Invalid covariance matrix",
         ),
         (
             {"Q": jnp.array([[[-1.0, 0.0], [0.0, 1.0]]])},
-            "must be positive semidefinite",
+            "Invalid covariance matrix",
         ),
-        ({"R": jnp.array([[[np.nan]], [[1.0]]])}, "must be finite"),
+        ({"R": jnp.array([[[np.nan]], [[1.0]]])}, "Invalid covariance matrix"),
     ],
 )
 def test_canonical_simulator_rejects_invalid_covariances(replacement, message):

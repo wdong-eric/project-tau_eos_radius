@@ -1,6 +1,4 @@
 import math
-import os
-import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -13,6 +11,8 @@ import tensorflow_probability.substrates.jax as tfp
 from numpyro.handlers import reparam, seed, trace
 from numpyro.infer import Predictive
 from numpyro.infer.util import _guess_max_plate_nesting, _validate_model, log_density
+
+from psrspin._io import atomic_destination
 
 try:
     from jaxns import Model, Prior
@@ -41,7 +41,7 @@ except ImportError as exc:
 tfpd = tfp.distributions
 
 
-_CHECKPOINT_SCHEMA_VERSION = 2
+_CHECKPOINT_SCHEMA_VERSION = 3
 _TERMINATION_DLOGZ = 4
 
 
@@ -56,7 +56,6 @@ class NSCheckpointMetadata(NamedTuple):
     num_live_points: int
     max_samples: int
     num_devices: int
-    run_identity: str | None = None
 
 
 class NSCheckpoint(NamedTuple):
@@ -115,37 +114,13 @@ def _default_checkpoint_path(
 
 
 def _save_nested_checkpoint(checkpoint: NSCheckpoint, checkpoint_path: Path) -> None:
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        prefix=f".{checkpoint_path.name}.",
-        suffix=".tmp",
-        dir=checkpoint_path.parent,
-        delete=False,
-    ) as tmp_file:
-        tmp_path = Path(tmp_file.name)
-    try:
-        save_pytree(checkpoint, str(tmp_path))
-        os.replace(tmp_path, checkpoint_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with atomic_destination(checkpoint_path) as temporary:
+        save_pytree(checkpoint, str(temporary))
 
 
 def _save_nested_results(results: NestedSamplerResults, results_path: Path) -> None:
-    results_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        prefix=f".{results_path.stem}.",
-        suffix=".tmp.json",
-        dir=results_path.parent,
-        delete=False,
-    ) as tmp_file:
-        tmp_path = Path(tmp_file.name)
-    try:
-        save_results(results, str(tmp_path))
-        os.replace(tmp_path, results_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with atomic_destination(results_path) as temporary:
+        save_results(results, str(temporary))
 
 
 def load_nested_checkpoint(
@@ -170,7 +145,6 @@ def _build_checkpoint_metadata(
     num_live_points: int,
     max_samples: int,
     num_devices: int,
-    run_identity: str | None,
 ) -> NSCheckpointMetadata:
     constructor_config = dict(constructor_kwargs)
     constructor_config.pop("devices", None)
@@ -186,7 +160,6 @@ def _build_checkpoint_metadata(
         num_live_points=num_live_points,
         max_samples=max_samples,
         num_devices=num_devices,
-        run_identity=run_identity,
     )
 
 
@@ -238,14 +211,6 @@ def _validate_checkpoint(
         raise ValueError(
             "Incompatible checkpoint device count: "
             f"expected {expected.num_devices}, got {metadata.num_devices}."
-        )
-    if (
-        expected.run_identity is not None
-        and metadata.run_identity != expected.run_identity
-    ):
-        raise ValueError(
-            "Incompatible checkpoint run identity: "
-            f"expected {expected.run_identity!r}, got {metadata.run_identity!r}."
         )
 
 
@@ -400,7 +365,6 @@ def _run_resumable_nested_sampler(
     termination_kwargs: Mapping[str, Any],
     checkpoint_path: Path,
     checkpoint_every: int,
-    run_identity: str | None,
 ) -> tuple[NestedSamplerState, int, bool]:
     from jaxns.internals.maps import create_mesh
     from jaxns.internals.mixed_precision import mp_policy
@@ -431,7 +395,6 @@ def _run_resumable_nested_sampler(
         num_live_points=int(nested_sampler.num_live_points),
         max_samples=int(nested_sampler.max_samples),
         num_devices=len(nested_sampler.devices),
-        run_identity=run_identity,
     )
 
     resumed_from_checkpoint = False
@@ -598,7 +561,6 @@ def run_numpyro_model_nested(
     results_path: str | None = "ns_results.json",
     checkpoint_path: str | None = None,
     checkpoint_every: int = 250,
-    run_identity: str | None = None,
 ) -> az.InferenceData:
     """Run NumPyro's nested sampler on an existing NumPyro model."""
     numpyro.enable_x64()
@@ -646,7 +608,6 @@ def run_numpyro_model_nested(
         termination_kwargs=termination_kwargs,
         checkpoint_path=checkpoint_file,
         checkpoint_every=checkpoint_every,
-        run_identity=run_identity,
     )
     resolved_results_path = Path(results_path) if results_path is not None else None
     reuse_saved_results = (
@@ -716,8 +677,6 @@ def run_numpyro_model_nested(
     termination_reason = int(results.termination_reason)
     idata.attrs["termination_reason"] = termination_reason
     idata.attrs["converged"] = int(bool(termination_reason & _TERMINATION_DLOGZ))
-    if run_identity is not None:
-        idata.attrs["run_identity"] = run_identity
     return idata
 
 

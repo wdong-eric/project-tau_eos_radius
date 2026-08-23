@@ -8,7 +8,6 @@ schema_version = 1
 # an explicit pair; allow_reduced_precision acknowledges platforms whose
 # np.longdouble has only float64 precision.
 [input]
-kind = "pint"
 parfile = "path/to/source.par"
 timfile = "path/to/source.tim"
 ephem = "DE440"
@@ -18,8 +17,10 @@ planets = false
 backend_flag = "be"
 allow_reduced_precision = false
 
-# Discovery constructs diagonal EFAC/T2EQUAD variance and singleton-inclusive
-# ECORR supports. The runtime places both terms inside each KF measurement R_i.
+# These fixed literals document schema-v1 scientific conventions; they do not
+# select alternate implementations. Discovery constructs diagonal EFAC/T2EQUAD
+# variance and singleton-inclusive ECORR supports. The runtime places both terms
+# inside each KF measurement R_i.
 [measurement]
 equad_convention = "t2equad"
 ecorr_convention = "enterprise_false_singletons"

@@ -11,7 +11,6 @@ def _toml(*, parameter='"J1234+5678_A_efac"'):
 schema_version = 1
 
 [input]
-kind = "pint"
 parfile = "data/source.par"
 timfile = "data/source.tim"
 ephem = "builtin"
@@ -66,7 +65,6 @@ def test_toml_v1_preserves_exact_names_and_resolves_relative_paths(tmp_path):
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
     assert "J1234+5678_A_efac" in config.parameters
     assert config.parameter_specifications()["tau"].kind == "log_uniform"
-    assert len(config.fingerprint) == 64
 
     round_trip = RunConfig.model_validate(__import__("tomllib").loads(resolved_config_toml(config)))
     assert round_trip == config
@@ -86,14 +84,14 @@ def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
 
 
-def test_schema_rejects_removed_feather_input_kind():
+def test_schema_rejects_removed_input_kind_selector():
     payload = __import__("tomllib").loads(_toml())
     payload["input"] = {"kind": "feather", "path": "data/timing.feather"}
 
     with pytest.raises(ValidationError) as error:
         RunConfig.model_validate(payload)
 
-    assert error.value.errors()[0]["loc"] == ("input", "kind")
+    assert ("input", "kind") in {item["loc"] for item in error.value.errors()}
 
 
 def test_schema_rejects_wrong_version_unknown_keys_and_private_names(tmp_path):

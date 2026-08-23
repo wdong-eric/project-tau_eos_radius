@@ -11,6 +11,7 @@ from psrspin.adapters.discovery_linear_model import (
 )
 from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
 from psrspin.likelihood import HybridLikelihood
+from psrspin.observations import build_timing_observation_model
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
 from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
@@ -36,7 +37,7 @@ def _dataset() -> TimingDataset:
         * 1.0e-6,
         frequency_mhz=np.array([700.0, 900.0, 1200.0, 800.0, 1400.0, 1000.0]),
         backend_flags=np.array(["A", "A", "B", "A", "B", "B"]),
-        omega_ref_rad_s=np.full(6, 100.0),
+        omega_ref_rad_s=100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=np.column_stack(
             (
@@ -46,17 +47,12 @@ def _dataset() -> TimingDataset:
         ),
         timing_design_labels=("PX", "DMX_0001"),
         timing_design_units=("mas", "pc / cm3"),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=np.arange(ssb_time.size),
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "unit-test"),),
     )
 
 
-def _measurement_parameters(measurement_noise_model):
+def _measurement_parameters(observation_model):
     parameters = {}
-    for name in measurement_noise_model.parameter_names:
+    for name in observation_model.parameter_names:
         if name.endswith("_efac"):
             parameters[name] = 1.1
         elif name.endswith("_log10_t2equad"):
@@ -99,10 +95,7 @@ def _physical_parameters():
 @pytest.fixture
 def hybrid_case():
     dataset = _dataset()
-    measurement_noise_model = build_discovery_measurement_adapter(dataset)
-    measurement_block_layout = build_timing_measurement_block_layout(
-        dataset, measurement_noise_model
-    )
+    observation_model = build_timing_observation_model(dataset)
     linear_model = build_discovery_linear_model(
         dataset,
         n_dm_fourier_modes=1,
@@ -115,17 +108,16 @@ def hybrid_case():
         ),
     )
     likelihood = HybridLikelihood(
-        TwoComponentTimingModel.for_hybrid(measurement_block_layout.state_time_s),
-        measurement_noise_model,
-        measurement_block_layout,
+        TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
+        observation_model,
         linear_model,
     )
     parameters = {
         **_physical_parameters(),
-        **_measurement_parameters(measurement_noise_model),
+        **_measurement_parameters(observation_model),
         **_linear_model_parameters(linear_model),
     }
-    return likelihood, linear_model, measurement_block_layout, parameters
+    return likelihood, linear_model, observation_model, parameters
 
 
 def _dense_value(likelihood, linear_model, parameters):
@@ -139,8 +131,39 @@ def _dense_value(likelihood, linear_model, parameters):
     return dense_hybrid_loglike(kf_inputs, design_matrix, covariance)
 
 
+def test_observation_facade_matches_low_level_composition():
+    dataset = _dataset()
+    observation_model = build_timing_observation_model(dataset)
+    measurement_adapter = build_discovery_measurement_adapter(dataset)
+    block_layout = build_timing_measurement_block_layout(
+        dataset, measurement_adapter
+    )
+    parameters = _measurement_parameters(observation_model)
+
+    facade_blocks = observation_model.evaluate(parameters, n_states=3)
+    direct_blocks = block_layout.evaluate(
+        measurement_adapter.evaluate(parameters), n_states=3
+    )
+    np.testing.assert_array_equal(facade_blocks.y_padded, direct_blocks.y_padded)
+    np.testing.assert_array_equal(facade_blocks.H_padded, direct_blocks.H_padded)
+    np.testing.assert_array_equal(facade_blocks.R_padded, direct_blocks.R_padded)
+    np.testing.assert_array_equal(
+        facade_blocks.obs_dim_by_epoch, direct_blocks.obs_dim_by_epoch
+    )
+    assert observation_model.n_rows == block_layout.n_rows
+    np.testing.assert_array_equal(
+        observation_model.state_time_s, block_layout.state_time_s
+    )
+
+    responses = np.arange(dataset.n_rows * 2, dtype=np.float64).reshape(-1, 2)
+    np.testing.assert_array_equal(
+        observation_model.pad_row_responses(responses),
+        block_layout.pad_row_responses(responses),
+    )
+
+
 def test_hybrid_matches_dense_oracle_and_gradients(hybrid_case):
-    likelihood, linear_model, measurement_block_layout, parameters = hybrid_case
+    likelihood, linear_model, observation_model, parameters = hybrid_case
     kf_inputs, design_matrix = likelihood.prepare(parameters)
     linear_model_parameters = {
         name: parameters[name] for name in linear_model.parameter_names
@@ -157,7 +180,7 @@ def test_hybrid_matches_dense_oracle_and_gradients(hybrid_case):
     np.testing.assert_allclose(design_matrix[1, :2], flat_design_matrix[3:5])
     np.testing.assert_allclose(design_matrix[2, 0], flat_design_matrix[5])
     np.testing.assert_array_equal(design_matrix[1, 2], 0.0)
-    assert measurement_block_layout.row_indices_by_block[0].size == 3
+    assert observation_model.row_indices_by_block[0].size == 3
 
     production = likelihood(parameters)
     dense = _dense_value(likelihood, linear_model, parameters)
@@ -203,11 +226,11 @@ def test_hybrid_is_jittable_and_has_one_primal_scan(hybrid_case):
 
 
 def test_flat_responses_are_padded_with_one_gather(hybrid_case):
-    _, linear_model, measurement_block_layout, parameters = hybrid_case
+    _, linear_model, observation_model, parameters = hybrid_case
     linear_model_parameters = {
         name: parameters[name] for name in linear_model.parameter_names
     }
-    jaxpr = jax.make_jaxpr(measurement_block_layout.pad_row_responses)(
+    jaxpr = jax.make_jaxpr(observation_model.pad_row_responses)(
         linear_model.evaluate_design_matrix(linear_model_parameters)
     ).jaxpr
     primitives = [equation.primitive.name for equation in jaxpr.eqns]
@@ -234,10 +257,7 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing_design_labels=(),
         timing_design_units=(),
     )
-    measurement_noise_model = build_discovery_measurement_adapter(dataset)
-    measurement_block_layout = build_timing_measurement_block_layout(
-        dataset, measurement_noise_model
-    )
+    observation_model = build_timing_observation_model(dataset)
     linear_model = build_discovery_linear_model(
         dataset,
         n_dm_fourier_modes=0,
@@ -246,14 +266,13 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing_prior=None,
     )
     likelihood = HybridLikelihood(
-        TwoComponentTimingModel.for_hybrid(measurement_block_layout.state_time_s),
-        measurement_noise_model,
-        measurement_block_layout,
+        TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
+        observation_model,
         linear_model,
     )
     parameters = {
         **_physical_parameters(),
-        **_measurement_parameters(measurement_noise_model),
+        **_measurement_parameters(observation_model),
     }
     kf_inputs, design_matrix = likelihood.prepare(parameters)
     z, _, logdet = innovation_whiten(kf_inputs, design_matrix)

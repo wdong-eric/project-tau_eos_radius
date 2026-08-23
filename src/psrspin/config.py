@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import tomllib
 from pathlib import Path
 from typing import Annotated, Literal
@@ -33,7 +31,6 @@ class _StrictModel(BaseModel):
 
 
 class PintInputConfig(_StrictModel):
-    kind: Literal["pint"]
     parfile: Path
     timfile: Path
     ephem: StrictStr
@@ -55,6 +52,12 @@ class PintInputConfig(_StrictModel):
 
 
 class MeasurementConfig(_StrictModel):
+    """Record the fixed schema-v1 Discovery measurement conventions.
+
+    These literals are scientific declarations in the resolved configuration,
+    not selectors for alternate internal implementations.
+    """
+
     equad_convention: Literal["t2equad"]
     ecorr_convention: Literal["enterprise_false_singletons"]
 
@@ -195,9 +198,7 @@ class RunConfig(_StrictModel):
     @classmethod
     def validate_parameter_names(cls, value):
         invalid = [
-            name
-            for name in value
-            if not name.strip() or name.startswith("__psrspin_")
+            name for name in value if not name.strip() or name.startswith("__psrspin_")
         ]
         if invalid:
             raise ValueError(f"invalid public parameter names: {invalid}")
@@ -208,15 +209,6 @@ class RunConfig(_StrictModel):
             name: declaration.to_specification()
             for name, declaration in self.parameters.items()
         }
-
-    @property
-    def fingerprint(self) -> str:
-        payload = json.dumps(
-            self.model_dump(mode="json", exclude_none=True),
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
 
 
 def _resolved(path: Path, base_directory: Path) -> Path:

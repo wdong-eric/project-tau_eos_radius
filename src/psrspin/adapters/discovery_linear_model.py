@@ -79,7 +79,7 @@ class DiscoveryLinearModel:
     """
 
     parameter_names: tuple[str, ...]
-    row_id: np.ndarray
+    n_rows: int
     n_dm_fourier_modes: int
     n_chromatic_fourier_modes: int
     n_achromatic_robustness_fourier_modes: int
@@ -152,7 +152,7 @@ class DiscoveryLinearModel:
             else self._design_matrix
         )
         design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
-        expected_shape = (self.row_id.size, self.n_latent_coefficients)
+        expected_shape = (self.n_rows, self.n_latent_coefficients)
         if design_matrix.shape != expected_shape:
             raise ValueError(f"combined design matrix must have shape {expected_shape}")
         return design_matrix
@@ -320,7 +320,7 @@ def build_discovery_linear_model(
     ):
         return DiscoveryLinearModel(
             parameter_names=(),
-            row_id=dataset.row_id,
+            n_rows=dataset.n_rows,
             n_dm_fourier_modes=0,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
@@ -381,7 +381,7 @@ def build_discovery_linear_model(
     )
     return DiscoveryLinearModel(
         parameter_names=parameter_names,
-        row_id=dataset.row_id,
+        n_rows=dataset.n_rows,
         n_dm_fourier_modes=n_dm_fourier_modes,
         n_chromatic_fourier_modes=n_chromatic_fourier_modes,
         n_achromatic_robustness_fourier_modes=n_achromatic_robustness_fourier_modes,

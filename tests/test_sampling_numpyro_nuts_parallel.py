@@ -8,7 +8,6 @@ import pytest
 import xarray as xr
 
 from psrspin.sampling import (
-    format_nuts_diagnostics_summary,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
@@ -112,13 +111,6 @@ def test_summarize_nuts_diagnostics_handles_missing_stats():
     assert out["r_hat_max"] is None
     assert out["ess_bulk_min"] is None
     assert out["ess_tail_min"] is None
-    line = format_nuts_diagnostics_summary(az.InferenceData())
-    assert "accept_mean=NA" in line
-    assert "divergences=NA" in line
-    assert "n_steps(med/p90/max)=NA/NA/NA" in line
-    assert "r_hat_max=NA" in line
-    assert "ess_bulk_min=NA" in line
-    assert "ess_tail_min=NA" in line
 
 
 def test_summarize_nuts_diagnostics_reads_n_steps():
@@ -177,10 +169,6 @@ def test_summarize_nuts_diagnostics_reads_posterior_convergence():
         np.min(expected["ess_tail"].to_numpy())
     )
     assert out["acceptance_rate_mean"] is None
-    line = format_nuts_diagnostics_summary(idata)
-    assert "r_hat_max=NA" not in line
-    assert "ess_bulk_min=NA" not in line
-    assert "ess_tail_min=NA" not in line
 
 
 def test_summarize_nuts_diagnostics_one_chain_has_no_r_hat():

@@ -9,8 +9,10 @@ state-space formulation.
 2. Observational runs use PINT to evaluate `.par/.tim` once. Synthetic work
    constructs a `TimingDataset` and passes it directly to `assemble_runtime`.
    Sampling never calls PINT.
-3. Discovery supplies EFAC/T2EQUAD, singleton-inclusive ECORR, Fourier
-   responses, power-law coefficient covariances, and Woodbury algebra.
+3. `TimingObservationModel` combines Discovery EFAC/T2EQUAD and
+   singleton-inclusive ECORR with the parameter-independent timing-block
+   geometry. Discovery also supplies Fourier responses, power-law coefficient
+   covariances, and Woodbury algebra to the separate linear model.
 4. `TwoComponentTimingModel` or `OneComponentTimingModel` supplies only the
    physical state dynamics used by `HybridLikelihood`.
 5. One Kalman scan produces the whitened residual and combined whitened design
@@ -23,7 +25,7 @@ state-space formulation.
 PINT .par/.tim ---------> TimingDataset
 synthetic construction -> TimingDataset
 CONFIG.toml + TimingDataset
-  -> Discovery measurement blocks + marginalized linear components
+  -> TimingObservationModel + marginalized linear components
   -> physical 2C or 1C dynamics
   -> HybridLikelihood
   -> ParameterRegistry
@@ -32,17 +34,27 @@ CONFIG.toml + TimingDataset
 
 ## Public contracts
 
-- `psrspin.timing_dataset.TimingDataset`: validated, repository-owned timing
-  products with
-  exact ordered `row_id`, explicit SSB and pulse-emission clocks, units,
-  provenance, input hashes, and one derived dataset fingerprint.
+- `psrspin.timing_dataset.TimingDataset`: repository-owned timing products with
+  ordered arrays, explicit SSB and pulse-emission clocks, units, and one scalar
+  reference spin frequency. Its compact `validate()` method checks the
+  scientific contract at the dataset boundary; the PINT loader calls it once
+  before returning.
 - `psrspin.parameters.ParameterRegistry`: exact likelihood-coordinate names;
   no aliases, derived defaults, or hidden prior transforms.
-- `psrspin.likelihood.HybridLikelihood`: one JAX-float64 normalized likelihood.
+- `psrspin.observations.TimingObservationModel`: the one public owner of
+  Discovery measurement noise and timing-block geometry.
+- `psrspin.likelihood.HybridLikelihood`: one JAX-float64 normalized likelihood,
+  owning its observation, linear, and physical models.
+- `psrspin.runtime.RuntimeComponents`: the five top-level runtime products:
+  `config`, `dataset`, `likelihood`, `registry`, and `numpyro_model`. Scientific
+  collaborators are reached through `likelihood`, not duplicated here.
 - `psrspin.config.RunConfig`: strict schema v1 with unknown fields rejected.
+  Its fixed measurement-convention literals document the T2EQUAD and
+  singleton-inclusive `enterprise=False` ECORR choices in every resolved run;
+  they do not select alternate internal paths.
 - `psrspin.simulation.simulate_hybrid_residuals`: one fixed-linearization residual
   simulator using the assembled physical dynamics, Discovery measurement terms,
-  and marginalized linear components in dataset row-ID order.
+  and marginalized linear components in dataset array order.
 
 The physical two-component state is
 `(delta_phic, delta_omgc, delta_omgs)`. Its public parameters are `tau`, `lag`,
@@ -69,38 +81,27 @@ Scientific and sampler settings remain in the resolved TOML.
 Each run records:
 
 - `resolved_config.toml`
-- `run_metadata.json`
 - `samples.nc`
 - `sampler_diagnostics.json`
 - for jaxns, `ns_results.json`, `nested_checkpoint.json`, and `evidence.json`
 
-Observational runs additionally snapshot the configured `.par` file and every
-timing file recorded by PINT as exact bytes under `inputs/`. Timing-file
-`INCLUDE` paths retain their ordinary relative, non-symlink topology. Absolute
-`INCLUDE` paths and paths whose meaning depends on a symlink remain tied to the
-source tree because snapshot bytes are never rewritten; the canonical inputs
-currently use no `INCLUDE`. The snapshot is published atomically and has no
-separate manifest. In the persisted
-`resolved_config.toml`, the PINT input paths are relative to the output
-directory and `output.directory = "."`, so the file is an output-local replay
-recipe. `run_metadata.json` separately records the original resolved configured
-`.par` and `.tim` paths. Synthetic runs assembled from an in-memory
-`TimingDataset` do not create `inputs/`.
+Observational runs additionally copy the configured top-level `.par` and `.tim`
+files as exact bytes under `inputs/`. The current workflow does not use nested
+timing-file `INCLUDE` trees, so the runtime does not implement speculative tree
+discovery or path rewriting. In the persisted `resolved_config.toml`, the PINT
+input paths name those copies relative to the output directory and
+`output.directory = "."`, making it an output-local replay recipe. Synthetic
+runs assembled from an in-memory `TimingDataset` do not create `inputs/`.
 
-The v2 run identity binds the resolved inference configuration, dataset
-fingerprint, exact registry, installed software, pinned Discovery revision, and
-a hash of the `psrspin` Python sources. Existing nested results are reused only
-when that identity matches. A run-directory lock prevents concurrent writers,
-and final artifacts replace their destinations atomically. Nested evidence is
-marked complete only when jaxns reports the requested `dlogZ` termination
-criterion. The current configuration and dataset fingerprints include resolved
-input paths. Reloading the output-local replay recipe therefore creates a new
-run identity even when its snapshotted bytes are unchanged; it must use a new
-output directory and cannot resume the original checkpoint. Redesigning this
-path-sensitive identity is deferred while the fingerprint contract is under
-review. For the same reason, `run_metadata.json["config_fingerprint"]` and the
-NetCDF `psrspin_config_fingerprint` attribute identify the resolved launch
-configuration, not the rewritten output-local TOML beside them.
+An output directory is a trusted single-run workspace: the user must not point
+unrelated runs or concurrent writers at the same directory. The runtime does
+not add a lock, dataset fingerprint, or second resume-identity protocol around
+that convention. It enforces the pinned Discovery revision and logs that
+revision together with the main dataset and block dimensions. Final artifacts
+are published atomically. Jaxns retains its native checkpoint/results files and
+their schema-v3 sampler-compatibility checks; the checkpoint metadata contains
+no separate run identity. Nested evidence is marked complete only when jaxns
+reports the requested `dlogZ` termination criterion.
 
 ## State-space ownership
 
@@ -110,6 +111,8 @@ configuration, not the rewritten output-local TOML beside them.
   whitening.
 - `psrspin.statespace`: the stable facade for the complete state-space
   formulation, including its physical models and filtering operations.
+- `psrspin.observations`: the public timing-observation facade combining
+  Discovery measurement noise with timing-block geometry.
 - `psrspin.adapters`: the isolated PINT and pinned-Discovery boundaries.
 - `psrspin.sampling`: backend execution only; priors come from the registry.
 - `psrspin.simulation`: residual-space injection through the canonical assembled

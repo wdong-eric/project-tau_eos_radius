@@ -10,6 +10,10 @@ from psrspin.observations.timing_blocks import (
     PADDED_VARIANCE_S2,
     build_timing_measurement_block_layout,
 )
+from psrspin.reference import (
+    materialize_flat_covariance_oracle,
+    validate_discovery_measurement_covariance,
+)
 from psrspin.timing_dataset import TimingDataset
 
 
@@ -28,16 +32,11 @@ def _dataset(times_s, backend_flags) -> TimingDataset:
         nominal_uncertainty_s=np.linspace(1.0e-6, 2.0e-6, n_rows),
         frequency_mhz=np.linspace(700.0, 1400.0, n_rows),
         backend_flags=np.asarray(backend_flags),
-        omega_ref_rad_s=np.full(n_rows, 100.0),
+        omega_ref_rad_s=100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=np.empty((n_rows, 0)),
         timing_design_labels=(),
         timing_design_units=(),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=np.arange(n_rows, dtype=np.int64),
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "unit-test"),),
     )
 
 
@@ -59,7 +58,6 @@ def _evaluate_arrays(layout, diagonal, coefficient_variance):
     evaluation = DiscoveryMeasurementEvaluation(
         diagonal_variance_s2=diagonal,
         ecorr_coefficient_variance_s2=coefficient_variance,
-        row_id=layout.row_id,
     )
     measurement_blocks = layout.evaluate(evaluation, n_states=3)
     return (
@@ -88,15 +86,14 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
     layout = build_timing_measurement_block_layout(dataset, adapter)
     parameters = _measurement_parameters(adapter)
     evaluation = adapter.evaluate(parameters)
-    adapter.validate_evaluation(evaluation)
+    validate_discovery_measurement_covariance(adapter, evaluation)
     measurement_blocks = layout.evaluate(evaluation, n_states=4)
     layout.validate_evaluation(measurement_blocks, evaluation)
-    flat_oracle = adapter.materialize_flat_covariance_oracle(evaluation)
+    flat_oracle = materialize_flat_covariance_oracle(adapter, evaluation)
 
-    for rows, covariance in zip(
-        layout.row_indices_by_block,
-        measurement_blocks.measurement_covariance_s2_by_block,
-    ):
+    for block, rows in enumerate(layout.row_indices_by_block):
+        size = rows.size
+        covariance = measurement_blocks.R_padded[block, :size, :size]
         np.testing.assert_array_equal(
             covariance, np.asarray(flat_oracle)[np.ix_(rows, rows)]
         )
@@ -112,7 +109,7 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
 
     def explicit_oracle(log10_ecorr):
         varied = {**parameters, ecorr_name: log10_ecorr}
-        flat = adapter.materialize_flat_covariance_oracle(adapter.evaluate(varied))
+        flat = materialize_flat_covariance_oracle(adapter, adapter.evaluate(varied))
         n_blocks = len(layout.row_indices_by_block)
         max_rows = max(rows.size for rows in layout.row_indices_by_block)
         padded = jnp.zeros((n_blocks, max_rows, max_rows), dtype=jnp.float64)
@@ -130,6 +127,7 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
         rtol=1.0e-14,
         atol=0.0,
     )
+
 
 def test_layout_evaluation_uses_two_gathers_and_no_scatters():
     layout = _singleton_layout(16)

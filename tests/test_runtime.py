@@ -1,6 +1,6 @@
 import json
 import tomllib
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, fields, replace
 from pathlib import Path
 
 import arviz as az
@@ -46,7 +46,6 @@ def _config(**overrides):
     payload = {
         "schema_version": 1,
         "input": {
-            "kind": "pint",
             "parfile": PINT_DATA / "binary_bt.par",
             "timfile": PINT_DATA / "binary_bt.tim",
             "ephem": "builtin",
@@ -94,8 +93,8 @@ def runtime():
 
 def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     assert runtime.dataset.pulsar_name == "J1234+5678"
-    assert runtime.physical_model.N_STATES == 3
-    assert runtime.linear_model.timing_design_labels == ("A1",)
+    assert runtime.likelihood.physical_model.N_STATES == 3
+    assert runtime.likelihood.linear_model.timing_design_labels == ("A1",)
     assert runtime.registry.parameter_names == runtime.likelihood.parameter_names
     assert runtime.registry.sampled_names == ("tau",)
     assert runtime.likelihood.required_fixed_parameter_names == ("lag",)
@@ -107,6 +106,13 @@ def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
 
 
 def test_runtime_components_are_shallow_frozen_identity_objects(runtime):
+    assert tuple(field.name for field in fields(runtime)) == (
+        "config",
+        "dataset",
+        "likelihood",
+        "registry",
+        "numpyro_model",
+    )
     assert runtime != replace(runtime)
     with pytest.raises(FrozenInstanceError):
         runtime.dataset = runtime.dataset
@@ -233,20 +239,32 @@ def test_multichain_runtime_uses_chain_specific_default_initialization(
     assert "init_params" not in calls
 
 
-def test_nuts_runtime_persists_resolved_reproducible_artifacts(monkeypatch, tmp_path):
+def test_nuts_runtime_persists_resolved_config_and_outputs(
+    monkeypatch, tmp_path, caplog
+):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", _fake_nuts)
     runtime = build_runtime(_config(output={"directory": tmp_path / "run"}))
 
-    idata = run_configured_runtime(runtime, progress_bar=False)
+    with caplog.at_level("INFO", logger="psrspin.runtime"):
+        idata = run_configured_runtime(runtime, progress_bar=False)
     output = runtime.config.output.directory
 
     assert set(path.name for path in output.iterdir()) == {
         "inputs",
         "resolved_config.toml",
-        "run_metadata.json",
         "sampler_diagnostics.json",
         "samples.nc",
     }
+    assert set(path.name for path in (output / "inputs").iterdir()) == {
+        "binary_bt.par",
+        "binary_bt.tim",
+    }
+    assert "Discovery revision=e981c0c607f6d8563e8801f3ccf83cb14e557d12" in (
+        caplog.text
+    )
+    assert f"TOAs={runtime.dataset.n_rows}" in caplog.text
+    assert "measurement blocks=" in caplog.text
+    assert "maximum block spans:" in caplog.text
     persisted_config = tomllib.loads((output / "resolved_config.toml").read_text())
     assert persisted_config["input"]["parfile"] == "inputs/binary_bt.par"
     assert persisted_config["input"]["timfile"] == "inputs/binary_bt.tim"
@@ -265,45 +283,18 @@ def test_nuts_runtime_persists_resolved_reproducible_artifacts(monkeypatch, tmp_
     assert (output / "inputs/binary_bt.tim").read_bytes() == (
         runtime.config.input.timfile.read_bytes()
     )
-    metadata = json.loads((output / "run_metadata.json").read_text())
-    assert metadata["schema_version"] == 2
-    assert metadata["config_fingerprint"] == runtime.config.fingerprint
-    assert metadata["config_fingerprint"] != replay_config.fingerprint
-    assert metadata["source_input_paths"] == {
-        "parfile": str(runtime.config.input.parfile.resolve()),
-        "timfile": str(runtime.config.input.timfile.resolve()),
-    }
-    assert metadata["measurement_conventions"] == {
-        "block_state_time": (
-            "inverse_nominal_variance_weighted_mean_of_"
-            "row_pulse_emission_times"
-        ),
-        "ecorr": "enterprise_false_singletons",
-        "ecorr_dense_preprocessing": "discovery_transient_then_compact",
-        "equad": "t2equad",
-    }
-    assert metadata["runtime_software"]["discovery_revision"] == (
-        "e981c0c607f6d8563e8801f3ccf83cb14e557d12"
-    )
-    assert len(metadata["runtime_software"]["psrspin_source_sha256"]) == 64
-    assert metadata["parameters"][0]["owner"] == "physical"
-    expected_psrspin_attrs = {
-        "psrspin_run_identity": metadata["run_identity"],
-        "psrspin_config_fingerprint": runtime.config.fingerprint,
-        "psrspin_registry_fingerprint": runtime.registry.fingerprint,
-        "psrspin_dataset_fingerprint": runtime.dataset.dataset_fingerprint,
-    }
-    for name, expected in expected_psrspin_attrs.items():
-        assert idata.attrs[name] == expected
+    assert not any(name.startswith("psrspin_") for name in idata.attrs)
     reloaded = az.from_netcdf(output / "samples.nc")
-    for name, expected in expected_psrspin_attrs.items():
-        assert reloaded.attrs[name] == expected
+    assert not any(name.startswith("psrspin_") for name in reloaded.attrs)
 
     diagnostics = json.loads((output / "sampler_diagnostics.json").read_text())
     assert diagnostics["backend"] == "nuts"
     assert diagnostics["chain_method"] == "sequential"
     assert diagnostics["num_chains"] == 1
     assert diagnostics["divergence_count"] == 0
+
+    with pytest.raises(FileExistsError, match="NUTS samples already exist"):
+        run_configured_runtime(runtime, progress_bar=False)
 
 
 def test_inputless_runtime_has_no_pint_input_snapshot(monkeypatch, tmp_path, runtime):
@@ -316,16 +307,35 @@ def test_inputless_runtime_has_no_pint_input_snapshot(monkeypatch, tmp_path, run
 
     output = config.output.directory
     persisted_config = tomllib.loads((output / "resolved_config.toml").read_text())
-    metadata = json.loads((output / "run_metadata.json").read_text())
     assert "input" not in persisted_config
     assert persisted_config["output"]["directory"] == "."
     assert not (output / "inputs").exists()
-    assert "source_input_paths" not in metadata
 
 
-def test_changed_pint_source_is_not_snapshotted_after_loading(
-    monkeypatch, tmp_path
+def test_runtime_enforces_the_pinned_discovery_revision(
+    monkeypatch, tmp_path, runtime
 ):
+    class WrongDiscoveryDistribution:
+        @staticmethod
+        def read_text(name):
+            assert name == "direct_url.json"
+            return json.dumps({"vcs_info": {"commit_id": "wrong-revision"}})
+
+    output = tmp_path / "wrong-discovery"
+    configured = assemble_runtime(
+        _config(input=None, output={"directory": output}), runtime.dataset
+    )
+    monkeypatch.setattr(
+        "psrspin.runtime.distribution", lambda name: WrongDiscoveryDistribution()
+    )
+
+    with pytest.raises(RuntimeError, match="Discovery must be installed at"):
+        run_configured_runtime(configured, progress_bar=False)
+
+    assert list(output.iterdir()) == []
+
+
+def test_runtime_trusts_configured_pint_files_when_snapshotting(monkeypatch, tmp_path):
     parfile = tmp_path / "source.par"
     timfile = tmp_path / "source.tim"
     parfile.write_bytes((PINT_DATA / "binary_bt.par").read_bytes())
@@ -336,51 +346,11 @@ def test_changed_pint_source_is_not_snapshotted_after_loading(
     output = tmp_path / "changed-source"
     runtime = build_runtime(_config(input=source, output={"directory": output}))
     timfile.write_bytes(timfile.read_bytes() + b"\n")
-    sampler_called = False
-
-    def fake_nuts(*args, **kwargs):
-        nonlocal sampler_called
-        sampler_called = True
-
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fake_nuts)
-
-    with pytest.raises(ValueError, match="no longer matches the timing dataset"):
-        run_configured_runtime(runtime, progress_bar=False)
-
-    assert not sampler_called
-    assert list(output.iterdir()) == []
-
-
-def test_pint_input_snapshot_preserves_relative_include_tree(monkeypatch, tmp_path):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", _fake_nuts)
-    parfile = tmp_path / "source.par"
-    timing_directory = tmp_path / "timing"
-    included = timing_directory / "subdirectory/rows.tim"
-    timfile = timing_directory / "source.tim"
-    parfile.write_bytes((PINT_DATA / "binary_bt.par").read_bytes())
-    rows = (PINT_DATA / "binary_bt.tim").read_text().splitlines()[1:]
-    included.parent.mkdir(parents=True)
-    included.write_text("FORMAT 1\n" + "\n".join(rows) + "\n")
-    timfile.write_text("FORMAT 1\nINCLUDE subdirectory/rows.tim\n")
-    source = _config().input.model_copy(
-        update={"parfile": parfile, "timfile": timfile}
-    )
-    output = tmp_path / "included-run"
-    runtime = build_runtime(_config(input=source, output={"directory": output}))
 
     run_configured_runtime(runtime, progress_bar=False)
 
     assert (output / "inputs/source.tim").read_bytes() == timfile.read_bytes()
-    assert (output / "inputs/subdirectory/rows.tim").read_bytes() == (
-        included.read_bytes()
-    )
-    replay = load_run_config(output / "resolved_config.toml")
-    assert replay.input.timfile == (output / "inputs/source.tim").resolve()
-    replayed_dataset = load_timing_dataset(replay)
-    np.testing.assert_array_equal(replayed_dataset.row_id, runtime.dataset.row_id)
-    np.testing.assert_array_equal(
-        replayed_dataset.residual_s, runtime.dataset.residual_s
-    )
 
 
 def _jaxns_config(output):
@@ -400,7 +370,6 @@ def _jaxns_config(output):
 
 def _fake_jaxns(model_fn, **kwargs):
     assert model_fn._psrspin_sampled_param_names == ("tau",)
-    assert len(kwargs["run_identity"]) == 64
     Path(kwargs["results_path"]).write_text("raw")
     Path(kwargs["checkpoint_path"]).write_text("checkpoint")
     idata = az.from_dict(posterior={"tau": np.array([[9.0e4, 1.1e5]])})
@@ -420,7 +389,7 @@ def _fake_jaxns(model_fn, **kwargs):
     return idata
 
 
-def test_jaxns_runtime_preserves_evidence_and_rejects_stale_results(
+def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
@@ -438,17 +407,21 @@ def test_jaxns_runtime_preserves_evidence_and_rejects_stale_results(
     }
     assert (output / "ns_results.json").exists()
     assert (output / "nested_checkpoint.json").exists()
+    resolved_config = (output / "resolved_config.toml").read_text()
 
     parameters = dict(runtime.config.parameters)
     parameters["tau"] = runtime.config.parameters["tau"].model_copy(
         update={"high": 2.0e7}
     )
-    changed = build_runtime(runtime.config.model_copy(update={"parameters": parameters}))
-    with pytest.raises(ValueError, match="different run identity"):
-        run_configured_runtime(changed, progress_bar=False)
+    changed = build_runtime(
+        runtime.config.model_copy(update={"parameters": parameters})
+    )
+    run_configured_runtime(changed, progress_bar=False)
+
+    assert (output / "resolved_config.toml").read_text() == resolved_config
 
 
-def test_existing_pint_snapshot_is_verified_not_overwritten(monkeypatch, tmp_path):
+def test_existing_pint_snapshot_is_trusted_not_overwritten(monkeypatch, tmp_path):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
     output = tmp_path / "snapshot-reuse"
     runtime = build_runtime(_jaxns_config(output))
@@ -456,34 +429,12 @@ def test_existing_pint_snapshot_is_verified_not_overwritten(monkeypatch, tmp_pat
     snapshot = output / "inputs/binary_bt.tim"
     snapshot.write_bytes(b"locally changed\n")
 
-    with pytest.raises(ValueError, match="input snapshot has changed"):
-        run_configured_runtime(runtime, progress_bar=False)
+    run_configured_runtime(runtime, progress_bar=False)
 
     assert snapshot.read_bytes() == b"locally changed\n"
 
 
-def test_runtime_rejects_an_active_output_lock(monkeypatch, tmp_path):
-    output = tmp_path / "locked"
-    output.mkdir()
-    lock_path = output / ".psrspin-run.lock"
-    lock_path.write_text("pid=123\n")
-    sampler_called = False
-
-    def fake_nuts(*args, **kwargs):
-        nonlocal sampler_called
-        sampler_called = True
-
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fake_nuts)
-    runtime = build_runtime(_config(output={"directory": output}))
-
-    with pytest.raises(FileExistsError, match="locked by another run"):
-        run_configured_runtime(runtime, progress_bar=False)
-
-    assert not sampler_called
-    assert lock_path.read_text() == "pid=123\n"
-
-
-def test_runtime_removes_its_lock_when_sampling_raises(monkeypatch, tmp_path):
+def test_sampling_failure_leaves_only_first_run_inputs(monkeypatch, tmp_path):
     output = tmp_path / "failed-sampling"
 
     def fail_nuts(*args, **kwargs):
@@ -495,33 +446,11 @@ def test_runtime_removes_its_lock_when_sampling_raises(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="sampler failed"):
         run_configured_runtime(runtime, progress_bar=False)
 
-    assert not (output / ".psrspin-run.lock").exists()
-    assert not any(path.name.endswith(".tmp") for path in output.iterdir())
-
-
-def test_runtime_rejects_changed_in_memory_dataset_for_the_same_output(
-    monkeypatch, tmp_path, runtime
-):
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", _fake_nuts)
-    output = tmp_path / "dataset-mismatch"
-    config = _config(input=None, output={"directory": output})
-    baseline = assemble_runtime(config, runtime.dataset)
-    run_configured_runtime(baseline, progress_bar=False)
-
-    different_dataset = replace(
-        runtime.dataset,
-        residual_s=runtime.dataset.residual_s + 1.0e-9,
-    )
-    changed = assemble_runtime(config, different_dataset)
-    assert (
-        changed.dataset.dataset_fingerprint
-        != baseline.dataset.dataset_fingerprint
-    )
-
-    with pytest.raises(ValueError, match="different run identity"):
-        run_configured_runtime(changed, progress_bar=False)
-
-    assert not (output / ".psrspin-run.lock").exists()
+    assert set(path.name for path in output.iterdir()) == {
+        "inputs",
+        "resolved_config.toml",
+    }
+    assert not any(".tmp" in path.name for path in output.iterdir())
 
 
 def test_jaxns_nonconvergence_is_persisted_and_fails_clearly(
@@ -549,4 +478,3 @@ def test_jaxns_nonconvergence_is_persisted_and_fails_clearly(
     assert evidence["termination_reason"] == 2
     assert evidence["converged"] == 0
     assert (output / "samples.nc").exists()
-    assert not (output / ".psrspin-run.lock").exists()

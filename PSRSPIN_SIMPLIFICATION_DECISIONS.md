@@ -15,6 +15,30 @@ items remain here as implementation history rather than being deleted.
   declared parameters.
 - Remove repeated exact-parameter-set checks from trusted internal collaborators.
 
+### Fixed measurement-convention record
+
+**Status:** Retained on 2026-08-23.
+
+- Keep the fixed `equad_convention = "t2equad"` and
+  `ecorr_convention = "enterprise_false_singletons"` literals in every resolved
+  configuration as explicit scientific declarations.
+- They do not select alternate code paths. Their small amount of configuration
+  boilerplate is justified because it makes the run's measurement convention
+  visible without inspecting the adapter implementation.
+
+### Dead analysis and convenience APIs
+
+**Status:** Completed on 2026-08-23.
+
+- Remove the legacy `load_saved_idata()` path, which expected the retired
+  vector-valued `posterior.theta` representation; callers can use
+  `arviz.from_netcdf()` directly.
+- Remove the unused `idata_theta_to_2d()`,
+  `ParameterRegistry.draw_initial_values()`, and
+  `format_nuts_diagnostics_summary()` helpers with their tests and exports.
+- Retain `make_cornerplot()` and `summarize_nuts_diagnostics()`, which are used
+  by active runtime and recovery workflows.
+
 ### Standalone Kalman-filter API
 
 **Status:** Completed on 2026-08-18 by confirming and testing the retained API.
@@ -31,14 +55,13 @@ items remain here as implementation history rather than being deleted.
 
 ### Row alignment
 
-**Status:** Completed on 2026-08-18.
+**Status:** Superseded by the trusted canonical-array decision on 2026-08-23.
 
-- Use a dataset-local, read-only `int64` `row_id` array owned by
-  `TimingDataset`; this identity is the one deliberate array-immutability
-  exception.
-- Propagate row IDs unchanged and compare the complete ordered arrays directly at
-  component boundaries.
-- Remove `row_order_hash`; hashes are not part of in-memory row alignment.
+- The array positions in `TimingDataset` are the canonical row order. PINT
+  establishes that order once, and transformations retain or explicitly index
+  it.
+- Remove `row_id`, its downstream copies/comparisons, and row-order hashes. They
+  duplicated positional alignment without entering the likelihood.
 
 ### Marginalized linear-component terminology
 
@@ -236,7 +259,7 @@ Implemented renames are:
   its already validated fields directly.
 - Do not repeat row dimensionality, common-length, dtype, finiteness,
   positivity, backend-label, or sky-position checks owned by `TimingDataset`.
-- Do not silently strip backend labels or recast row IDs in the adapter.
+- Do not silently strip backend labels or reorder dataset rows in the adapter.
 - Trust the pinned Discovery implementation in general, while retaining the
   few cheap checks for semantics introduced at this boundary:
   - the translated Discovery clock is finite and remains more than one second
@@ -262,17 +285,15 @@ Discovery contracts needed before compacting or consuming those outputs.
 **Status:** Completed on 2026-08-18.
 
 - Use normal writable NumPy copies owned by the canonical dataset instead of
-  bytes-backed read-only arrays, except for the small `row_id` identity array.
+  bytes-backed read-only arrays.
 - Remove `_immutable*` and `_readonly*` helpers, manual
   `np.frombuffer(array.tobytes(), ...)` protection, and tests whose only purpose
   was to prove that arrays could not be made writable.
 - Copy external arrays where ownership, dtype, shape, or memory layout requires
   it; downstream typed collaborators trust the canonical object rather than
   copying it again.
-- Keep scientific validation, unit and shape checks, ordered `row_id`
-  comparisons, covariance checks, and tests for values and row ordering.
-- Derive `dataset_fingerprint` from current dataset content so ordinary array
-  mutation cannot leave a cached fingerprint stale.
+- Keep scientific validation, unit and shape checks, covariance checks, and
+  tests for values and transformation-owned row ordering.
 
 ### Timing-block validation ownership
 
@@ -318,9 +339,8 @@ Discovery contracts needed before compacting or consuming those outputs.
 
 **Status:** Completed on 2026-08-21.
 
-- Keep `row_indices_by_block` and `_padded_row_index` to avoid an otherwise
-  mechanical API rename, but document explicitly that they contain array
-  positions rather than the scientific identities stored in `row_id`.
+- Keep `row_indices_by_block` and `_padded_row_index`; they directly contain
+  canonical dataset array positions.
 - Keep the KF-facing `obs_dim_by_epoch` name, but document explicitly that each
   entry describes a final physical measurement block, which can join multiple
   Discovery global epochs through the union with backend-specific ECORR
@@ -340,7 +360,9 @@ Discovery contracts needed before compacting or consuming those outputs.
 - Require callers to pass `n_states` explicitly to `evaluate()`, without a
   default or a lossy integer coercion. The canonical likelihood supplies its
   physical model's integer `N_STATES` constant.
-- Retain `residual_s_by_block` and `omega_ref_rad_s_by_block` for now.
+- Retain `residual_s_by_block`. Store the fixed reference angular frequency once
+  as the `TimingDataset.omega_ref_rad_s` scalar instead of repeating it per row
+  or block.
 - Make the eager acceptance validator compare output cardinality and tensor
   shapes with the fixed layout, and compare each complete padded covariance
   with its realized diagonal-plus-ECORR block and identity padding. This catches
@@ -390,11 +412,9 @@ Discovery contracts needed before compacting or consuming those outputs.
 - At this migration stage, treat the identity change as an explicit schema
   break: new Feather datasets, run metadata, and benchmark artifacts received
   new schema versions and `psrspin` identifiers rather than silently relabelling
-  old files. The later canonical-input decision below removed active Feather
-  persistence entirely.
-- The active versions are run-metadata schema v2 and benchmark schema v3. The
-  scientific run-config schema remains v1 because neither the identity rename
-  nor the later removal of an unused input alternative changed model semantics.
+  old files. Later decisions removed active Feather persistence and run metadata;
+  those schemas now describe historical artifacts only.
+- Benchmark schema v3 and scientific run-config schema v1 remain active.
 - Rename the outer numerical namespace from `kalman/` to `statespace/`, while
   retaining precise algorithm names such as `KalmanFilterStandard` and
   `KFResult`. The later module-structure pass established `statespace` as the
@@ -409,7 +429,8 @@ Discovery contracts needed before compacting or consuming those outputs.
 **Status:** Completed on 2026-08-23.
 
 - Use `.par` and `.tim` files through PINT as the sole configured observational
-  input. Remove `FeatherInputConfig` and the Feather loading branch.
+  input. Remove `FeatherInputConfig`, the Feather loading branch, and the now
+  redundant `input.kind = "pint"` selector.
 - Allow `RunConfig.input` to be absent only for callers that already own an
   in-memory `TimingDataset`; those callers use `assemble_runtime(config,
   dataset)`. `load_timing_dataset()` and `build_runtime()` require configured
@@ -418,34 +439,32 @@ Discovery contracts needed before compacting or consuming those outputs.
   Feather schema, reader, writer, validation tests, runtime artifact checks, and
   direct `pyarrow` dependency. Exact replay without PINT is not a product
   requirement.
-- When an observational output is prepared, atomically snapshot the configured
-  `.par` file and every timing file recorded by PINT as exact bytes under
-  `inputs/`, retaining ordinary relative, non-symlink `INCLUDE` topology. Exact
-  bytes deliberately do not make absolute or symlink-dependent `INCLUDE` paths
-  portable; the canonical inputs currently use no `INCLUDE`. Do not add a
-  separate input manifest.
+- Snapshot only the configured top-level `.par` and `.tim` files as exact bytes
+  under `inputs/`. The canonical inputs use no `INCLUDE`; do not implement a
+  speculative nested-tree copier until a real workflow requires it.
 - Persist `resolved_config.toml` as an output-local PINT replay recipe: its
   `.par` and top-level `.tim` paths are relative to that artifact directory and
-  `output.directory = "."`. Preserve the original resolved configured paths in
-  `run_metadata.json` instead of making the replay file point back to the source
-  tree.
+  `output.directory = "."`.
 - Do not create `inputs/` for synthetic runs assembled from an in-memory
   `TimingDataset`; their reproducibility still belongs to the simulation
   configuration and seeds.
-- Retain one deterministic `dataset_fingerprint` for scientific run identity,
-  output-directory reuse, and checkpoint resume. It distinguishes two injected
-  synthetic datasets even when they use the same input-less configuration and
-  output path.
-- The current configuration and dataset fingerprints are path-sensitive, so
-  reloading the output-local observational recipe is a scientifically
-  equivalent replay with a new identity, not a way to resume the original
-  checkpoint. Run it into a new output directory. Defer path-independent
-  identity or fingerprint redesign while the value of retaining file hashes is
-  still under review. The persisted `config_fingerprint` consequently identifies
-  the resolved launch configuration, not the rewritten output-local TOML.
-- Do not pass it through measurement, layout, linear-model, or likelihood
-  collaborators.
-- Do not retain a nested row-order hash or add a fingerprint abstraction layer.
+- Treat each output directory as one trusted run workspace. Remove dataset and
+  configuration fingerprints, the outer resume identity, run-directory lock,
+  staged artifact plan, and `run_metadata.json`; the user must not repurpose a
+  directory or run concurrent writers into it.
+- Keep jaxns checkpoint/resume behavior and its native sampler-compatibility
+  checks. Use one small shared atomic-destination context manager for checkpoint,
+  nested-result, and final-artifact publication; do not wrap it in one-off text
+  or artifact-planning helpers.
+- Remove the unused custom `run_identity` field and bump the checkpoint metadata
+  schema from v2 to v3. Existing v2 checkpoints are deliberately incompatible;
+  native seed, parameter, dimension, sampler-setting, and device checks remain.
+- Enforce the pinned Discovery revision at runtime and log it together with the
+  main scientific dimensions and block spans. HPC production runs can capture
+  this through ordinary logging.
+- Remove the now-unconsumed `ParameterRegistry.metadata()` serializer together
+  with `run_metadata.json`; ownership remains directly inspectable through the
+  registry entries and `owner_by_name`.
 - Reproducing an observational run therefore requires PINT, the snapshotted
   `.par`/`.tim` inputs, and the recorded environment; reproducing a synthetic
   run requires its simulation configuration and seeds rather than a private
@@ -453,13 +472,11 @@ Discovery contracts needed before compacting or consuming those outputs.
 
 ## Verification
 
-- The complete default test suite passes: 211 passed and 4 intentionally
+- The complete default test suite passes: 201 passed and 4 intentionally
   deselected.
-- The opt-in hybrid sampler checks pass: 3 passed.
+- The opt-in hybrid sampler checks pass: 4 passed.
+- All 26 executable package doctests pass.
 - Dense-versus-innovation likelihood and gradient tests remain passing.
-- The timing-block layout cleanup passes 48 scoped measurement, padding,
-  benchmark, likelihood, simulation, and runtime tests, plus all 12 executable
-  doctest statements in `timing_blocks.py`.
 - The `psrspin` CLI and editable distribution load successfully; no `timkf`
   import alias or executable remains in the synchronized active environment.
 - The edited sources and tests compile and pass scoped whitespace checks. A
@@ -468,12 +485,12 @@ Discovery contracts needed before compacting or consuming those outputs.
 
 ## Next review
 
-- Continue the dependency-ordered `config.py` walkthrough after the completed
-  timing-block, linear-model, and runtime-persistence decisions.
+- No further runtime-identity or diagnostics cleanup is pending from this pass.
+  Review only the separately deferred scientific or public sampler choices below.
 
-The completed row-ID, validation, KF-input, terminology, ownership, and module
-structure decisions remain canonical unless new scientific evidence changes
-their contracts.
+The completed positional-row, validation, KF-input, terminology, ownership, and
+module-structure decisions remain canonical unless new scientific evidence
+changes their contracts.
 
 ## Deferred: separate API or scientific decisions
 

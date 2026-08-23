@@ -23,8 +23,7 @@ def test_study_dry_run_resolves_the_explicit_cadence_and_cases(tmp_path):
 
     assert result["n_rows"] == 45
     assert result["baseline_s"] == pytest.approx(1.6e5)
-    assert len(result["dataset_spec_sha256"]) == 64
-    assert len(result["dataset_fingerprint"]) == 64
+    assert result["dataset"]["pulsar_name"] == "J1234+5678"
     assert [case["name"] for case in result["cases"]] == [
         "stochastic_ratio_free"
     ]
@@ -81,8 +80,6 @@ def test_recovery_summary_reports_native_and_derived_correlations(tmp_path):
             "diverging": np.zeros(shape, dtype=bool),
         },
     )
-    idata.attrs["psrspin_run_identity"] = "test-identity"
-
     summary = study_module.summarize_recovery(
         idata,
         runtime,
@@ -100,7 +97,6 @@ def test_recovery_summary_reports_native_and_derived_correlations(tmp_path):
     assert "ratio__delta_lag_0" in summary["correlations"]
     assert "ratio__delta_omgc_dot" in summary["correlations"]
     assert summary["finite_log_probability"]
-    assert summary["run_identity"] == "test-identity"
 
 
 def test_recovery_cornerplot_uses_registry_order_and_writes_png(

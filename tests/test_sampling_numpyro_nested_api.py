@@ -57,7 +57,7 @@ def test_save_nested_checkpoint_preserves_existing_file_on_failed_temp_save(
         nested_mod._save_nested_checkpoint("new checkpoint", checkpoint_path)
 
     assert checkpoint_path.read_text() == "previous checkpoint"
-    assert list(tmp_path.glob(f".{checkpoint_path.name}.*.tmp")) == []
+    assert list(tmp_path.glob(f".{checkpoint_path.stem}.*.tmp.json")) == []
 
 
 def test_save_nested_results_preserves_existing_file_on_failed_temp_save(
@@ -260,55 +260,24 @@ def test_checkpoint_compatibility_ignores_verbose(tmp_path):
     assert second.attrs["nested_resumed_from_checkpoint"] == 1
 
 
-def test_checkpoint_rejects_mismatched_supplied_run_identity(tmp_path):
-    checkpoint_path = tmp_path / "nested_checkpoint.json"
-    results_path = tmp_path / "nested_results.json"
-
-    run_numpyro_model_nested(
-        _toy_model,
-        num_samples=4,
+def test_checkpoint_rejects_mismatched_schema_version():
+    expected = nested_mod._build_checkpoint_metadata(
         seed=0,
-        constructor_kwargs={"max_samples": 500, "verbose": False},
+        phase="main_nested_sampling",
+        param_names=("theta",),
+        u_ndims=1,
+        constructor_kwargs={"max_samples": 500},
         termination_kwargs={"dlogZ": 0.1},
-        results_path=str(results_path),
-        checkpoint_path=str(checkpoint_path),
-        checkpoint_every=20,
-        run_identity="run-a",
+        num_live_points=25,
+        max_samples=500,
+        num_devices=1,
+    )
+    checkpoint = SimpleNamespace(
+        metadata=expected._replace(schema_version=expected.schema_version - 1)
     )
 
-    with pytest.raises(ValueError, match="Incompatible checkpoint run identity"):
-        run_numpyro_model_nested(
-            _toy_model,
-            num_samples=4,
-            seed=0,
-            constructor_kwargs={"max_samples": 500, "verbose": False},
-            termination_kwargs={"dlogZ": 0.1},
-            results_path=str(results_path),
-            checkpoint_path=str(checkpoint_path),
-            checkpoint_every=20,
-            run_identity="run-b",
-        )
-
-
-def test_checkpoint_records_matching_run_identity(tmp_path):
-    checkpoint_path = tmp_path / "nested_checkpoint.json"
-    results_path = tmp_path / "nested_results.json"
-
-    out = run_numpyro_model_nested(
-        _toy_model,
-        num_samples=4,
-        seed=0,
-        constructor_kwargs={"max_samples": 500, "verbose": False},
-        termination_kwargs={"dlogZ": 0.1},
-        results_path=str(results_path),
-        checkpoint_path=str(checkpoint_path),
-        checkpoint_every=20,
-        run_identity="run-a",
-    )
-
-    checkpoint = load_nested_checkpoint(str(checkpoint_path))
-    assert checkpoint.metadata.run_identity == "run-a"
-    assert out.attrs["run_identity"] == "run-a"
+    with pytest.raises(ValueError, match="Checkpoint schema version mismatch"):
+        nested_mod._validate_checkpoint(checkpoint, expected)
 
 
 def test_run_numpyro_model_nested_rejects_incompatible_checkpoint(tmp_path):
@@ -354,7 +323,7 @@ def test_load_nested_checkpoint_round_trips(tmp_path):
 
     checkpoint = load_nested_checkpoint(str(checkpoint_path))
 
-    assert checkpoint.metadata.schema_version >= 1
+    assert checkpoint.metadata.schema_version == nested_mod._CHECKPOINT_SCHEMA_VERSION
     assert checkpoint.metadata.phase == "complete"
     assert checkpoint.metadata.seed == 0
 

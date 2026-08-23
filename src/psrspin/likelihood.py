@@ -14,8 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from psrspin.adapters.discovery_linear_model import DiscoveryLinearModel
-from psrspin.adapters.discovery_measurement import DiscoveryMeasurementAdapter
-from psrspin.observations import TimingMeasurementBlockLayout
+from psrspin.observations import TimingObservationModel
 from psrspin.statespace import (
     OneComponentTimingModel,
     PreparedKFInputs,
@@ -49,15 +48,14 @@ class HybridLikelihood:
 
     Examples
     --------
-    Schematic example -- realistic construction first requires a validated
+    Schematic example -- realistic construction first requires a canonical
     timing dataset and the three collaborating model objects:
 
     .. code-block:: python
 
         likelihood = HybridLikelihood(
             physical_model,
-            measurement_adapter,
-            measurement_block_layout,
+            observation_model,
             linear_model,
         )
         theta = {name: parameter_value[name] for name in likelihood.parameter_names}
@@ -73,22 +71,19 @@ class HybridLikelihood:
     def __init__(
         self,
         physical_model: OneComponentTimingModel | TwoComponentTimingModel,
-        measurement_adapter: DiscoveryMeasurementAdapter,
-        measurement_block_layout: TimingMeasurementBlockLayout,
+        observation_model: TimingObservationModel,
         linear_model: DiscoveryLinearModel,
     ):
-        """Bind compatible physical, measurement, layout, and linear models.
+        """Bind compatible physical, observation, and linear models.
 
         Parameters
         ----------
         physical_model
             One- or two-component physical dynamics evaluated on the block
             layout's state-time grid.
-        measurement_adapter
-            Adapter exposing Discovery's diagonal white-noise and ECORR
-            parameterization.
-        measurement_block_layout
-            Parameter-independent row grouping and padded observation layout.
+        observation_model
+            Canonical measurement-noise, row-grouping, covariance-assembly,
+            and padded-observation collaborator.
         linear_model
             Adapter combining Discovery Fourier terms with retained PINT
             timing-model responses and their configured Gaussian coefficient
@@ -98,16 +93,15 @@ class HybridLikelihood:
         ------
         ValueError
             If public parameter ownership overlaps, a required fixed physical
-            parameter is not physical, row orders differ, or physical epochs do
+            parameter is not physical, row counts differ, or physical epochs do
             not exactly match the block state times.
         """
         self.physical_model = physical_model
-        self.measurement_adapter = measurement_adapter
-        self.measurement_block_layout = measurement_block_layout
+        self.observation_model = observation_model
         self.linear_model = linear_model
 
         self.physical_parameter_names = tuple(sorted(physical_model.PARAMETER_KEYS))
-        self.measurement_parameter_names = tuple(measurement_adapter.parameter_names)
+        self.measurement_parameter_names = tuple(observation_model.parameter_names)
         self.linear_model_parameter_names = tuple(linear_model.parameter_names)
         self.parameter_names = (
             self.physical_parameter_names
@@ -115,11 +109,11 @@ class HybridLikelihood:
             + self.linear_model_parameter_names
         )
         self.parameter_domains = {
-            **getattr(physical_model, "PARAMETER_DOMAINS", {}),
-            **getattr(measurement_adapter, "parameter_domains", {}),
+            **physical_model.PARAMETER_DOMAINS,
+            **observation_model.parameter_domains,
         }
         self.required_fixed_parameter_names = tuple(
-            sorted(getattr(physical_model, "REQUIRED_FIXED_PARAMETER_KEYS", ()))
+            sorted(physical_model.REQUIRED_FIXED_PARAMETER_KEYS)
         )
         if len(self.parameter_names) != len(set(self.parameter_names)):
             raise ValueError(
@@ -131,18 +125,16 @@ class HybridLikelihood:
             raise ValueError(
                 "required fixed parameters must belong to the physical model"
             )
-        if not np.array_equal(
-            measurement_block_layout.row_id, measurement_adapter.row_id
-        ) or not np.array_equal(measurement_block_layout.row_id, linear_model.row_id):
-            raise ValueError("likelihood components use different timing-row orders")
+        if observation_model.n_rows != linear_model.n_rows:
+            raise ValueError("likelihood components use different timing-row counts")
         if not np.array_equal(
             np.asarray(physical_model.state_times_s),
-            np.asarray(measurement_block_layout.state_time_s),
+            np.asarray(observation_model.state_time_s),
         ):
             raise ValueError("physical-model epochs do not match measurement blocks")
 
-        n_padded = len(measurement_block_layout.row_indices_by_block) * max(
-            rows.size for rows in measurement_block_layout.row_indices_by_block
+        n_padded = len(observation_model.row_indices_by_block) * max(
+            rows.size for rows in observation_model.row_indices_by_block
         )
         self._kernel_product = linear_model.make_whitened_kernel_product(
             residual_key=self._Z_KEY,
@@ -186,9 +178,9 @@ class HybridLikelihood:
         """Build block Kalman inputs and the padded linear-response tensor.
 
         The exact parameter mapping is first partitioned by owner. The physical
-        model supplies ``F, Q, B, x0, P0``; the measurement adapter and block
-        layout supply ``y, H, R`` and realized dimensions; and the linear model
-        supplies row-aligned responses that the layout packs into the same
+        model supplies ``F, Q, B, x0, P0``; the observation model supplies
+        ``y, H, R`` and realized dimensions; and the linear model supplies
+        row-aligned responses that the observation model packs into the same
         blocks.
 
         Parameters
@@ -226,8 +218,8 @@ class HybridLikelihood:
             linear_model_parameters,
         ) = self._partition(parameters)
         F, Q, B, x0, P0 = self.physical_model.prepare_dynamics(physical_parameters)
-        measurement_blocks = self.measurement_block_layout.evaluate(
-            self.measurement_adapter.evaluate(measurement_parameters),
+        measurement_blocks = self.observation_model.evaluate(
+            measurement_parameters,
             n_states=self.physical_model.N_STATES,
         )
         kf_inputs = PreparedKFInputs(
@@ -241,7 +233,7 @@ class HybridLikelihood:
             P0=P0,
             obs_dim_by_epoch=measurement_blocks.obs_dim_by_epoch,
         )
-        design_matrix = self.measurement_block_layout.pad_row_responses(
+        design_matrix = self.observation_model.pad_row_responses(
             self.linear_model.evaluate_design_matrix(linear_model_parameters)
         )
         return kf_inputs, design_matrix

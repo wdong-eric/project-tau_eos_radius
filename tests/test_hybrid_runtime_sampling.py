@@ -9,9 +9,8 @@ import pytest
 from psrspin.adapters.discovery_linear_model import (
     build_discovery_linear_model,
 )
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
 from psrspin.likelihood import HybridLikelihood
-from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
+from psrspin.observations import build_timing_observation_model
 from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
 from psrspin.runtime import _run_nuts
 from psrspin.sampling import (
@@ -66,24 +65,16 @@ def _dataset(residual_s=None) -> TimingDataset:
         nominal_uncertainty_s=np.full(n_rows, uncertainty_s),
         frequency_mhz=np.linspace(800.0, 1400.0, n_rows),
         backend_flags=np.full(n_rows, "A"),
-        omega_ref_rad_s=np.full(n_rows, 100.0),
+        omega_ref_rad_s=100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=np.empty((n_rows, 0), dtype=np.float64),
         timing_design_labels=(),
         timing_design_units=(),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=np.arange(n_rows),
-        input_hashes=(("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        software_versions=(("discovery", "pinned-test"),),
-        provenance=(("adapter", "sampler-test"),),
     )
 
 
 def _hybrid_likelihood(dataset):
-    measurement_noise_model = build_discovery_measurement_adapter(dataset)
-    measurement_block_layout = build_timing_measurement_block_layout(
-        dataset, measurement_noise_model
-    )
+    observation_model = build_timing_observation_model(dataset)
     linear_model = build_discovery_linear_model(
         dataset,
         n_dm_fourier_modes=0,
@@ -92,17 +83,16 @@ def _hybrid_likelihood(dataset):
         timing_prior=None,
     )
     likelihood = HybridLikelihood(
-        TwoComponentTimingModel.for_hybrid(measurement_block_layout.state_time_s),
-        measurement_noise_model,
-        measurement_block_layout,
+        TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
+        observation_model,
         linear_model,
     )
-    return likelihood, measurement_noise_model
+    return likelihood, observation_model
 
 
 @pytest.fixture(scope="module")
 def sampler_case():
-    truth_likelihood, truth_measurement = _hybrid_likelihood(_dataset())
+    truth_likelihood, truth_observation = _hybrid_likelihood(_dataset())
     truth = {
         "tau": 2.0e4,
         "lag": 4.0e-6,
@@ -114,7 +104,7 @@ def sampler_case():
         "delta_omgc_0": 0.0,
         "delta_lag_0": 2.0e-6,
     }
-    for name in truth_measurement.parameter_names:
+    for name in truth_observation.parameter_names:
         if name.endswith("_efac"):
             truth[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
@@ -124,7 +114,7 @@ def sampler_case():
                 f"unexpected Discovery measurement parameter {name!r}"
             )
     simulated = simulate_hybrid_residuals(truth_likelihood, truth, seed=20260815)
-    likelihood, measurement_noise_model = _hybrid_likelihood(
+    likelihood, observation_model = _hybrid_likelihood(
         _dataset(simulated.residual_s)
     )
 
@@ -136,7 +126,7 @@ def sampler_case():
         )
         for name, value in truth.items()
     }
-    for name in measurement_noise_model.parameter_names:
+    for name in observation_model.parameter_names:
         if name.endswith("_efac"):
             specifications[name] = ParameterSpec("uniform", low=0.5, high=1.5)
     registry = ParameterRegistry.from_likelihood(likelihood, specifications)

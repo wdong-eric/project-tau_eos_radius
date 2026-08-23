@@ -3,9 +3,8 @@ import numpy as np
 import pytest
 
 from psrspin.adapters.discovery_linear_model import build_discovery_linear_model
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
 from psrspin.likelihood import HybridLikelihood
-from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
+from psrspin.observations import build_timing_observation_model
 from psrspin.parameters import ParameterRegistry, ParameterSpec
 from psrspin.reference import materialize_state_space_observation_moments
 from psrspin.sampling import run_numpyro_model_nuts, summarize_nuts_diagnostics
@@ -60,24 +59,16 @@ def _dataset(residual_s: np.ndarray | None = None) -> TimingDataset:
         nominal_uncertainty_s=np.full(times.size, 2.0e-6),
         frequency_mhz=np.linspace(800.0, 1400.0, times.size),
         backend_flags=np.full(times.size, "A"),
-        omega_ref_rad_s=np.full(times.size, 100.0),
+        omega_ref_rad_s=100.0,
         sky_position_icrs=np.array([1.0, 0.0, 0.0]),
         timing_design_matrix=np.empty((times.size, 0), dtype=np.float64),
         timing_design_labels=(),
         timing_design_units=(),
-        removed_owned_labels=("Offset", "F0", "F1"),
-        row_id=np.arange(times.size, dtype=np.int64),
-        input_hashes=(("synthetic_physical_recovery", "a" * 64),),
-        software_versions=(("generator", "test_fixture_v1"),),
-        provenance=(("synthetic_clock", "identity_tdb"),),
     )
 
 
 def _likelihood(dataset):
-    measurement_noise_model = build_discovery_measurement_adapter(dataset)
-    measurement_block_layout = build_timing_measurement_block_layout(
-        dataset, measurement_noise_model
-    )
+    observation_model = build_timing_observation_model(dataset)
     linear_model = build_discovery_linear_model(
         dataset,
         n_dm_fourier_modes=0,
@@ -87,18 +78,15 @@ def _likelihood(dataset):
     )
     return (
         HybridLikelihood(
-            TwoComponentTimingModel.for_hybrid(
-                measurement_block_layout.state_time_s
-            ),
-            measurement_noise_model,
-            measurement_block_layout,
+            TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
+            observation_model,
             linear_model,
         ),
-        measurement_noise_model,
+        observation_model,
     )
 
 
-def _truth(measurement_noise_model):
+def _truth(observation_model):
     parameters = {
         "tau": TAU_TRUTH_S,
         "lag": 4.0e-6,
@@ -110,14 +98,14 @@ def _truth(measurement_noise_model):
         "delta_omgc_0": 3.0e-7,
         "delta_lag_0": 2.0e-6,
     }
-    for name in measurement_noise_model.parameter_names:
+    for name in observation_model.parameter_names:
         parameters[name] = 1.0 if name.endswith("_efac") else -8.0
     return parameters
 
 
 def _injected_case():
-    truth_likelihood, truth_measurement = _likelihood(_dataset())
-    truth = _truth(truth_measurement)
+    truth_likelihood, truth_observation = _likelihood(_dataset())
+    truth = _truth(truth_observation)
     simulation = simulate_hybrid_residuals(truth_likelihood, truth, seed=20260816)
     fit_likelihood, _ = _likelihood(_dataset(simulation.residual_s))
     return truth_likelihood, fit_likelihood, truth, simulation
@@ -181,9 +169,9 @@ def test_ratio_and_delta_lag_are_degenerate_in_deterministic_crust_phase():
 
 
 def test_stochastic_covariance_breaks_ratio_degeneracy_with_crust_torque_noise():
-    likelihood, measurement_noise_model = _likelihood(_dataset())
+    likelihood, observation_model = _likelihood(_dataset())
     truth = {
-        **_truth(measurement_noise_model),
+        **_truth(observation_model),
         "Q_xitot": 1.0e-18,
         "p_xic": 0.4,
     }
@@ -209,9 +197,9 @@ def test_stochastic_covariance_breaks_ratio_degeneracy_with_crust_torque_noise()
 
 
 def test_ratio_degeneracy_survives_pure_superfluid_torque_noise():
-    likelihood, measurement_noise_model = _likelihood(_dataset())
+    likelihood, observation_model = _likelihood(_dataset())
     truth = {
-        **_truth(measurement_noise_model),
+        **_truth(observation_model),
         "Q_xitot": 1.0e-18,
         "p_xic": 0.0,
     }

@@ -25,23 +25,18 @@ def _manual_dataset(**overrides) -> TimingDataset:
         "site_toa_mjd": np.array(
             [58000.1, 58000.2, 58000.3], dtype=np.longdouble
         ),
-        "site_time_scale": ["utc", "utc", "utc"],
-        "ssb_toa_s": [0.4, 8640.5, 17280.6],
-        "state_time_s": [0.0, 8640.0, 17280.0],
+        "site_time_scale": np.array(["utc", "utc", "utc"]),
+        "ssb_toa_s": np.array([0.4, 8640.5, 17280.6]),
+        "state_time_s": np.array([0.0, 8640.0, 17280.0]),
         "time_origin_mjd_tdb": np.longdouble("58000.099995370370370"),
-        "nominal_uncertainty_s": [1.0e-6, 2.0e-6, 1.5e-6],
-        "frequency_mhz": [1400.0, 1200.0, 1600.0],
-        "backend_flags": ["A", "B", "A"],
-        "omega_ref_rad_s": np.full(3, 200.0),
-        "sky_position_icrs": [1.0, 0.0, 0.0],
+        "nominal_uncertainty_s": np.array([1.0e-6, 2.0e-6, 1.5e-6]),
+        "frequency_mhz": np.array([1400.0, 1200.0, 1600.0]),
+        "backend_flags": np.array(["A", "B", "A"]),
+        "omega_ref_rad_s": 200.0,
+        "sky_position_icrs": np.array([1.0, 0.0, 0.0]),
         "timing_design_matrix": np.array([[1.0], [2.0], [3.0]]),
         "timing_design_labels": ("A1",),
         "timing_design_units": ("s / lsec",),
-        "removed_owned_labels": ("Offset", "F0", "F1"),
-        "row_id": [2, 0, 1],
-        "input_hashes": (("input.par", "a" * 64), ("input.tim", "b" * 64)),
-        "software_versions": (("pint-pulsar", "1.1.6"),),
-        "provenance": (("ephem_resolved", "builtin"),),
     }
     values.update(overrides)
     return TimingDataset(**values)
@@ -49,7 +44,7 @@ def _manual_dataset(**overrides) -> TimingDataset:
 
 @pytest.fixture(scope="module")
 def pint_dataset() -> TimingDataset:
-    return load_pint_timing_dataset(
+    dataset = load_pint_timing_dataset(
         PARFILE,
         TIMFILE,
         ephem="builtin",
@@ -59,47 +54,63 @@ def pint_dataset() -> TimingDataset:
         backend_flag="be",
         allow_reduced_precision=True,
     )
+    return dataset
 
 
-def test_timing_dataset_owns_copies_of_input_row_products():
-    residual = np.array([1.0e-6, -2.0e-6, 3.0e-6])
-    row_id = np.array([2, 0, 1], dtype=np.int64)
-    dataset = _manual_dataset(residual_s=residual, row_id=row_id)
-    residual[:] = 99.0
-    row_id[:] = 0
+def test_timing_dataset_validation_is_explicit_and_non_mutating():
+    dataset = _manual_dataset(state_time_s=np.array([1.0, 8640.0, 17280.0]))
 
-    np.testing.assert_allclose(dataset.residual_s, [1.0e-6, -2.0e-6, 3.0e-6])
-    np.testing.assert_array_equal(dataset.row_id, [2, 0, 1])
-    assert dataset.row_id.dtype == np.dtype(np.int64)
-    assert not dataset.row_id.flags.writeable
+    np.testing.assert_array_equal(dataset.state_time_s, [1.0, 8640.0, 17280.0])
+    with pytest.raises(ValueError, match="must start at zero"):
+        dataset.validate()
+    np.testing.assert_array_equal(dataset.state_time_s, [1.0, 8640.0, 17280.0])
 
 
 def test_timing_dataset_preserves_nonblank_identifiers_exactly():
     dataset = _manual_dataset(
-        pulsar_name=" J1234+5678 ", backend_flags=[" A", "B ", " A"]
+        pulsar_name=" J1234+5678 ",
+        backend_flags=np.array([" A", "B ", " A"]),
     )
+    dataset.validate()
 
     assert dataset.pulsar_name == " J1234+5678 "
     np.testing.assert_array_equal(dataset.backend_flags, [" A", "B ", " A"])
 
 
-def test_dataset_fingerprint_is_derived_not_caller_supplied():
-    with pytest.raises(TypeError, match="dataset_fingerprint"):
-        _manual_dataset(dataset_fingerprint="0" * 64)
-
-
-def test_timing_dataset_enforces_the_v1_fixed_f0_convention():
-    with pytest.raises(ValueError, match="constant.*fixed-F0"):
-        _manual_dataset(omega_ref_rad_s=[200.0, 201.0, 200.0])
+def test_timing_dataset_requires_one_scalar_reference_frequency():
+    dataset = _manual_dataset(omega_ref_rad_s=np.array([200.0, 201.0, 200.0]))
+    with pytest.raises(ValueError, match="must be a scalar"):
+        dataset.validate()
 
 
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"nominal_uncertainty_s": [1.0, 0.0, 1.0]}, "must be positive"),
-        ({"state_time_s": [0.0, 2.0, 1.0]}, "chronologically nondecreasing"),
-        ({"row_id": [0, 0, 1]}, "unique nonnegative"),
-        ({"backend_flags": ["A", " ", "A"]}, "must be nonblank"),
+        (
+            {"residual_s": np.array([1.0e-6, np.nan, 3.0e-6])},
+            "residual_s must be finite",
+        ),
+        (
+            {"ssb_toa_s": np.array([0.4, 8640.5])},
+            "ssb_toa_s must be 1-dimensional and have 3 rows",
+        ),
+        (
+            {"time_origin_mjd_tdb": np.longdouble("inf")},
+            "time_origin_mjd_tdb must be finite",
+        ),
+        (
+            {"nominal_uncertainty_s": np.array([1.0, 0.0, 1.0])},
+            "must be positive",
+        ),
+        (
+            {"state_time_s": np.array([0.0, 2.0, 1.0])},
+            "chronologically nondecreasing",
+        ),
+        ({"omega_ref_rad_s": np.nan}, "must be finite and positive"),
+        (
+            {"backend_flags": np.array(["A", " ", "A"])},
+            "must be nonblank",
+        ),
         ({"timing_design_units": ("",)}, "explicit and nonblank"),
         (
             {
@@ -111,56 +122,40 @@ def test_timing_dataset_enforces_the_v1_fixed_f0_convention():
             },
             "duplicate physical-model ownership",
         ),
-        ({"sky_position_icrs": [1.0, 1.0, 0.0]}, "must be a unit vector"),
+        (
+            {"sky_position_icrs": np.array([1.0, 1.0, 0.0])},
+            "must be a unit vector",
+        ),
     ],
 )
-def test_timing_dataset_fails_fast_on_semantic_or_alignment_errors(
+def test_timing_dataset_diagnoses_semantic_or_alignment_errors(
     overrides, message
 ):
+    dataset = _manual_dataset(**overrides)
     with pytest.raises(ValueError, match=message):
-        _manual_dataset(**overrides)
+        dataset.validate()
 
 
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
         ({"pulsar_name": None}, "pulsar_name must be a string"),
-        ({"backend_flags": ["A", None, "A"]}, "backend_flags values must be strings"),
-        ({"timing_design_labels": (None,)}, "timing_design_labels values must be strings"),
-        ({"row_id": [0, 1.5, 2]}, "must contain integer values"),
         (
-            {"provenance": (("ephem_resolved", None),)},
-            "provenance keys and values must be strings",
+            {"backend_flags": np.array(["A", None, "A"], dtype=object)},
+            "backend_flags values must be strings",
+        ),
+        (
+            {"timing_design_labels": (None,)},
+            "timing_design_labels values must be strings",
         ),
     ],
 )
 def test_timing_dataset_rejects_missing_or_lossily_coerced_metadata(
     overrides, message
 ):
+    dataset = _manual_dataset(**overrides)
     with pytest.raises(TypeError, match=message):
-        _manual_dataset(**overrides)
-
-
-def test_dataset_fingerprint_binds_scientific_fields_and_metadata():
-    original = _manual_dataset()
-    shifted = _manual_dataset(
-        time_origin_mjd_tdb=original.time_origin_mjd_tdb + np.longdouble("1e-9")
-    )
-    relabeled = _manual_dataset(row_id=[2, 1, 0])
-    reprovenanced = _manual_dataset(provenance=(("ephem_resolved", "DE440"),))
-
-    assert shifted.dataset_fingerprint != original.dataset_fingerprint
-    assert relabeled.dataset_fingerprint != original.dataset_fingerprint
-    assert reprovenanced.dataset_fingerprint != original.dataset_fingerprint
-
-
-def test_dataset_fingerprint_tracks_current_array_content():
-    dataset = _manual_dataset()
-    original_fingerprint = dataset.dataset_fingerprint
-
-    dataset.residual_s[0] += 1.0e-9
-
-    assert dataset.dataset_fingerprint != original_fingerprint
+        dataset.validate()
 
 
 def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_dataset):
@@ -168,8 +163,7 @@ def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_dataset):
 
     assert dataset.pulsar_name == "J1234+5678"
     # The fixture is deliberately unsorted; every row product follows the one
-    # stable physical-time permutation while the original PINT index is kept.
-    np.testing.assert_array_equal(dataset.row_id, [1, 2, 0])
+    # stable physical-time permutation.
     np.testing.assert_array_equal(dataset.site_time_scale, ["tdb", "tdb", "tdb"])
     np.testing.assert_array_equal(dataset.backend_flags, ["A", "B", "A"])
     np.testing.assert_allclose(dataset.frequency_mhz, [1400.0, 1200.0, 1600.0])
@@ -189,35 +183,9 @@ def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_dataset):
         atol=3.0e-7,
     )
     assert not np.isclose(np.sum(dataset.residual_s), 0.0, atol=1.0e-12)
-    np.testing.assert_array_equal(dataset.removed_owned_labels, ["Offset", "F0", "F1"])
     assert dataset.timing_design_labels == ("A1",)
     assert dataset.timing_design_units == ("1 / (Hz lsec)",)
     np.testing.assert_allclose(np.linalg.norm(dataset.sky_position_icrs), 1.0)
-
-    provenance = dict(dataset.provenance)
-    assert provenance["ephem_resolved"] == "builtin"
-    assert provenance["site_time_definition"] == (
-        "input_TOA_timestamp_before_PINT_clkcorr_and_TIME"
-    )
-    assert provenance["ssb_time_definition"] == (
-        "PINT_TimingModel.get_barycentric_toas_default_pre_binary_delays"
-    )
-    assert provenance["state_time_definition"] == "tdbld_minus_full_TimingModel.delay"
-    assert provenance["residual_track_mode"] == "nearest"
-    expected_precision = (
-        "extended_longdouble"
-        if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant
-        else "reduced_float64"
-    )
-    assert provenance["precision_mode"] == expected_precision
-    assert provenance["ephemeris_artifact"] == "astropy_builtin_no_external_kernel"
-    iers_hash = provenance["iers_artifact_sha256"]
-    if iers_hash == "unavailable":
-        assert provenance["iers_artifact"] == "path_not_exposed_by_Astropy"
-    else:
-        assert len(iers_hash) == 64
-        assert set(iers_hash) <= set("0123456789abcdef")
-    assert len(dataset.input_hashes) == 2
 
 
 def test_pint_adapter_preserves_backend_identifiers_exactly():
@@ -244,7 +212,7 @@ def test_pint_adapter_preserves_backend_identifiers_exactly():
     ]
 
 
-def test_pint_adapter_recovers_native_site_toas_and_records_dm_row_clock():
+def test_pint_adapter_recovers_native_site_toas_with_dm_and_time_correction():
     from pint.pulsar_mjd import time_from_mjd_string, time_to_longdouble
 
     dataset = load_pint_timing_dataset(
@@ -257,6 +225,7 @@ def test_pint_adapter_recovers_native_site_toas_and_records_dm_row_clock():
         backend_flag="be",
         allow_reduced_precision=True,
     )
+    dataset.validate()
 
     expected_native_mjd = np.asarray(
         [
@@ -278,12 +247,9 @@ def test_pint_adapter_recovers_native_site_toas_and_records_dm_row_clock():
     np.testing.assert_array_equal(dataset.site_time_scale, ["utc", "utc", "utc"])
 
     # PINT applied the fixture's 1.25 s TIME correction internally.  The
-    # boundary reverses that correction for provenance while retaining its
-    # effect in both model-evaluated relative clocks.
-    provenance = dict(dataset.provenance)
-    assert "DispersionDM" in provenance["ssb_removed_delay_components"]
-    assert provenance["observatories"] == "geocenter"
-    assert len(provenance["clock_correction_vector_sha256"]) == 64
+    # boundary reverses that correction for the native site clock while both
+    # model-evaluated relative clocks retain it.
+    assert not np.allclose(dataset.ssb_toa_s, dataset.state_time_s)
 
 
 def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
@@ -308,8 +274,8 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
         backend_flag="be",
         allow_reduced_precision=True,
     )
-    row = int(np.flatnonzero(pint_dataset.row_id == 2).item())
-    shifted_row = int(np.flatnonzero(shifted.row_id == 2).item())
+    row = int(np.flatnonzero(pint_dataset.backend_flags == "B").item())
+    shifted_row = int(np.flatnonzero(shifted.backend_flags == "B").item())
     assert shifted_row == row
 
     input_shift_s = (
@@ -337,7 +303,7 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
     )
     row_in_block = int(np.flatnonzero(layout.row_indices_by_block[block] == row)[0])
     h_phase = measurement_blocks.H_padded[block, row_in_block, 0]
-    omega_ref = shifted.omega_ref_rad_s[row]
+    omega_ref = shifted.omega_ref_rad_s
     np.testing.assert_allclose(h_phase, -1.0 / omega_ref, rtol=0.0, atol=0.0)
 
     # A later observed TOA gives a positive residual.  With
