@@ -1,0 +1,149 @@
+# Canonical single-pulsar schema-v1 example. Unknown keys and incompatible
+# scalar types are rejected. Replace paths, pulsar/backend-dependent Discovery
+# parameter names, and the labeled timing covariance with values for your data.
+schema_version = 1
+
+# PINT is evaluated once before sampling. Relative paths are resolved against
+# this TOML file. include_bipm and bipm_version must be enabled or disabled as
+# an explicit pair; allow_reduced_precision acknowledges platforms whose
+# np.longdouble has only float64 precision.
+[input]
+kind = "pint"
+parfile = "path/to/source.par"
+timfile = "path/to/source.tim"
+ephem = "DE440"
+include_bipm = true
+bipm_version = "BIPM2023"
+planets = false
+backend_flag = "be"
+allow_reduced_precision = false
+
+# Discovery constructs diagonal EFAC/T2EQUAD variance and singleton-inclusive
+# ECORR supports. The runtime places both terms inside each KF measurement R_i.
+[measurement]
+equad_convention = "t2equad"
+ecorr_convention = "enterprise_false_singletons"
+
+# The reduced physical state is (delta_phi_c, delta_omega_c, delta_omega_s).
+[physical]
+kind = "two_component"
+
+# Mode counts are numbers of positive Fourier frequencies. The optional
+# achromatic component is a named robustness term, not part of the physical
+# two-component torque process.
+[linear_components]
+n_dm_fourier_modes = 30
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 0
+
+# Coordinates and covariance must exactly match the retained PINT design matrix.
+[linear_components.timing_prior]
+labels = ["A1"]
+units = ["1 / (Hz lsec)"]
+covariance = [[1.0e-12]]
+
+# Physical parameters use the likelihood coordinates directly: tau is the
+# coupling time in seconds; angular-frequency offsets/lags are in rad/s; phase
+# is in radians; ratio = I_s/I_c; and p_xic partitions total torque-noise power.
+[parameters.tau]
+kind = "log_uniform"
+low = 1.0e3
+high = 1.0e8
+
+# Equilibrium lag only locates the hidden superfluid-frequency coordinate in
+# phase-only v1 inference; the crust timing likelihood cannot update it.
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_dot]
+kind = "uniform"
+low = -1.0e-10
+high = 1.0e-10
+
+[parameters.ratio]
+kind = "log_uniform"
+low = 1.0e-3
+high = 1.0e3
+
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-18
+
+[parameters.p_xic]
+kind = "uniform"
+low = 0.0
+high = 1.0
+
+[parameters.delta_phic_0]
+kind = "uniform"
+low = -1.0
+high = 1.0
+
+[parameters.delta_omgc_0]
+kind = "uniform"
+low = -1.0e-3
+high = 1.0e-3
+
+[parameters.delta_lag_0]
+kind = "uniform"
+low = -1.0e-3
+high = 1.0e-3
+
+# Quote exact Discovery names because they depend on pulsar and backend labels.
+[parameters."J1234+5678_A_efac"]
+kind = "log_uniform"
+low = 0.1
+high = 10.0
+
+[parameters."J1234+5678_A_log10_t2equad"]
+kind = "uniform"
+low = -10.0
+high = -3.0
+
+[parameters."J1234+5678_A_log10_ecorr"]
+kind = "uniform"
+low = -10.0
+high = -3.0
+
+# These two parameters are required only because n_dm_fourier_modes is nonzero.
+# Discovery retains their exact pulsar-qualified names and log10 amplitude
+# convention.
+[parameters."J1234+5678_dmGP_gamma"]
+kind = "uniform"
+low = 0.0
+high = 7.0
+
+[parameters."J1234+5678_dmGP_log10_A"]
+kind = "uniform"
+low = -20.0
+high = -10.0
+
+# NUTS draw counts are per chain. chain_method controls how NumPyro executes
+# chains; it does not change the scientific model.
+[sampler]
+backend = "nuts"
+seed = 0
+num_warmup = 1000
+num_samples = 1000
+num_chains = 1
+chain_method = "sequential"
+target_accept = 0.9
+
+# To use jaxns, replace the sampler table above with the following fields.
+# posterior_samples is the final equal-weight resample count, not the nested
+# exploration budget. checkpoint_every is measured in nested samples; jaxns
+# may round num_live_points and max_samples upward for its execution geometry.
+# dlogz is the dimensionless remaining-log-evidence tolerance.
+# backend = "jaxns"
+# seed = 0
+# posterior_samples = 1000
+# num_live_points = 500
+# max_samples = 1000000
+# dlogz = 0.1
+# checkpoint_every = 250
+
+# The CLI may override only this operational destination (and progress display).
+[output]
+directory = "runs/example"

@@ -1,4 +1,11 @@
-"""Combined physical state-space and marginalized linear-component likelihood."""
+"""Normalized physical state-space plus marginalized linear-component likelihood.
+
+The physical model supplies state dynamics.  The PINT boundary supplies retained
+timing-design columns through ``TimingDataset``, psrspin configuration supplies
+their proper coefficient covariance, and pinned Discovery supplies standard
+measurement noise, Fourier terms, and Woodbury algebra.  One innovation scan
+connects these pieces without forming a dense observation covariance.
+"""
 
 from collections.abc import Mapping
 from typing import Any
@@ -18,7 +25,47 @@ from psrspin.statespace import (
 
 
 class HybridLikelihood:
-    """Normalized likelihood with disjoint parameter-owning collaborators."""
+    r"""Normalized likelihood with disjoint parameter-owning collaborators.
+
+    Let ``C_SS`` be the observation covariance implied by the physical state
+    process and Discovery measurement blocks. Let ``T`` and ``Phi`` be the
+    combined linear responses and coefficient covariance assembled by the
+    Discovery linear-model adapter. This class evaluates the Gaussian marginal
+
+    .. math::
+
+        y \sim \mathcal N(\mu_{\mathrm{SS}},
+                           C_{\mathrm{SS}} + T\Phi T^{\mathsf T}).
+
+    A single Kalman scan implicitly whitens the residual and all columns of
+    ``T``. Discovery then applies the coefficient-space Woodbury calculation.
+    Fixed-width padding remains in the traced arrays but contributes neither a
+    data term nor a normalization term; every realized timing row, including
+    epoch 0, does contribute.
+
+    The public ``parameter_names`` tuple concatenates the exact physical,
+    measurement, and linear-model names. Construction fails if owners overlap
+    or if their row and epoch identities disagree.
+
+    Examples
+    --------
+    Schematic example -- realistic construction first requires a validated
+    timing dataset and the three collaborating model objects:
+
+    .. code-block:: python
+
+        likelihood = HybridLikelihood(
+            physical_model,
+            measurement_adapter,
+            measurement_block_layout,
+            linear_model,
+        )
+        theta = {name: parameter_value[name] for name in likelihood.parameter_names}
+        log_probability = likelihood(theta)  # scalar normalized log density
+
+    ``log_probability`` is the immediate output. Posterior sampling is a
+    downstream use and is not performed by this class.
+    """
 
     _Z_KEY = "__psrspin_private_innovation"
     _WHITENED_DESIGN_MATRIX_KEY = "__psrspin_private_whitened_design_matrix"
@@ -30,6 +77,30 @@ class HybridLikelihood:
         measurement_block_layout: TimingMeasurementBlockLayout,
         linear_model: DiscoveryLinearModel,
     ):
+        """Bind compatible physical, measurement, layout, and linear models.
+
+        Parameters
+        ----------
+        physical_model
+            One- or two-component physical dynamics evaluated on the block
+            layout's state-time grid.
+        measurement_adapter
+            Adapter exposing Discovery's diagonal white-noise and ECORR
+            parameterization.
+        measurement_block_layout
+            Parameter-independent row grouping and padded observation layout.
+        linear_model
+            Adapter combining Discovery Fourier terms with retained PINT
+            timing-model responses and their configured Gaussian coefficient
+            covariance.
+
+        Raises
+        ------
+        ValueError
+            If public parameter ownership overlaps, a required fixed physical
+            parameter is not physical, row orders differ, or physical epochs do
+            not exactly match the block state times.
+        """
         self.physical_model = physical_model
         self.measurement_adapter = measurement_adapter
         self.measurement_block_layout = measurement_block_layout
@@ -80,6 +151,23 @@ class HybridLikelihood:
         )
 
     def _partition(self, parameters: Mapping[str, Any]):
+        """Split one exact public parameter mapping by owning collaborator.
+
+        Parameters are neither renamed nor defaulted. Missing and unknown keys
+        both raise ``ValueError`` before any collaborator is evaluated.
+
+        Examples
+        --------
+        The internal partition preserves each owner's declared order:
+
+        >>> hybrid = object.__new__(HybridLikelihood)
+        >>> hybrid.physical_parameter_names = ("tau",)
+        >>> hybrid.measurement_parameter_names = ("efac",)
+        >>> hybrid.linear_model_parameter_names = ("gamma",)
+        >>> hybrid.parameter_names = ("tau", "efac", "gamma")
+        >>> hybrid._partition({"gamma": 4.0, "tau": 2.0, "efac": 1.1})
+        ({'tau': 2.0}, {'efac': 1.1}, {'gamma': 4.0})
+        """
         expected = set(self.parameter_names)
         actual = set(parameters)
         if actual != expected:
@@ -95,7 +183,43 @@ class HybridLikelihood:
         )
 
     def prepare(self, parameters: Mapping[str, Any]):
-        """Build the block KF inputs and padded linear-model design matrix."""
+        """Build block Kalman inputs and the padded linear-response tensor.
+
+        The exact parameter mapping is first partitioned by owner. The physical
+        model supplies ``F, Q, B, x0, P0``; the measurement adapter and block
+        layout supply ``y, H, R`` and realized dimensions; and the linear model
+        supplies row-aligned responses that the layout packs into the same
+        blocks.
+
+        Parameters
+        ----------
+        parameters
+            Mapping whose keys must equal ``parameter_names`` exactly.
+
+        Returns
+        -------
+        tuple
+            ``(kf_inputs, design_matrix)``. For ``B`` blocks, maximum block
+            width ``M``, ``S`` physical states, and ``K`` latent coefficients,
+            ``kf_inputs.y`` has shape ``(B, M)``, ``kf_inputs.H`` has shape
+            ``(B, M, S)``, and ``design_matrix`` has shape ``(B, M, K)``.
+
+        Examples
+        --------
+        Schematic example -- ``likelihood`` and ``theta`` use the complete
+        construction shown in the class example:
+
+        .. code-block:: python
+
+            kf_inputs, design_matrix = likelihood.prepare(theta)
+            assert design_matrix.shape[:2] == kf_inputs.y.shape
+            assert design_matrix.shape[-1] == (
+                likelihood.linear_model.n_latent_coefficients
+            )
+
+        These arrays are the immediate outputs; whitening and likelihood
+        evaluation occur only when the instance is called.
+        """
         (
             physical_parameters,
             measurement_parameters,
@@ -123,6 +247,36 @@ class HybridLikelihood:
         return kf_inputs, design_matrix
 
     def __call__(self, parameters: Mapping[str, Any]):
+        r"""Return the normalized marginal log likelihood at one parameter point.
+
+        The Kalman scan returns the innovation-whitened residual ``z``, the
+        whitened linear responses, and ``log|C_SS|``. If there are no latent
+        linear coefficients, the result is the pure state-space density. With
+        latent coefficients, Discovery evaluates the Woodbury quadratic and
+        determinant for ``I + (WU) Phi (WU).T``. The final normalization uses
+        the number of realized rows, not the padded tensor size.
+
+        Parameters
+        ----------
+        parameters
+            Mapping whose keys must equal ``parameter_names`` exactly. Values
+            may be JAX tracers, so this call can be differentiated and JIT
+            compiled.
+
+        Returns
+        -------
+        Any
+            Scalar JAX array containing the normalized log likelihood.
+
+        Examples
+        --------
+        Schematic continuation of the class example:
+
+        .. code-block:: python
+
+            log_probability = likelihood(theta)
+            assert log_probability.shape == ()
+        """
         kf_inputs, design_matrix = self.prepare(parameters)
         z, whitened_design_matrix, ss_logdet = innovation_whiten(
             kf_inputs, design_matrix

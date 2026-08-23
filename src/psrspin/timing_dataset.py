@@ -13,22 +13,33 @@ the input TOA record, before PINT's observatory-clock and ``TIME`` corrections.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
-_FEATHER_KIND = "psrspin.TimingDataset"
-_FEATHER_VERSION = 3
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _owned_array(value, *, dtype, ndim: int, name: str) -> np.ndarray:
-    """Return a writable, contiguous NumPy copy owned by the dataset."""
+    """Return a writable, contiguous NumPy copy owned by the dataset.
+
+    Copying here prevents later mutation of a caller-owned array from changing
+    the scientific contents (and therefore the fingerprint) of a constructed
+    :class:`TimingDataset`.
+
+    Examples
+    --------
+    >>> source = np.array([1, 2])
+    >>> owned = _owned_array(source, dtype=np.float64, ndim=1, name="values")
+    >>> source[0] = 99
+    >>> owned.tolist()
+    [1.0, 2.0]
+    >>> owned.flags.c_contiguous and owned.flags.writeable
+    True
+    """
     array = np.array(value, dtype=dtype, copy=True, order="C")
     if array.ndim != ndim:
         raise ValueError(f"{name} must be {ndim}-dimensional")
@@ -36,6 +47,19 @@ def _owned_array(value, *, dtype, ndim: int, name: str) -> np.ndarray:
 
 
 def _string_array(value, *, name: str) -> np.ndarray:
+    """Copy exact string identifiers into a one-dimensional NumPy array.
+
+    Values are type-checked rather than coerced so that backend names, time
+    scales, and other scientific identifiers cannot change silently.
+
+    Examples
+    --------
+    Leading and trailing whitespace is preserved for the owning validation
+    layer to interpret:
+
+    >>> _string_array([" A", "B "], name="backend_flags").tolist()
+    [' A', 'B ']
+    """
     strings = []
     for item in value:
         if not isinstance(item, str):
@@ -46,7 +70,21 @@ def _string_array(value, *, name: str) -> np.ndarray:
 
 
 def _row_id_array(value) -> np.ndarray:
-    """Return the owned, read-only integer row identity."""
+    """Return the owned, read-only signed-integer row identity.
+
+    The identifiers preserve the source-row mapping after chronological
+    sorting.  They need not be in ascending order, but the
+    :class:`TimingDataset` constructor later requires them to be unique and
+    nonnegative.
+
+    Examples
+    --------
+    >>> row_id = _row_id_array([2, 0, 1])
+    >>> row_id.tolist(), row_id.dtype == np.dtype(np.int64)
+    ([2, 0, 1], True)
+    >>> row_id.flags.writeable
+    False
+    """
     array = np.asarray(value)
     if array.ndim != 1:
         raise ValueError("row_id must be 1-dimensional")
@@ -63,6 +101,17 @@ def _row_id_array(value) -> np.ndarray:
 def _canonical_pairs(
     value: Iterable[Sequence[str]], *, name: str, hash_values: bool = False
 ) -> tuple[tuple[str, str], ...]:
+    """Validate and key-sort reproducibility metadata pairs.
+
+    Sorting makes fingerprints independent of the caller's mapping order while
+    retaining every key and value exactly.  With ``hash_values=True``, each
+    value must be a lowercase SHA-256 digest.
+
+    Examples
+    --------
+    >>> _canonical_pairs([("software", "1.2"), ("ephem", "DE440")], name="meta")
+    (('ephem', 'DE440'), ('software', '1.2'))
+    """
     pairs_list = []
     for key, item in value:
         if not isinstance(key, str) or not isinstance(item, str):
@@ -79,12 +128,26 @@ def _canonical_pairs(
 
 
 def _longdouble_text(value: np.longdouble) -> str:
+    """Encode a long-double scalar as a round-trippable decimal string.
+
+    Examples
+    --------
+    >>> value = np.longdouble("58000.123456789012345")
+    >>> bool(np.longdouble(_longdouble_text(value)) == value)
+    True
+    """
     return np.format_float_scientific(
         np.longdouble(value), unique=True, trim="k", exp_digits=2
     )
 
 
 def _update_strings(digest, name: str, values: Iterable[str]) -> None:
+    """Append a named, length-delimited string sequence to ``digest``.
+
+    Length prefixes prevent different string partitions, such as ``("ab",
+    "c")`` and ``("a", "bc")``, from sharing the same byte stream.  This
+    helper mutates the supplied hash object and returns ``None``.
+    """
     digest.update(name.encode("utf-8"))
     for value in values:
         encoded = value.encode("utf-8")
@@ -93,6 +156,7 @@ def _update_strings(digest, name: str, values: Iterable[str]) -> None:
 
 
 def _update_float64(digest, name: str, values) -> None:
+    """Append a named array's shape and canonical little-endian floats."""
     array = np.ascontiguousarray(np.asarray(values, dtype="<f8"))
     digest.update(name.encode("utf-8"))
     digest.update(np.asarray(array.shape, dtype="<i8").tobytes())
@@ -100,6 +164,7 @@ def _update_float64(digest, name: str, values) -> None:
 
 
 def _update_int64(digest, name: str, values) -> None:
+    """Append a named array's shape and canonical little-endian integers."""
     array = np.ascontiguousarray(np.asarray(values, dtype="<i8"))
     digest.update(name.encode("utf-8"))
     digest.update(np.asarray(array.shape, dtype="<i8").tobytes())
@@ -108,7 +173,41 @@ def _update_int64(digest, name: str, values) -> None:
 
 @dataclass(slots=True, eq=False)
 class TimingDataset:
-    """Fixed timing products with one verified row order and time origin."""
+    """Fixed timing products with one verified row order and time origin.
+
+    This is the canonical boundary between a one-shot timing-model evaluation
+    and repeated likelihood calls.  Every row-aligned array is copied and
+    checked against a common nonzero row count.  ``row_id`` preserves the
+    original input-row identity, whereas array position follows nondecreasing
+    ``state_time_s``.
+
+    The two relative clocks intentionally serve different models:
+
+    - ``ssb_toa_s`` indexes retained timing-design and Fourier-GP responses;
+    - ``state_time_s`` indexes the physical neutron-star state, with its first
+      value fixed to zero.
+
+    Both clocks are relative to ``time_origin_mjd_tdb``.  The v1 contract also
+    requires one constant positive ``omega_ref_rad_s`` and forbids the exact
+    PINT labels ``Offset``, ``F0``, and ``F1`` among retained, freely
+    marginalized timing columns, because those directions belong to the
+    physical phase/spin/spin-down model.  ``removed_owned_labels`` records
+    which of those labels the upstream adapter actually removed.
+
+    Examples
+    --------
+    For an assembled in-memory dataset, the immediate scientific products and
+    identity are available directly:
+
+    .. code-block:: python
+
+        dataset.n_rows                 # immediate row count
+        dataset.reference_omega_rad_s  # fixed v1 angular frequency
+        dataset.dataset_fingerprint    # current scientific-content identity
+
+    Constructing the dataset from observational inputs and assembling a
+    likelihood are separate adapter and runtime steps.
+    """
 
     pulsar_name: str
     residual_s: np.ndarray
@@ -132,6 +231,15 @@ class TimingDataset:
     provenance: tuple[tuple[str, str], ...]
 
     def __post_init__(self) -> None:
+        """Own and validate every scientific field at the dataset boundary.
+
+        Validation covers exact string/integer identity, row alignment,
+        finite values, positive uncertainties/frequencies/angular frequency,
+        chronological state time, the unit sky vector, timing-column
+        ownership, and reproducibility metadata.  Ordinary numerical arrays
+        remain writable by ownership convention; ``row_id`` alone is made
+        read-only because it is the persistent source-row identity.
+        """
         if not isinstance(self.pulsar_name, str):
             raise TypeError("pulsar_name must be a string")
         if not self.pulsar_name.strip():
@@ -142,10 +250,7 @@ class TimingDataset:
                 self.residual_s, dtype=np.float64, ndim=1, name="residual_s"
             ),
             "site_toa_mjd": _owned_array(
-                self.site_toa_mjd,
-                dtype=np.longdouble,
-                ndim=1,
-                name="site_toa_mjd",
+                self.site_toa_mjd, dtype=np.longdouble, ndim=1, name="site_toa_mjd"
             ),
             "site_time_scale": _string_array(
                 self.site_time_scale, name="site_time_scale"
@@ -167,10 +272,7 @@ class TimingDataset:
             ),
             "backend_flags": _string_array(self.backend_flags, name="backend_flags"),
             "omega_ref_rad_s": _owned_array(
-                self.omega_ref_rad_s,
-                dtype=np.float64,
-                ndim=1,
-                name="omega_ref_rad_s",
+                self.omega_ref_rad_s, dtype=np.float64, ndim=1, name="omega_ref_rad_s"
             ),
             "row_id": _row_id_array(self.row_id),
         }
@@ -301,19 +403,43 @@ class TimingDataset:
 
     @property
     def n_rows(self) -> int:
+        """Return the common number of row-aligned timing observations."""
         return self.residual_s.size
 
     @property
     def reference_omega_rad_s(self) -> float:
+        """Return the scalar angular frequency shared by all v1 rows."""
         return float(self.omega_ref_rad_s[0])
 
     @property
     def dataset_fingerprint(self) -> str:
-        """Fingerprint the dataset's current scientific content."""
+        """Return a SHA-256 fingerprint of the current scientific content.
+
+        The value is recomputed on access rather than cached.  Consequently,
+        intentional mutation of an owned numerical array changes the returned
+        fingerprint and therefore the identity used for run metadata and
+        checkpoint compatibility.
+
+        Examples
+        --------
+        The public result is always a lowercase hexadecimal SHA-256 digest:
+
+        .. code-block:: python
+
+            fingerprint = dataset.dataset_fingerprint  # schematic dataset
+            len(fingerprint) == 64
+
+        The expression above is immediate; no likelihood evaluation occurs.
+        """
         return self._calculate_dataset_fingerprint()
 
     def _calculate_dataset_fingerprint(self) -> str:
-        """Fingerprint every scientific field persisted by the Feather format."""
+        """Hash every scientific field that defines the dataset identity.
+
+        Floating-point arrays use canonical little-endian 64-bit bytes, while
+        site/origin MJDs use round-trippable decimal strings so that available
+        ``longdouble`` precision is not discarded.
+        """
         digest = hashlib.sha256()
         _update_strings(digest, "pulsar_name", (self.pulsar_name,))
         _update_strings(
@@ -348,181 +474,5 @@ class TimingDataset:
             _update_strings(digest, name, (f"{key}\0{value}" for key, value in pairs))
         return digest.hexdigest()
 
-    def to_feather(self, path: str | Path) -> None:
-        """Write the versioned psrspin Feather format."""
-        write_timing_dataset_feather(self, path)
 
-    @classmethod
-    def from_feather(cls, path: str | Path) -> TimingDataset:
-        """Read only the versioned psrspin Feather format."""
-        return read_timing_dataset_feather(path)
-
-
-def _feather_metadata(dataset: TimingDataset) -> dict[str, object]:
-    return {
-        "kind": _FEATHER_KIND,
-        "version": _FEATHER_VERSION,
-        "pulsar_name": dataset.pulsar_name,
-        "time_origin_mjd_tdb": _longdouble_text(dataset.time_origin_mjd_tdb),
-        "sky_position_icrs": dataset.sky_position_icrs.tolist(),
-        "timing_design_labels": list(dataset.timing_design_labels),
-        "timing_design_units": list(dataset.timing_design_units),
-        "removed_owned_labels": list(dataset.removed_owned_labels),
-        "input_hashes": [list(pair) for pair in dataset.input_hashes],
-        "software_versions": [list(pair) for pair in dataset.software_versions],
-        "provenance": [list(pair) for pair in dataset.provenance],
-        "dataset_fingerprint": dataset.dataset_fingerprint,
-    }
-
-
-def write_timing_dataset_feather(dataset: TimingDataset, path: str | Path) -> None:
-    """Write ``dataset`` without downcasting high-precision site/origin MJDs."""
-    try:
-        import pyarrow as pa
-        from pyarrow import feather
-    except ModuleNotFoundError as exc:  # pragma: no cover - dependency error path
-        raise ModuleNotFoundError(
-            "pyarrow is required for the versioned TimingDataset Feather format"
-        ) from exc
-
-    columns = {
-        "residual_s": pa.array(dataset.residual_s),
-        "site_toa_mjd_decimal": pa.array(
-            [_longdouble_text(value) for value in dataset.site_toa_mjd]
-        ),
-        "site_time_scale": pa.array(dataset.site_time_scale.tolist()),
-        "ssb_toa_s": pa.array(dataset.ssb_toa_s),
-        "state_time_s": pa.array(dataset.state_time_s),
-        "nominal_uncertainty_s": pa.array(dataset.nominal_uncertainty_s),
-        "frequency_mhz": pa.array(dataset.frequency_mhz),
-        "backend_flags": pa.array(dataset.backend_flags.tolist()),
-        "omega_ref_rad_s": pa.array(dataset.omega_ref_rad_s),
-        "row_id": pa.array(dataset.row_id),
-    }
-    for column, values in enumerate(dataset.timing_design_matrix.T):
-        columns[f"timing_design_{column:06d}"] = pa.array(values)
-
-    table = pa.table(columns)
-    metadata = dict(table.schema.metadata or {})
-    metadata[b"psrspin_timing_dataset"] = json.dumps(
-        _feather_metadata(dataset), sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    feather.write_feather(table.replace_schema_metadata(metadata), Path(path))
-
-
-def read_timing_dataset_feather(path: str | Path) -> TimingDataset:
-    """Read a versioned psrspin cache and reject other Feather formats."""
-    try:
-        from pyarrow import feather
-    except ModuleNotFoundError as exc:  # pragma: no cover - dependency error path
-        raise ModuleNotFoundError(
-            "pyarrow is required for the versioned TimingDataset Feather format"
-        ) from exc
-
-    table = feather.read_table(Path(path))
-    encoded = (table.schema.metadata or {}).get(b"psrspin_timing_dataset")
-    if encoded is None:
-        raise ValueError(
-            "not a versioned psrspin TimingDataset Feather file; other Feather "
-            "formats lack the required identity, time axes, units, and fingerprint"
-        )
-    try:
-        metadata = json.loads(encoded)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("invalid psrspin TimingDataset Feather metadata") from exc
-    if (
-        metadata.get("kind") != _FEATHER_KIND
-        or metadata.get("version") != _FEATHER_VERSION
-    ):
-        raise ValueError("unsupported psrspin TimingDataset Feather kind or version")
-
-    n_design = len(metadata.get("timing_design_labels", ()))
-    base_columns = {
-        "residual_s",
-        "site_toa_mjd_decimal",
-        "site_time_scale",
-        "ssb_toa_s",
-        "state_time_s",
-        "nominal_uncertainty_s",
-        "frequency_mhz",
-        "backend_flags",
-        "omega_ref_rad_s",
-        "row_id",
-    }
-    expected_columns = base_columns | {
-        f"timing_design_{column:06d}" for column in range(n_design)
-    }
-    if set(table.column_names) != expected_columns:
-        raise ValueError(
-            "versioned TimingDataset Feather columns do not match metadata"
-        )
-
-    def numeric(name: str, dtype) -> np.ndarray:
-        return np.asarray(table[name].combine_chunks().to_numpy(), dtype=dtype)
-
-    def strings(name: str) -> list[str]:
-        values = table[name].to_pylist()
-        if any(not isinstance(item, str) for item in values):
-            raise ValueError(
-                f"versioned TimingDataset column {name} must contain strings"
-            )
-        return values
-
-    n_rows = table.num_rows
-    if n_design:
-        design = np.column_stack(
-            [
-                numeric(f"timing_design_{column:06d}", np.float64)
-                for column in range(n_design)
-            ]
-        )
-    else:
-        design = np.empty((n_rows, 0), dtype=np.float64)
-
-    persisted_fingerprint = metadata.get("dataset_fingerprint")
-    if (
-        not isinstance(persisted_fingerprint, str)
-        or _HASH_RE.fullmatch(persisted_fingerprint) is None
-    ):
-        raise ValueError(
-            "versioned TimingDataset dataset_fingerprint must be a lowercase "
-            "SHA-256 digest"
-        )
-
-    dataset = TimingDataset(
-        pulsar_name=metadata["pulsar_name"],
-        residual_s=numeric("residual_s", np.float64),
-        site_toa_mjd=np.asarray(
-            [np.longdouble(item) for item in strings("site_toa_mjd_decimal")],
-            dtype=np.longdouble,
-        ),
-        site_time_scale=strings("site_time_scale"),
-        ssb_toa_s=numeric("ssb_toa_s", np.float64),
-        state_time_s=numeric("state_time_s", np.float64),
-        time_origin_mjd_tdb=np.longdouble(metadata["time_origin_mjd_tdb"]),
-        nominal_uncertainty_s=numeric("nominal_uncertainty_s", np.float64),
-        frequency_mhz=numeric("frequency_mhz", np.float64),
-        backend_flags=strings("backend_flags"),
-        omega_ref_rad_s=numeric("omega_ref_rad_s", np.float64),
-        sky_position_icrs=metadata["sky_position_icrs"],
-        timing_design_matrix=design,
-        timing_design_labels=tuple(metadata["timing_design_labels"]),
-        timing_design_units=tuple(metadata["timing_design_units"]),
-        removed_owned_labels=tuple(metadata["removed_owned_labels"]),
-        row_id=np.asarray(table["row_id"].combine_chunks().to_numpy()),
-        input_hashes=tuple(tuple(pair) for pair in metadata["input_hashes"]),
-        software_versions=tuple(tuple(pair) for pair in metadata["software_versions"]),
-        provenance=tuple(tuple(pair) for pair in metadata["provenance"]),
-    )
-    if dataset.dataset_fingerprint != persisted_fingerprint:
-        raise ValueError(
-            "persisted dataset_fingerprint does not match reconstructed TimingDataset"
-        )
-    return dataset
-
-
-__all__ = [
-    "TimingDataset",
-    "read_timing_dataset_feather",
-    "write_timing_dataset_feather",
-]
+__all__ = ["TimingDataset"]

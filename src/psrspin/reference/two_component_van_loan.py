@@ -32,13 +32,65 @@ def make_two_component_fqb_van_loan_four_state(
     Q_xitot,
     p_xic,
 ):
-    """Return full four-state reference ``F``, ``Q``, and ``B`` arrays.
+    r"""Return full four-state reference ``F``, ``Q``, and ``B`` arrays.
+
+    The state order is
+    ``(delta_phi_c, delta_phi_s, delta_omega_c, delta_omega_s)``. For every
+    interval, the returned arrays define
+
+    .. math::
+
+        x_{i+1} = F_i x_i + B_i + w_i, \qquad
+        w_i \sim \mathcal N(0, Q_i).
 
     Large intervals are reduced to a base interval no longer than
     ``0.5 * tau``. The base discretization uses matrix exponentials and the
     Van Loan covariance construction; repeated semigroup doubling then reaches
     the requested interval without exponentiating the unstable ``-A.T`` block
     over a large ``dt / tau``.
+
+    Parameters
+    ----------
+    dts
+        One-dimensional non-negative time intervals in seconds.
+    tau
+        Positive crust--superfluid coupling time in seconds.
+    lag
+        Signed equilibrium crust-minus-superfluid angular-frequency lag.
+    d_omgc_dot
+        Common reference angular acceleration.
+    ratio
+        Positive inertia ratio ``I_s / I_c``.
+    Q_xitot
+        Non-negative total-inertia-normalized torque-noise intensity.
+    p_xic
+        Fraction of ``Q_xitot`` assigned to the crust, in ``[0, 1]``.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        ``F`` and ``Q`` with shape ``(len(dts), 4, 4)``, followed by ``B``
+        with shape ``(len(dts), 4)``.
+
+    Examples
+    --------
+    A zero interval has an exact identity transition and no accumulated drive
+    or process covariance:
+
+    >>> F, Q, B = make_two_component_fqb_van_loan_four_state(
+    ...     np.array([0.0]),
+    ...     tau=2.0,
+    ...     lag=0.0,
+    ...     d_omgc_dot=0.0,
+    ...     ratio=0.25,
+    ...     Q_xitot=0.0,
+    ...     p_xic=0.4,
+    ... )
+    >>> F.shape, Q.shape, B.shape
+    ((1, 4, 4), (1, 4, 4), (1, 4))
+    >>> zero_counts = (int(np.count_nonzero(Q)), int(np.count_nonzero(B)))
+    >>> np.array_equal(F[0], np.eye(4)), zero_counts
+    (True, (0, 0))
     """
     dts = np.asarray(dts, dtype=np.float64)
     if dts.ndim != 1 or not np.all(np.isfinite(dts)) or np.any(dts < 0.0):
@@ -101,7 +153,37 @@ def make_two_component_fqb_van_loan_four_state(
 
 
 def project_four_state_to_observed_three_state(F, Q, B):
-    """Project the full state onto ``(phi_c, omega_c, omega_s)``."""
+    """Retain the ``(delta_phi_c, delta_omega_c, delta_omega_s)`` marginal.
+
+    The omitted superfluid phase does not drive any retained coordinate in the
+    four-state model, so selecting rows and columns ``(0, 2, 3)`` gives the
+    closed three-state transition that production constructs independently.
+    Leading batch dimensions are preserved.
+
+    Parameters
+    ----------
+    F, Q
+        Full-state transition and process-covariance arrays, with their final
+        two axes ordered as the four-state coordinates.
+    B
+        Full-state drive array with its final axis ordered the same way.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        The sliced transition, covariance, and drive arrays.
+
+    Examples
+    --------
+    >>> F = np.arange(16).reshape(4, 4)
+    >>> Q = F + 100
+    >>> B = np.arange(4)
+    >>> F3, Q3, B3 = project_four_state_to_observed_three_state(F, Q, B)
+    >>> F3.tolist()
+    [[0, 2, 3], [8, 10, 11], [12, 14, 15]]
+    >>> Q3.shape, B3.tolist()
+    ((3, 3), [0, 2, 3])
+    """
     retained = np.array([0, 2, 3])
     return (
         np.take(np.take(F, retained, axis=-2), retained, axis=-1),
@@ -111,13 +193,63 @@ def project_four_state_to_observed_three_state(F, Q, B):
 
 
 def make_two_component_fqb_van_loan(dts, **parameters):
-    """Return the reduced three-state marginal used by production."""
+    """Return the independent three-state reference used to test production.
+
+    This convenience wrapper constructs the four-state Van Loan arrays and
+    applies :func:`project_four_state_to_observed_three_state`. ``parameters``
+    therefore has the same names and validation rules as
+    :func:`make_two_component_fqb_van_loan_four_state`.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        ``F`` and ``Q`` with shape ``(len(dts), 3, 3)``, followed by ``B``
+        with shape ``(len(dts), 3)``.
+
+    Examples
+    --------
+    >>> F, Q, B = make_two_component_fqb_van_loan(
+    ...     [0.0], tau=1.0, lag=0.0, d_omgc_dot=0.0,
+    ...     ratio=1.0, Q_xitot=0.0, p_xic=0.5,
+    ... )
+    >>> F.shape, Q.shape, B.shape
+    ((1, 3, 3), (1, 3, 3), (1, 3))
+    >>> np.array_equal(F[0], np.eye(3))
+    True
+    """
     return project_four_state_to_observed_three_state(
         *make_two_component_fqb_van_loan_four_state(dts, **parameters)
     )
 
 
 def _discretize_scaled_interval(interval, drift, diffusion, drive):
+    r"""Discretize one dimensionless affine diffusion interval.
+
+    For the scaled continuous-time model
+
+    .. math::
+
+        dz = (A z + b)\,du + L\,dW, \qquad LL^{\mathsf T}=D,
+
+    ``drift``, ``diffusion``, and ``drive`` are ``A``, ``D``, and ``b``.
+    The result is the transition ``F``, accumulated covariance ``Q``, and
+    affine offset ``B`` over ``interval``. Intervals above
+    ``_MAX_BASE_INTERVAL`` are assembled by repeated exact semigroup doubling.
+
+    This private helper assumes its scalar interval and compatible matrix
+    shapes have already been validated by the public caller.
+
+    Examples
+    --------
+    With zero drift, diffusion 4, and drive 3, an interval of 0.25 accumulates
+    covariance 1 and offset 0.75:
+
+    >>> F, Q, B = _discretize_scaled_interval(
+    ...     0.25, np.zeros((1, 1)), np.array([[4.0]]), np.array([3.0])
+    ... )
+    >>> F.tolist(), Q.tolist(), B.tolist()
+    ([[1.0]], [[1.0]], [0.75])
+    """
     dimension = drift.shape[0]
     if interval == 0.0:
         return (

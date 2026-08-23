@@ -24,7 +24,8 @@ from pydantic import (
 
 from psrspin.parameters import ParameterSpec
 
-_MAX_SEED = 2**32 - 2
+# Use nonnegative signed-64-bit seeds; nested resampling also uses ``seed + 1``.
+_MAX_SEED = 2**63 - 2
 
 
 class _StrictModel(BaseModel):
@@ -51,16 +52,6 @@ class PintInputConfig(_StrictModel):
         if not self.ephem.strip() or not self.backend_flag.strip():
             raise ValueError("ephem and backend_flag must be nonblank")
         return self
-
-
-class FeatherInputConfig(_StrictModel):
-    kind: Literal["feather"]
-    path: Path
-
-
-InputConfig = Annotated[
-    PintInputConfig | FeatherInputConfig, Field(discriminator="kind")
-]
 
 
 class MeasurementConfig(_StrictModel):
@@ -121,7 +112,7 @@ class UniformParameterConfig(_StrictModel):
 
     @model_validator(mode="after")
     def validate_bounds(self):
-        ParameterSpec("uniform", low=self.low, high=self.high)
+        self.to_specification()
         return self
 
     def to_specification(self) -> ParameterSpec:
@@ -135,7 +126,7 @@ class LogUniformParameterConfig(_StrictModel):
 
     @model_validator(mode="after")
     def validate_bounds(self):
-        ParameterSpec("log_uniform", low=self.low, high=self.high)
+        self.to_specification()
         return self
 
     def to_specification(self) -> ParameterSpec:
@@ -185,7 +176,7 @@ class OutputConfig(_StrictModel):
 
 class RunConfig(_StrictModel):
     schema_version: Literal[1]
-    input: InputConfig
+    input: PintInputConfig | None = None
     measurement: MeasurementConfig
     physical: PhysicalConfig
     linear_components: LinearComponentsConfig
@@ -203,14 +194,10 @@ class RunConfig(_StrictModel):
     @field_validator("parameters")
     @classmethod
     def validate_parameter_names(cls, value):
-        if not value:
-            raise ValueError("parameters cannot be empty")
         invalid = [
             name
             for name in value
-            if not isinstance(name, str)
-            or not name.strip()
-            or name.startswith("__psrspin_")
+            if not name.strip() or name.startswith("__psrspin_")
         ]
         if invalid:
             raise ValueError(f"invalid public parameter names: {invalid}")
@@ -245,7 +232,7 @@ def load_run_config(path: str | Path) -> RunConfig:
     with source.open("rb") as stream:
         config = RunConfig.model_validate(tomllib.load(stream))
     base = source.parent
-    if config.input.kind == "pint":
+    if config.input is not None:
         input_config = config.input.model_copy(
             update={
                 "parfile": _resolved(config.input.parfile, base),
@@ -253,9 +240,7 @@ def load_run_config(path: str | Path) -> RunConfig:
             }
         )
     else:
-        input_config = config.input.model_copy(
-            update={"path": _resolved(config.input.path, base)}
-        )
+        input_config = None
     output = config.output.model_copy(
         update={"directory": _resolved(config.output.directory, base)}
     )
@@ -263,12 +248,11 @@ def load_run_config(path: str | Path) -> RunConfig:
 
 
 def resolved_config_toml(config: RunConfig) -> str:
-    """Serialize the validated, path-resolved configuration as TOML."""
+    """Serialize the configuration with its current path values as TOML."""
     return tomlkit.dumps(config.model_dump(mode="json", exclude_none=True))
 
 
 __all__ = [
-    "FeatherInputConfig",
     "FixedParameterConfig",
     "JaxnsSamplerConfig",
     "LinearComponentsConfig",

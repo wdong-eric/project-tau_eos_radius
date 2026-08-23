@@ -1,8 +1,15 @@
-"""One-shot PINT adapter for the fixed :class:`~psrspin.timing_dataset.TimingDataset`.
+"""One-shot PINT preprocessing for a canonical timing dataset.
 
-PINT is imported only inside :func:`load_pint_timing_dataset`.  The resulting
-object contains ordinary owned NumPy/string products, so likelihood and
-sampler code neither imports nor calls PINT.
+PINT and the PINT-specific Astropy machinery are imported lazily inside the
+loader and its private helper functions.  The resulting
+:class:`~psrspin.timing_dataset.TimingDataset` contains owned NumPy and string
+products, so likelihood and sampler code neither imports nor calls PINT.
+
+This boundary evaluates the supplied timing model once; it does not fit the
+model.  Exact ``Offset``, ``F0``, and ``F1`` design columns are removed because
+the physical state-space model owns those directions.  Other PINT timing
+columns that are included by ``incfrozen=False`` remain in their original
+labeled coordinates for a separate proper Gaussian prior.
 """
 
 from __future__ import annotations
@@ -22,6 +29,21 @@ _BIPM_RE = re.compile(r"^BIPM\d{4}$")
 
 
 def _hash_file(path: Path) -> str:
+    """Return the SHA-256 hex digest of a file's exact bytes.
+
+    The file is streamed in one-mebibyte chunks so provenance hashing does not
+    require loading a large timing input into memory.
+
+    Examples
+    --------
+    >>> from tempfile import TemporaryDirectory
+    >>> with TemporaryDirectory() as directory:
+    ...     path = Path(directory) / "input.par"
+    ...     _ = path.write_bytes(b"abc")
+    ...     digest = _hash_file(path)
+    >>> digest
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    """
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -30,7 +52,19 @@ def _hash_file(path: Path) -> str:
 
 
 def _hash_decimal_vector(values: np.ndarray) -> str:
-    """Hash a numeric vector through a platform-readable decimal encoding."""
+    """Hash numeric values through an unambiguous decimal encoding.
+
+    Values are first represented as local ``np.longdouble`` scalars.  Each
+    unique scientific-notation byte string is prefixed by its byte length before
+    it enters the SHA-256 stream, preventing concatenation ambiguities.  The
+    decimal representation is inspectable but still reflects the platform's
+    ``longdouble`` precision.
+
+    Examples
+    --------
+    >>> _hash_decimal_vector(np.array([1.0, 2.0]))
+    '303645385cb7648e28188054236121e793034b5ee16cbf587ecb0dd389402692'
+    """
     digest = hashlib.sha256()
     for value in np.asarray(values, dtype=np.longdouble):
         text = np.format_float_scientific(value, unique=True, trim="k", exp_digits=2)
@@ -41,6 +75,26 @@ def _hash_decimal_vector(values: np.ndarray) -> str:
 
 
 def _input_hashes(parfile: Path, toas) -> tuple[tuple[str, str], ...]:
+    """Merge the parfile digest with PINT-recorded timing-input digests.
+
+    Paths are resolved, deduplicated, and returned in sorted order.  If PINT
+    records a digest for the same resolved parfile and it disagrees with the
+    bytes read here, the ambiguity is rejected rather than choosing one value.
+    Byte-valued PINT digests are converted to hexadecimal text.
+
+    Examples
+    --------
+    >>> from tempfile import TemporaryDirectory
+    >>> from types import SimpleNamespace
+    >>> with TemporaryDirectory() as directory:
+    ...     path = Path(directory) / "input.par"
+    ...     _ = path.write_bytes(b"abc")
+    ...     hashes = _input_hashes(path, SimpleNamespace(hashes={}))
+    >>> hashes[0][0].endswith("input.par")
+    True
+    >>> hashes[0][1]
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    """
     paths_and_hashes = {str(parfile.resolve()): _hash_file(parfile)}
     for name, digest in toas.hashes.items():
         path = Path(name)
@@ -53,6 +107,20 @@ def _input_hashes(parfile: Path, toas) -> tuple[tuple[str, str], ...]:
 
 
 def _unit_text(unit) -> str:
+    """Render an Astropy unit with an explicit dimensionless token.
+
+    PINT design-matrix units are retained as exact metadata strings.  Astropy
+    normally renders a dimensionless unit as ``""``; replacing only that case
+    with ``"dimensionless"`` distinguishes a real unit from missing metadata.
+
+    Examples
+    --------
+    >>> import astropy.units as u
+    >>> _unit_text(u.dimensionless_unscaled)
+    'dimensionless'
+    >>> _unit_text(u.s / u.Hz)
+    's / Hz'
+    """
     # Astropy renders dimensionless as an empty string; use an explicit token so
     # a dimensionless derivative is distinguishable from missing unit metadata.
     text = unit.to_string()
@@ -60,6 +128,24 @@ def _unit_text(unit) -> str:
 
 
 def _validate_scalar_narrowband_toas(toas, *, backend_flag: str) -> list[str]:
+    """Validate scalar narrowband row semantics and return backend labels.
+
+    The adapter rejects ``pp_dm``/``pp_dme`` wideband rows, mixed pulse-number
+    coverage, missing backend flags, non-string backend values, and blank
+    backend values.  All-or-none pulse-number coverage is accepted, but pulse
+    numbers are not returned by this boundary.  Backend strings are preserved
+    exactly; surrounding whitespace is checked for blankness but not stripped.
+
+    Schematic example
+    -----------------
+    .. code-block:: python
+
+        backend = _validate_scalar_narrowband_toas(toas, backend_flag="be")
+        assert backend == ["A", "B", "A"]
+
+    Here ``toas`` is a PINT ``TOAs`` object with one ``-be`` value on every
+    scalar narrowband row.  The returned list is row aligned with that object.
+    """
     n_rows = len(toas)
     wideband_rows = [
         row
@@ -99,6 +185,22 @@ def _validate_scalar_narrowband_toas(toas, *, backend_flag: str) -> list[str]:
 
 
 def _validate_fixed_model(model) -> None:
+    """Reject PINT components that overlap psrspin parameter ownership.
+
+    Phase offset is owned by the physical state model, while EFAC, EQUAD,
+    ECORR, and GP noise are owned by the Discovery boundary.  This helper
+    therefore rejects ``PhaseOffset``/``PHOFF`` and every PINT noise component.
+    It does not fit the timing model or require all other timing parameters to
+    be frozen; their unfrozen design columns can be retained for later linear
+    marginalization.
+
+    Examples
+    --------
+    >>> from types import SimpleNamespace
+    >>> model = SimpleNamespace(components={}, NoiseComponent_list=[])
+    >>> _validate_fixed_model(model) is None
+    True
+    """
     if "PhaseOffset" in model.components or hasattr(model, "PHOFF"):
         raise ValueError(
             "PINT PhaseOffset/PHOFF is not supported because phase offset is owned "
@@ -115,6 +217,27 @@ def _validate_fixed_model(model) -> None:
 
 
 def _reject_legacy_scaled_error_commands(toas) -> None:
+    """Reject legacy ``.tim`` commands that pre-scale nominal TOA errors.
+
+    PINT applies ``EFAC``, ``EQUAD``, ``T2EFAC``, and ``T2EQUAD`` commands while
+    parsing a timing file.  Accepting those already-scaled errors would overlap
+    Discovery's measurement-noise ownership, so any such parsed command is a
+    hard error.
+
+    Examples
+    --------
+    >>> from types import SimpleNamespace
+    >>> clean = SimpleNamespace(commands=[(["FORMAT", "1"], 1)])
+    >>> _reject_legacy_scaled_error_commands(clean) is None
+    True
+    >>> scaled = SimpleNamespace(commands=[(["EFAC", "2.0"], 1)])
+    >>> try:
+    ...     _reject_legacy_scaled_error_commands(scaled)
+    ... except ValueError as error:
+    ...     message = str(error)
+    >>> message.startswith("legacy .tim EFAC/EQUAD commands are not allowed")
+    True
+    """
     forbidden = {"EFAC", "EQUAD", "T2EFAC", "T2EQUAD"}
     commands = [
         tokens
@@ -125,14 +248,35 @@ def _reject_legacy_scaled_error_commands(toas) -> None:
         rendered = ", ".join(" ".join(map(str, tokens)) for tokens in commands)
         raise ValueError(
             "legacy .tim EFAC/EQUAD commands are not allowed because PINT has "
-            "already scaled the nominal errors before the psrspin boundary: "
-            + rendered
+            "already scaled the nominal errors before the psrspin boundary: " + rendered
         )
 
 
 def _precision_provenance(
     *, allow_reduced_precision: bool
 ) -> tuple[tuple[str, str], ...]:
+    """Record platform mantissas and enforce the preprocessing precision policy.
+
+    Production timing preprocessing requires ``np.longdouble`` to carry more
+    mantissa bits than ``float64``.  Platforms where it does not test the
+    truthiness of ``allow_reduced_precision`` before proceeding; the annotated
+    public contract expects callers to pass a boolean.  The override is intended
+    only for explicitly accepted diagnostics or tests and is recorded in the
+    returned provenance pairs.
+
+    Examples
+    --------
+    >>> records = dict(_precision_provenance(allow_reduced_precision=True))
+    >>> records["allow_reduced_precision"]
+    'true'
+    >>> set(records) == {
+    ...     "allow_reduced_precision",
+    ...     "np_float64_nmant",
+    ...     "np_longdouble_nmant",
+    ...     "precision_mode",
+    ... }
+    True
+    """
     longdouble_nmant = int(np.finfo(np.longdouble).nmant)
     float64_nmant = int(np.finfo(np.float64).nmant)
     reduced = longdouble_nmant <= float64_nmant
@@ -152,7 +296,29 @@ def _precision_provenance(
 
 
 def _native_site_times(toas) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Undo PINT's recorded clock/TIME corrections without mutating ``toas``."""
+    """Recover input site timestamps without mutating the PINT ``TOAs`` object.
+
+    PINT's table stores corrected timestamps and records the combined clock and
+    ``TIME`` correction in each row's ``clkcorr`` flag.  This helper subtracts
+    that correction with Astropy ``TimeDelta`` arithmetic, preserving the local
+    ``longdouble`` MJD precision.  A missing ``clkcorr`` key is interpreted as
+    zero; an explicit ``None``, a nonnumeric value, or a nonfinite value is
+    rejected.
+
+    Returns
+    -------
+    native_mjd, site_time_scale, correction_s
+        Row-aligned input timestamps, their original time-scale names, and the
+        correction vector that was removed, in seconds.
+
+    Schematic example
+    -----------------
+    .. code-block:: python
+
+        native_mjd, scales, correction_s = _native_site_times(toas)
+        assert native_mjd.shape == scales.shape == correction_s.shape
+        # ``toas.table['mjd']`` itself is unchanged.
+    """
     from astropy.time import TimeDelta
     from pint.pulsar_mjd import time_to_longdouble
 
@@ -185,7 +351,29 @@ def _native_site_times(toas) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def _timing_artifact_provenance(
     *, toas, resolved_ephem: str, correction_s: np.ndarray
 ) -> tuple[tuple[str, str], ...]:
-    """Record the reproducibility artifacts PINT/Astropy expose at runtime."""
+    """Record timing artifacts exposed by the live PINT/Astropy objects.
+
+    The records include PINT's clock configuration, a digest of the applied
+    correction vector, observatory names, the resolved ephemeris artifact when
+    its path is exposed, and the active IERS table artifact when available.
+    Missing external paths are recorded explicitly as unavailable rather than
+    replaced by guessed files.  The helper records metadata only; it does not
+    alter the timing calculation.
+
+    Schematic example
+    -----------------
+    .. code-block:: python
+
+        records = dict(
+            _timing_artifact_provenance(
+                toas=toas,
+                resolved_ephem=toas.ephem,
+                correction_s=clock_correction_s,
+            )
+        )
+        assert "clock_correction_vector_sha256" in records
+        assert "iers_table_class" in records
+    """
     from astropy.utils import iers
     from pint import solar_system_ephemerides
 
@@ -259,12 +447,58 @@ def load_pint_timing_dataset(
     backend_flag: str,
     allow_reduced_precision: bool = False,
 ) -> TimingDataset:
-    """Evaluate one fixed PINT solution and return owned inference products.
+    """Evaluate a PINT model once and return owned, row-aligned products.
 
-    ``include_bipm``, ``planets``, and ``backend_flag`` have no defaults by
-    design: callers must make the clock, ephemeris, and noise-grouping choices
-    explicit. ``bipm_version`` is mandatory exactly when BIPM corrections are
-    enabled.
+    The loader parses the ``.par`` and ``.tim`` inputs with explicit clock,
+    ephemeris, planetary-delay, and backend-grouping choices.  It rejects PINT
+    phase-offset and noise components, legacy timing-file error scaling,
+    wideband rows, and ambiguous pulse-number or backend metadata.  It then
+    evaluates unsubtracted ``modelF0`` residuals and the native PINT design
+    matrix without performing a fit.
+
+    Exact ``Offset``, ``F0``, and ``F1`` columns are removed from that design
+    because the physical state model owns phase, spin, and spin-down.  Other
+    unfrozen columns retain PINT's labels, units, numerical sign, and mutual
+    coordinate system for later proper-prior marginalization.
+
+    Three clocks are kept distinct:
+
+    - ``site_toa_mjd`` recovers the input timestamp before PINT clock/``TIME``
+      corrections;
+    - ``ssb_toa_s`` uses PINT's barycentric TOA before binary delays; and
+    - ``state_time_s`` subtracts the full timing-model delay and sets the
+      physical propagation epoch.
+
+    A single stable sort by ``state_time_s`` is applied to every row product,
+    while ``row_id`` retains PINT's original table index.  Hashes, software
+    versions, resolved timing choices, artifact availability, and precision
+    mode are attached as reproducibility metadata.
+
+    ``ephem``, ``include_bipm``, ``planets``, and ``backend_flag`` have no
+    defaults by design. ``bipm_version`` is mandatory exactly when BIPM
+    corrections are enabled and must otherwise be ``None``.
+
+    Schematic example
+    -----------------
+    Real PINT inputs and timing artifacts are required, so this is a schematic
+    integration example rather than a doctest:
+
+    .. code-block:: python
+
+        dataset = load_pint_timing_dataset(
+            "source.par",
+            "source.tim",
+            ephem="DE440",
+            include_bipm=True,
+            bipm_version="BIPM2023",
+            planets=False,
+            backend_flag="be",
+        )
+        assert dataset.residual_s.shape == (dataset.n_rows,)
+        assert np.all(np.diff(dataset.state_time_s) >= 0.0)
+
+    The returned dataset is the immediate output.  Discovery covariance terms,
+    Kalman measurement blocks, and likelihood values are built downstream.
     """
     if type(include_bipm) is not bool or type(planets) is not bool:
         raise TypeError("include_bipm and planets must be explicit bool values")

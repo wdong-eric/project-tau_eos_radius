@@ -199,7 +199,6 @@ def run_numpyro_model_nuts(
         extra_fields=("potential_energy", "accept_prob", "num_steps"),
         **run_kwargs,
     )
-    mcmc.print_summary()
 
     sampled_param_names = tuple(
         getattr(model_fn, "_psrspin_sampled_param_names", ())

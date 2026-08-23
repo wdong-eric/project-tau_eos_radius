@@ -18,13 +18,46 @@ from psrspin.statespace import PreparedKFInputs
 
 @dataclass(frozen=True)
 class StateSpaceObservationMoments:
-    """Mean vector and covariance matrix for realized observation rows."""
+    """Unconditional Gaussian moments in flattened realized-row order.
+
+    Attributes
+    ----------
+    mean
+        One mean per realized observation row, ordered first by epoch and then
+        by the row's position within that epoch.
+    covariance
+        Dense covariance in the same order, including both propagated physical
+        state uncertainty and measurement covariance.
+
+    Examples
+    --------
+    >>> moments = StateSpaceObservationMoments(
+    ...     mean=np.array([1.0, -1.0]), covariance=np.eye(2)
+    ... )
+    >>> moments.mean.shape, moments.covariance.shape
+    ((2,), (2, 2))
+    """
 
     mean: Any
     covariance: Any
 
 
 def _realized_flat_indices(kf_inputs: PreparedKFInputs) -> np.ndarray:
+    """Locate realized rows in the epoch-major padded observation array.
+
+    Each epoch contributes its leading ``obs_dim_by_epoch[epoch]`` entries.
+    The returned indices address ``kf_inputs.y.reshape(-1)`` and arrays with
+    the same first two dimensions.
+
+    Examples
+    --------
+    >>> from types import SimpleNamespace
+    >>> toy = SimpleNamespace(
+    ...     y=np.zeros((3, 2)), obs_dim_by_epoch=np.array([1, 2, 1])
+    ... )
+    >>> _realized_flat_indices(toy).tolist()
+    [0, 2, 3, 4]
+    """
     max_obs_dim = int(kf_inputs.y.shape[1])
     return np.concatenate(
         [
@@ -37,7 +70,62 @@ def _realized_flat_indices(kf_inputs: PreparedKFInputs) -> np.ndarray:
 def materialize_state_space_observation_moments(
     kf_inputs: PreparedKFInputs,
 ) -> StateSpaceObservationMoments:
-    """Materialize moments for the realized rows of every observation epoch."""
+    r"""Materialize dense unconditional moments for all realized observations.
+
+    ``x0`` and ``P0`` are the state moments at epoch 0. For later epochs this
+    function propagates
+
+    .. math::
+
+        m_i = F_{i-1}m_{i-1} + B_{i-1}, \qquad
+        P_i = F_{i-1}P_{i-1}F_{i-1}^{\mathsf T} + Q_{i-1}.
+
+    Cross-epoch covariances are propagated from these *unconditional* state
+    covariances. They are not Kalman-filtered covariances. The observation
+    blocks are then
+
+    .. math::
+
+        C_{ij} = H_i P_{ij} H_j^{\mathsf T} + \delta_{ij} R_i.
+
+    Fixed-width padded channels are removed from both the returned mean and
+    covariance. The observed values in ``kf_inputs.y`` do not enter these
+    moments.
+
+    Parameters
+    ----------
+    kf_inputs
+        Canonical padded state-space arrays. ``F``, ``B``, and ``Q`` describe
+        the transitions between successive observation epochs.
+
+    Returns
+    -------
+    StateSpaceObservationMoments
+        Mean of shape ``(n_realized,)`` and covariance of shape
+        ``(n_realized, n_realized)``.
+
+    Examples
+    --------
+    A one-state process starts at mean 2 and variance 0.5, then acquires unit
+    process variance before its second observation:
+
+    >>> toy = PreparedKFInputs(
+    ...     y=jnp.zeros((2, 1)),
+    ...     H=jnp.ones((2, 1, 1)),
+    ...     R=0.25 * jnp.ones((2, 1, 1)),
+    ...     F=jnp.ones((1, 1, 1)),
+    ...     B=jnp.zeros((1, 1)),
+    ...     Q=jnp.ones((1, 1, 1)),
+    ...     x0=jnp.array([2.0]),
+    ...     P0=jnp.array([[0.5]]),
+    ...     obs_dim_by_epoch=np.array([1, 1], dtype=np.int32),
+    ... )
+    >>> moments = materialize_state_space_observation_moments(toy)
+    >>> np.asarray(moments.mean).tolist()
+    [2.0, 2.0]
+    >>> np.asarray(moments.covariance).tolist()
+    [[0.75, 0.5], [0.5, 1.75]]
+    """
     Fs = jnp.asarray(kf_inputs.F, dtype=jnp.float64)
     Bs = jnp.asarray(kf_inputs.B, dtype=jnp.float64)
     Qs = jnp.asarray(kf_inputs.Q, dtype=jnp.float64)
@@ -47,6 +135,7 @@ def materialize_state_space_observation_moments(
     P0 = jnp.asarray(kf_inputs.P0, dtype=jnp.float64)
 
     def predict_moments(carry, inputs):
+        """Propagate unconditional state moments through one interval."""
         mean, covariance = carry
         F, B, Q = inputs
         mean = F @ mean + B
@@ -70,12 +159,16 @@ def materialize_state_space_observation_moments(
     )
 
     def fill_column(j, covariance):
+        """Fill covariance blocks involving observation epoch ``j``."""
         H_j = Hs[j]
         state_cross = state_covariances[j]
         covariance = covariance.at[j, :, j, :].set(H_j @ state_cross @ H_j.T + Rs[j])
 
         def fill_later_row(i, carry):
+            """Propagate the epoch-``j`` cross-covariance toward epoch ``i``."""
+
             def update(value):
+                """Write one cross-epoch block when ``i`` is later than ``j``."""
                 covariance_inner, state_cross_inner = value
                 state_cross_inner = Fs[i - 1] @ state_cross_inner
                 block = Hs[i] @ state_cross_inner @ H_j.T
@@ -105,7 +198,64 @@ def materialize_state_space_observation_moments(
 def dense_hybrid_loglike(
     kf_inputs: PreparedKFInputs, design_matrix: Any, coefficient_covariance: Any
 ):
-    """Evaluate the state-space plus low-rank model by dense Cholesky."""
+    r"""Evaluate the normalized hybrid log likelihood by dense Cholesky.
+
+    This reference route forms the realized-row covariance
+
+    .. math::
+
+        C = C_{\mathrm{SS}} + T\Phi T^{\mathsf T},
+
+    where ``C_SS`` is produced by
+    :func:`materialize_state_space_observation_moments`, ``T`` is the realized
+    part of ``design_matrix``, and ``Phi`` is ``coefficient_covariance``. It
+    then evaluates the multivariate Gaussian density of ``y - mean``. Padded
+    rows never enter the dense Cholesky or its normalization.
+
+    This deliberately expensive calculation is a numerical oracle for the
+    innovation-whitened production likelihood, not a selectable production
+    backend.
+
+    Parameters
+    ----------
+    kf_inputs
+        Padded state-space inputs whose leading rows are marked realized by
+        ``obs_dim_by_epoch``.
+    design_matrix
+        Padded linear responses with shape
+        ``(n_obs, max_obs_dim, n_latent_coefficients)``.
+    coefficient_covariance
+        Gaussian coefficient covariance with shape
+        ``(n_latent_coefficients, n_latent_coefficients)``. An empty ``(0, 0)``
+        array selects the pure state-space case.
+
+    Returns
+    -------
+    Any
+        Scalar JAX array containing the normalized log likelihood.
+
+    Examples
+    --------
+    Two independent unit-variance observations at zero have log density
+    ``-log(2*pi)``:
+
+    >>> toy = PreparedKFInputs(
+    ...     y=jnp.zeros((2, 1)),
+    ...     H=jnp.ones((2, 1, 1)),
+    ...     R=jnp.ones((2, 1, 1)),
+    ...     F=jnp.ones((1, 1, 1)),
+    ...     B=jnp.zeros((1, 1)),
+    ...     Q=jnp.zeros((1, 1, 1)),
+    ...     x0=jnp.zeros(1),
+    ...     P0=jnp.zeros((1, 1)),
+    ...     obs_dim_by_epoch=np.array([1, 1], dtype=np.int32),
+    ... )
+    >>> value = dense_hybrid_loglike(
+    ...     toy, jnp.empty((2, 1, 0)), jnp.empty((0, 0))
+    ... )
+    >>> round(float(value), 6)
+    -1.837877
+    """
     design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
     coefficient_covariance = jnp.asarray(coefficient_covariance, dtype=jnp.float64)
     if design_matrix.ndim != 3 or design_matrix.shape[:2] != kf_inputs.y.shape:

@@ -4,7 +4,7 @@ import arviz as az
 import numpy as np
 import pytest
 
-from timkf.diagnostics import load_saved_idata
+from psrspin.diagnostics import load_saved_idata
 
 
 def _write_idata(path, *, names: list[str]):

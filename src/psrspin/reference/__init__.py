@@ -1,4 +1,10 @@
-"""Small, independent numerical references used only for verification."""
+"""Independent dense-covariance and Van Loan numerical references.
+
+These NumPy/SciPy/JAX routines are transparent correctness oracles for tests and
+scientific validation. They are intentionally not configurable production
+backends: the runtime uses the closed-form physical dynamics and implicit
+innovation-whitening path exposed through :mod:`psrspin.statespace`.
+"""
 
 from .dense_likelihood import (
     StateSpaceObservationMoments,

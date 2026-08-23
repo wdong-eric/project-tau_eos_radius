@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from timkf.sampling import run_numpyro_model_nuts
+from psrspin.sampling import run_numpyro_model_nuts
 
 
 def test_run_numpyro_model_nuts_smoke():
@@ -31,6 +31,23 @@ def test_run_numpyro_model_nuts_smoke():
     assert np.all(np.isfinite(np.asarray(out.sample_stats["lp"])))
     assert tuple(jnp.asarray(out.sample_stats["acceptance_rate"]).shape) == (1, 20)
     assert "n_steps" in out.sample_stats or "num_steps" in out.sample_stats
+
+
+def test_run_numpyro_model_nuts_allows_short_smoke_runs():
+    numpyro = pytest.importorskip("numpyro")
+
+    def model():
+        numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+
+    out = run_numpyro_model_nuts(
+        model,
+        num_warmup=0,
+        num_samples=2,
+        seed=0,
+        progress_bar=False,
+    )
+
+    assert tuple(out.posterior["theta"].shape) == (1, 2)
 
 
 def test_run_numpyro_model_nuts_init_params_and_chain_method():

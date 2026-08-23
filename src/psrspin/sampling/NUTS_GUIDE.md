@@ -17,9 +17,9 @@ Use a declarative NumPyro `model_fn`:
 ## NumPyro multi-core chains (HPC CPU)
 - Supported `chain_method`: `parallel`, `sequential`, `vectorized`.
 - Optional `acceptance_prob` maps to NumPyro `target_accept_prob`.
-- `run_numpyro_model_nuts` sets:
-  - `numpyro.enable_x64()`
-  - `numpyro.set_host_device_count(num_chains)`
+- `run_numpyro_model_nuts` enables x64. For `parallel`, the caller or execution
+  environment must expose at least one local JAX device per chain before JAX is
+  initialized; the wrapper checks the visible device count and fails clearly.
 - Chain-preserving samples are returned in `InferenceData.posterior`.
 
 ## Minimal workflow

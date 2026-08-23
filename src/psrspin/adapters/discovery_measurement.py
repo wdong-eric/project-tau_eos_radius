@@ -1,8 +1,11 @@
-"""Thin Discovery boundary for white-noise measurement covariance.
+"""Build Discovery-owned white-noise and ECORR covariance terms.
 
 Discovery owns the EFAC/EQUAD/ECORR parameter names, backend selections, and
 epoch supports.  This module deliberately calls its pinned factories instead
-of reproducing those conventions inside ``psrspin``.
+of reproducing those conventions inside ``psrspin``.  It retains the diagonal
+variance and compact ECORR supports separately so the observation-block layer
+can put the complete covariance directly into each Kalman measurement matrix
+``R_i``.
 """
 
 from __future__ import annotations
@@ -26,6 +29,14 @@ def _positive_discovery_clock(ssb_toa_s: np.ndarray) -> np.ndarray:
     selected rows must remain more than one quantization interval above zero.
     Its quantizer is invariant to a common translation, while adding an
     MJD-sized epoch would erase useful sub-microsecond spacing in float64.
+
+    The minimum input time is mapped to exactly two seconds; relative spacings
+    are otherwise unchanged.
+
+    Examples
+    --------
+    >>> _positive_discovery_clock(np.array([-3.0, 0.0, 2.0])).tolist()
+    [2.0, 5.0, 7.0]
     """
     minimum = float(np.min(ssb_toa_s))
     # The smallest selected TOA must also sit more than Discovery's one-second
@@ -43,7 +54,26 @@ def _positive_discovery_clock(ssb_toa_s: np.ndarray) -> np.ndarray:
 def _compact_ecorr_factory_output(
     ecorr_gp: Any, n_rows: int
 ) -> tuple[tuple[np.ndarray, ...], tuple[str, ...]]:
-    """Extract compact supports and parameter names from transient output."""
+    """Extract compact ECORR supports from Discovery's transient dense basis.
+
+    With ``enterprise=False``, the pinned Discovery factory returns a binary
+    support matrix whose columns are backend-specific quantization epochs.  The
+    matrix must partition all rows exactly once, including singleton epochs.
+    This helper converts each column to its row-index vector and then discards
+    the dense representation.
+
+    Examples
+    --------
+    >>> gp = SimpleNamespace(
+    ...     F=np.array([[1, 0], [1, 0], [0, 1]]),
+    ...     Phi=SimpleNamespace(params=("J_A", "J_B")),
+    ... )
+    >>> supports, names = _compact_ecorr_factory_output(gp, n_rows=3)
+    >>> tuple(rows.tolist() for rows in supports)
+    ([0, 1], [2])
+    >>> names
+    ('J_A', 'J_B')
+    """
     support_matrix = np.asarray(ecorr_gp.F)
     if support_matrix.ndim != 2 or support_matrix.shape[0] != n_rows:
         raise ValueError("Discovery returned a row-misaligned ECORR support matrix")
@@ -69,7 +99,24 @@ def _compact_ecorr_factory_output(
 
 @dataclass(frozen=True)
 class DiscoveryMeasurementEvaluation:
-    """One evaluated Discovery EFAC/EQUAD/ECORR covariance in seconds squared."""
+    """Terms needed to assemble measurement covariance in seconds squared.
+
+    ``diagonal_variance_s2`` contains the rowwise EFAC/EQUAD contribution.
+    ``ecorr_coefficient_variance_s2`` contains one jitter variance per compact
+    support stored by :class:`DiscoveryMeasurementAdapter`.  This object does
+    not itself store a full row covariance; the flat oracle or timing-block
+    layer combines the terms.
+
+    Examples
+    --------
+    >>> result = DiscoveryMeasurementEvaluation(
+    ...     diagonal_variance_s2=np.array([1.0, 4.0]),
+    ...     ecorr_coefficient_variance_s2=np.array([0.25]),
+    ...     row_id=np.array([7, 8]),
+    ... )
+    >>> result.row_id.tolist()
+    [7, 8]
+    """
 
     diagonal_variance_s2: Any
     ecorr_coefficient_variance_s2: Any
@@ -78,7 +125,18 @@ class DiscoveryMeasurementEvaluation:
 
 @dataclass(frozen=True)
 class DiscoveryMeasurementAdapter:
-    """Fixed-data adapter around Discovery's measurement-noise factories."""
+    """Fixed-data adapter around Discovery's measurement-noise factories.
+
+    The parameter names and ECORR row supports are established once from a
+    canonical :class:`~psrspin.timing_dataset.TimingDataset`.  Repeated
+    evaluations vary only the diagonal and ECORR coefficient variances.  The
+    compact supports retain Discovery's row order without storing its dense
+    ``N x n_epoch`` ECORR basis in the production object.
+
+    Instances are normally created by
+    :func:`build_discovery_measurement_adapter`; direct construction does not
+    validate the fields.
+    """
 
     parameter_names: tuple[str, ...]
     discovery_quantization_toa_s: np.ndarray
@@ -89,6 +147,20 @@ class DiscoveryMeasurementAdapter:
 
     @property
     def parameter_domains(self) -> dict[str, ParameterDomain]:
+        """Return implementation-required domains for linear EFAC parameters.
+
+        Discovery expresses EQUAD and ECORR amplitudes in base-10 logarithmic
+        coordinates, so those values need no positivity constraint here.  EFAC
+        is represented directly and must be strictly positive.
+
+        Schematic example
+        -----------------
+        .. code-block:: python
+
+            domains = adapter.parameter_domains
+            domains["J1234+5678_A_efac"]
+            # ParameterDomain(low=0.0, low_inclusive=False)
+        """
         return {
             name: ParameterDomain(low=0.0, low_inclusive=False)
             for name in self.parameter_names
@@ -96,7 +168,24 @@ class DiscoveryMeasurementAdapter:
         }
 
     def evaluate(self, parameters: Mapping[str, Any]) -> DiscoveryMeasurementEvaluation:
-        """Evaluate Discovery's diagonal and ECORR coefficient variances."""
+        """Evaluate diagonal and ECORR coefficient variances.
+
+        The supplied mapping is copied and passed unchanged to the pinned
+        Discovery noise objects.  The returned arrays remain JAX-compatible;
+        this method checks only their fixed dimensions.  Positivity, finiteness,
+        and positive definiteness are checked separately by
+        :meth:`validate_evaluation` when eager validation is required.
+
+        Schematic example
+        -----------------
+        .. code-block:: python
+
+            result = adapter.evaluate(measurement_parameters)
+            assert result.diagonal_variance_s2.shape == (dataset.n_rows,)
+            assert result.ecorr_coefficient_variance_s2.shape == (
+                len(adapter.ecorr_support_rows),
+            )
+        """
         parameter_dict = dict(parameters)
         diagonal = self._measurement_noise.getN(parameter_dict)
         coefficient_variance = self._ecorr_prior.getN(parameter_dict)
@@ -116,7 +205,29 @@ class DiscoveryMeasurementAdapter:
     def materialize_flat_covariance_oracle(
         self, evaluation: DiscoveryMeasurementEvaluation
     ) -> Any:
-        """Materialize the dense N-by-N covariance for validation only."""
+        """Materialize the dense row covariance as a validation oracle.
+
+        The result is ``diag(d) + U diag(j) U.T``, where ``d`` contains the
+        diagonal EFAC/EQUAD variances, each column of ``U`` selects one retained
+        ECORR support, and ``j`` contains the support variances.  Production
+        Kalman evaluation instead assembles compact per-block ``R_i`` matrices.
+
+        Examples
+        --------
+        >>> adapter = DiscoveryMeasurementAdapter(
+        ...     parameter_names=(),
+        ...     discovery_quantization_toa_s=np.array([2.0, 2.2]),
+        ...     ecorr_support_rows=(np.array([0, 1]),),
+        ...     row_id=np.array([0, 1]),
+        ...     _measurement_noise=None,
+        ...     _ecorr_prior=None,
+        ... )
+        >>> evaluation = DiscoveryMeasurementEvaluation(
+        ...     np.array([1.0, 4.0]), np.array([0.25]), np.array([0, 1])
+        ... )
+        >>> np.asarray(adapter.materialize_flat_covariance_oracle(evaluation)).tolist()
+        [[1.25, 0.25], [0.25, 4.25]]
+        """
         covariance = jnp.diag(evaluation.diagonal_variance_s2)
         for coefficient, rows in enumerate(self.ecorr_support_rows):
             indices = jnp.asarray(rows)
@@ -126,7 +237,21 @@ class DiscoveryMeasurementAdapter:
         return covariance
 
     def materialize_ecorr_support_matrix_oracle(self) -> np.ndarray:
-        """Materialize Discovery's dense binary U matrix for validation only."""
+        """Materialize the dense binary ECORR support matrix for validation.
+
+        Column ``k`` is one on ``ecorr_support_rows[k]`` and zero elsewhere.
+        This reverses the compaction performed at adapter construction and is
+        intended for tests or dense covariance comparisons, not production
+        storage.
+
+        Schematic example
+        -----------------
+        .. code-block:: python
+
+            U = adapter.materialize_ecorr_support_matrix_oracle()
+            assert U.shape == (dataset.n_rows, len(adapter.ecorr_support_rows))
+            assert np.all(np.count_nonzero(U, axis=1) == 1)
+        """
         support_matrix = np.zeros(
             (self.discovery_quantization_toa_s.size, len(self.ecorr_support_rows)),
             dtype=np.float64,
@@ -136,7 +261,22 @@ class DiscoveryMeasurementAdapter:
         return support_matrix
 
     def validate_evaluation(self, evaluation: DiscoveryMeasurementEvaluation) -> None:
-        """Eagerly validate finite, symmetric, SPD Discovery covariance output."""
+        """Eagerly validate the evaluated covariance terms and dense oracle.
+
+        Diagonal variances must be finite and strictly positive; ECORR
+        coefficient variances must be finite and nonnegative.  The assembled
+        flat covariance must then be exactly symmetric and admit a NumPy
+        Cholesky factorization.  Because this method converts arrays to NumPy,
+        it is a host-side validation step rather than part of a JIT-traced
+        likelihood.
+
+        Schematic example
+        -----------------
+        .. code-block:: python
+
+            evaluation = adapter.evaluate(measurement_parameters)
+            adapter.validate_evaluation(evaluation)  # returns None or raises
+        """
         diagonal = np.asarray(evaluation.diagonal_variance_s2, dtype=np.float64)
         coefficient_variance = np.asarray(
             evaluation.ecorr_coefficient_variance_s2, dtype=np.float64
@@ -165,7 +305,29 @@ class DiscoveryMeasurementAdapter:
 def build_discovery_measurement_adapter(
     dataset: TimingDataset,
 ) -> DiscoveryMeasurementAdapter:
-    """Construct the fixed Discovery objects for one canonical timing dataset."""
+    """Construct fixed Discovery measurement objects for a timing dataset.
+
+    The dataset's relative SSB clock is translated to a small positive clock
+    before calling Discovery, preserving float64 sub-second differences and
+    keeping selected rows distinct from backend rows that Discovery masks to
+    zero.  Both global and per-backend epoch memberships are checked before the
+    adapter is accepted.
+
+    Discovery is configured to return vectorized EFAC/EQUAD diagonal noise and
+    a separate ``enterprise=False`` ECORR process.  ECORR is deliberately not
+    folded into Discovery's measurement-noise object: its supports and
+    coefficient variances are retained so the timing-block layer can insert
+    the complete correlated term into each Kalman ``R_i``.
+
+    Schematic example
+    -----------------
+    .. code-block:: python
+
+        adapter = build_discovery_measurement_adapter(dataset)
+        evaluation = adapter.evaluate(measurement_parameters)
+        # No Kalman measurement blocks are built until the observation layout
+        # combines ``evaluation`` with the compact ECORR supports.
+    """
     from discovery import signals
 
     n_rows = dataset.n_rows

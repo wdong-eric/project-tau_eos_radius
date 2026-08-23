@@ -1,13 +1,15 @@
+from pathlib import Path
+from types import SimpleNamespace
+
 import arviz as az
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import pytest
-from types import SimpleNamespace
 
-from timkf.sampling import run_numpyro_model_nested
-from timkf.sampling import nested as nested_mod
-from timkf.sampling.nested import (
+from psrspin.sampling import nested as nested_mod
+from psrspin.sampling import run_numpyro_model_nested
+from psrspin.sampling.nested import (
     draw_from_nested_results,
     load_nested_checkpoint,
     load_nested_results,
@@ -58,6 +60,25 @@ def test_save_nested_checkpoint_preserves_existing_file_on_failed_temp_save(
     assert list(tmp_path.glob(f".{checkpoint_path.name}.*.tmp")) == []
 
 
+def test_save_nested_results_preserves_existing_file_on_failed_temp_save(
+    monkeypatch, tmp_path
+):
+    results_path = tmp_path / "nested_results.json"
+    results_path.write_text("previous results")
+
+    def _partial_failed_save(_results, save_file):
+        Path(save_file).write_text("partial results")
+        raise RuntimeError("simulated failed results write")
+
+    monkeypatch.setattr(nested_mod, "save_results", _partial_failed_save)
+
+    with pytest.raises(RuntimeError, match="simulated failed results write"):
+        nested_mod._save_nested_results("new results", results_path)
+
+    assert results_path.read_text() == "previous results"
+    assert list(tmp_path.glob(f".{results_path.stem}.*.tmp.json")) == []
+
+
 def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path):
     results_path = tmp_path / "nested_results.json"
 
@@ -81,6 +102,10 @@ def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path)
     assert results_path.exists()
     assert out.attrs["posterior_resample_count"] == 8
     assert out.attrs["posterior_resample_count_source"] == "num_samples"
+    assert out.attrs["information"] >= 0.0
+    assert out.attrs["termination_reason"] & 4
+    assert not out.attrs["termination_reason"] & 1
+    assert out.attrs["converged"] == 1
     theta = np.asarray(out.posterior["theta"])
     assert theta.shape == (1, 8)
     assert np.isfinite(theta).all()
@@ -170,6 +195,11 @@ def test_completed_checkpoint_reuses_saved_results_json(monkeypatch, tmp_path):
         checkpoint_path=str(checkpoint_path),
         checkpoint_every=20,
     )
+    saved_results = load_nested_results(str(results_path))
+    nested_mod._save_nested_results(
+        saved_results._replace(termination_reason=np.asarray(5, dtype=np.int32)),
+        results_path,
+    )
 
     real_load_results = nested_mod.load_results
     captured = {}
@@ -197,6 +227,88 @@ def test_completed_checkpoint_reuses_saved_results_json(monkeypatch, tmp_path):
 
     assert captured["save_file"] == str(results_path)
     assert rerun.attrs["nested_resumed_from_checkpoint"] == 1
+    assert rerun.attrs["termination_reason"] == 5
+    assert rerun.attrs["converged"] == 1
+
+
+def test_checkpoint_compatibility_ignores_verbose(tmp_path):
+    checkpoint_path = tmp_path / "nested_checkpoint.json"
+    results_path = tmp_path / "nested_results.json"
+
+    first = run_numpyro_model_nested(
+        _toy_model,
+        num_samples=4,
+        seed=0,
+        constructor_kwargs={"max_samples": 500, "verbose": False},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+    )
+    second = run_numpyro_model_nested(
+        _toy_model,
+        num_samples=4,
+        seed=0,
+        constructor_kwargs={"max_samples": 500, "verbose": True},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+    )
+
+    assert first.attrs["nested_resumed_from_checkpoint"] == 0
+    assert second.attrs["nested_resumed_from_checkpoint"] == 1
+
+
+def test_checkpoint_rejects_mismatched_supplied_run_identity(tmp_path):
+    checkpoint_path = tmp_path / "nested_checkpoint.json"
+    results_path = tmp_path / "nested_results.json"
+
+    run_numpyro_model_nested(
+        _toy_model,
+        num_samples=4,
+        seed=0,
+        constructor_kwargs={"max_samples": 500, "verbose": False},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+        run_identity="run-a",
+    )
+
+    with pytest.raises(ValueError, match="Incompatible checkpoint run identity"):
+        run_numpyro_model_nested(
+            _toy_model,
+            num_samples=4,
+            seed=0,
+            constructor_kwargs={"max_samples": 500, "verbose": False},
+            termination_kwargs={"dlogZ": 0.1},
+            results_path=str(results_path),
+            checkpoint_path=str(checkpoint_path),
+            checkpoint_every=20,
+            run_identity="run-b",
+        )
+
+
+def test_checkpoint_records_matching_run_identity(tmp_path):
+    checkpoint_path = tmp_path / "nested_checkpoint.json"
+    results_path = tmp_path / "nested_results.json"
+
+    out = run_numpyro_model_nested(
+        _toy_model,
+        num_samples=4,
+        seed=0,
+        constructor_kwargs={"max_samples": 500, "verbose": False},
+        termination_kwargs={"dlogZ": 0.1},
+        results_path=str(results_path),
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_every=20,
+        run_identity="run-a",
+    )
+
+    checkpoint = load_nested_checkpoint(str(checkpoint_path))
+    assert checkpoint.metadata.run_identity == "run-a"
+    assert out.attrs["run_identity"] == "run-a"
 
 
 def test_run_numpyro_model_nested_rejects_incompatible_checkpoint(tmp_path):
@@ -208,6 +320,7 @@ def test_run_numpyro_model_nested_rejects_incompatible_checkpoint(tmp_path):
         seed=0,
         constructor_kwargs={"max_samples": 500},
         termination_kwargs={"dlogZ": 0.1},
+        results_path=str(tmp_path / "nested_results.json"),
         checkpoint_path=str(checkpoint_path),
         checkpoint_every=20,
     )
@@ -219,6 +332,7 @@ def test_run_numpyro_model_nested_rejects_incompatible_checkpoint(tmp_path):
             seed=1,
             constructor_kwargs={"max_samples": 500},
             termination_kwargs={"dlogZ": 0.1},
+            results_path=str(tmp_path / "nested_results.json"),
             checkpoint_path=str(checkpoint_path),
             checkpoint_every=20,
         )
@@ -233,6 +347,7 @@ def test_load_nested_checkpoint_round_trips(tmp_path):
         seed=0,
         constructor_kwargs={"max_samples": 500},
         termination_kwargs={"dlogZ": 0.1},
+        results_path=str(tmp_path / "nested_results.json"),
         checkpoint_path=str(checkpoint_path),
         checkpoint_every=20,
     )
@@ -258,6 +373,14 @@ def test_load_nested_results_delegates_to_jaxns(monkeypatch, tmp_path):
 
     assert out == {"ok": True}
     assert captured["save_file"] == str(target)
+
+
+def test_load_nested_results_rejects_unreadable_partial_file(tmp_path):
+    target = tmp_path / "partial_results.json"
+    target.write_text('{"partial":')
+
+    with pytest.raises(ValueError, match="incomplete or corrupted"):
+        load_nested_results(str(target))
 
 
 def test_resolve_posterior_resample_count_from_ess():
