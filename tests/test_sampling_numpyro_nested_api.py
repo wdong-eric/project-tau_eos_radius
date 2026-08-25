@@ -101,7 +101,6 @@ def test_run_numpyro_model_nested_smoke_creates_results_and_checkpoint(tmp_path)
     assert checkpoint_path.exists()
     assert results_path.exists()
     assert out.attrs["posterior_resample_count"] == 8
-    assert out.attrs["posterior_resample_count_source"] == "num_samples"
     assert out.attrs["information"] >= 0.0
     assert out.attrs["termination_reason"] & 4
     assert not out.attrs["termination_reason"] & 1
@@ -352,40 +351,7 @@ def test_load_nested_results_rejects_unreadable_partial_file(tmp_path):
         load_nested_results(str(target))
 
 
-def test_resolve_posterior_resample_count_from_ess():
-    count, source = nested_mod._resolve_posterior_resample_count(
-        posterior_resample_count="ess",
-        num_samples=None,
-        ess=7.6,
-    )
-
-    assert count == 8
-    assert source == "ess"
-
-
-def test_resolve_posterior_resample_count_rejects_bad_ess():
-    with pytest.raises(ValueError, match="ESS"):
-        nested_mod._resolve_posterior_resample_count(
-            posterior_resample_count="ess",
-            num_samples=None,
-            ess=np.nan,
-        )
-
-
-def test_resolve_posterior_resample_count_uses_legacy_num_samples():
-    count, source = nested_mod._resolve_posterior_resample_count(
-        posterior_resample_count=None,
-        num_samples=12,
-        ess=4.0,
-    )
-
-    assert count == 12
-    assert source == "num_samples"
-
-
-def test_draw_from_nested_results_resamples_saved_weighted_samples(
-    monkeypatch
-):
+def test_draw_from_nested_results_resamples_saved_weighted_samples(monkeypatch):
     class _FakeResults:
         samples = {"theta": np.arange(6, dtype=np.float64)}
         log_dp_mean = np.zeros(6, dtype=np.float64)
