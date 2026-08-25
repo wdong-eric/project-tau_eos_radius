@@ -1,7 +1,7 @@
 [project]
-name = "tREoS"
+name = "psrspin"
 version = "0.0.0-dev"
-description = "tau to Radius with Equations of State (tREoS) for neutron stars"
+description = "State-space Pulsar INference (SPIN) with PINT and Discovery"
 authors = [
     {name = "Wenhao Dong",email = "wddong@student.unimelb.edu.au"}
 ]
@@ -17,24 +17,24 @@ dependencies = [
     "matplotlib>=3.10.8",
     "numpy>=2.4.2",
     "numpyro>=0.20.0",
+    "pint-pulsar>=1.1.5",
     "pydantic>=2.7.0",
     "scienceplots>=2.2.1",
+    "scipy>=1.13.0",
+    "tomlkit>=0.14.0",
     "tqdm>=4.67.3",
     "xarray>=2024.1.0",
 ]
 
+[project.scripts]
+psrspin = "psrspin.cli:main"
+
 [project.optional-dependencies]
 # Optional extras are project features that are installed only when requested.
-mpmath = [
-    "mpmath>=1.3.0",
-]
 # Use `uv sync --extra cuda` on Linux HPC machines to pull the CUDA-enabled JAX stack.
 cuda = [
     # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
-]
-tempo = [
-    "libstempo>=2.5.1"
 ]
 
 [tool.uv]
@@ -47,7 +47,7 @@ required-environments = [
 ]
 
 [tool.uv.sources]
-discovery = { git = "https://github.com/nanograv/discovery.git" }
+discovery = { git = "https://github.com/nanograv/discovery.git", rev = "e981c0c607f6d8563e8801f3ccf83cb14e557d12" }
 
 [dependency-groups]
 # Dependency groups are for local workflow tooling rather than optional runtime features.
