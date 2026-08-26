@@ -1,9 +1,8 @@
-"""Command-line entry point for one PINT-backed psrspin runtime.
+"""Command-line interface for psrspin inference and posterior plotting.
 
-The CLI deliberately exposes only operational choices.  Scientific model,
-noise, prior, and sampler settings remain in the validated TOML configuration;
-the command line may only replace the artifact directory or hide progress
-output.
+``psrspin run`` executes one PINT-backed configuration.
+``psrspin corner`` loads posterior samples from a completed run directory and either displays or saves a corner plot.
+Scientific model, noise, prior, and sampler settings remain in the validated TOML configuration.
 """
 
 import argparse
@@ -11,7 +10,7 @@ from pathlib import Path
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the ``psrspin run`` command-line parser.
+    """Build the ``psrspin run`` and ``psrspin corner`` command-line parser.
 
     Examples
     --------
@@ -23,6 +22,7 @@ def _parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(prog="psrspin")
     commands = parser.add_subparsers(dest="command", required=True)
+    # run command
     run = commands.add_parser(
         "run",
         help="run one PINT-backed TOML configuration",
@@ -35,16 +35,33 @@ def _parser() -> argparse.ArgumentParser:
         help="operational output-path override; model settings remain in TOML",
     )
     run.add_argument("--no-progress", action="store_true")
+    # corner plot command
+    corner = commands.add_parser(
+        "corner",
+        help="plot posterior samples from a completed run",
+        description="Plot posterior samples from a completed psrspin run directory.",
+    )
+    corner.add_argument("run_directory", type=Path)
+    corner.add_argument(
+        "--save-to",
+        type=Path,
+        help="save the corner plot to this path. If not provided, the plot will be displayed.",
+    )
+    corner.add_argument(
+        "--parameters",
+        type=str,
+        nargs="+",
+        help="Specify which parameters to include in the corner plot. If not provided, all parameters will be included.",
+    )
     return parser
 
 
 def _execute(config, *, progress_bar: bool) -> None:
     """Assemble and run one already validated configuration.
 
-    Imports are deferred so that parser/help use does not import the JAX and
-    sampler stack.  The immediate call builds :class:`~psrspin.runtime.RuntimeComponents`
-    and delegates artifact persistence to
-    :func:`~psrspin.runtime.run_configured_runtime`.
+    Imports are deferred so that parser/help use does not import the JAX and sampler stack.
+    The immediate call builds :class:`~psrspin.runtime.RuntimeComponents` 
+    and delegates artifact persistence to :func:`~psrspin.runtime.run_configured_runtime`.
 
     Examples
     --------
@@ -54,44 +71,116 @@ def _execute(config, *, progress_bar: bool) -> None:
 
         _execute(config, progress_bar=False)
 
-    The return value is ``None``; posterior and provenance artifacts are
-    written by the delegated runtime.
+    The return value is ``None``; posterior and provenance artifacts are written by the delegated runtime.
     """
     from psrspin.runtime import build_runtime, run_configured_runtime
 
     run_configured_runtime(build_runtime(config), progress_bar=progress_bar)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Load a TOML run, apply operational overrides, and execute it.
+def _plot_corner(
+    run_directory: Path,
+    *,
+    save_to: Path | None = None,
+    include_parameters: list[str] | None = None,
+) -> None:
+    """Plot posterior samples from a completed run.
 
-    Relative paths inside the TOML are resolved against the configuration
-    file.  By contrast, ``--output-directory`` is expanded and resolved from
-    the invoking process before replacing only ``config.output.directory``.
+    Imports are deferred so that parser/help use does not import the plotting stack.
+    The immediate call loads the persisted posterior samples and delegates plotting to :func:`~psrspin.diagnostics.make_cornerplot`.
 
     Examples
     --------
-    A command-line invocation is schematic because it starts inference:
+    The internal flow is schematic because it plots the selected sampler:
 
-    .. code-block:: text
+    .. code-block:: python
 
-        psrspin run configs/psrspin.example.toml --output-directory runs/trial
+        _plot_corner(Path("runs/trial"), save_to=Path("corner.png"))
 
-    On success the immediate return code is zero and the resolved artifact
-    directory is printed.  The runtime, not this wrapper, creates the persisted
-    inference artifacts.
+    The return value is ``None``; the plot is either displayed or saved to disk.
+    """
+    import arviz as az
+    import matplotlib.pyplot as plt
+
+    from psrspin.config import load_run_config
+    from psrspin.diagnostics import PHYSICAL_LATEX_LABELS, make_cornerplot
+
+    output_path = save_to.expanduser().resolve() if save_to is not None else None
+    run_dir = run_directory.expanduser().resolve()
+    local_config = run_dir / "resolved_config.toml"
+    local_idata = run_dir / "samples.nc"
+    if not local_config.exists() or not local_idata.exists():
+        raise FileNotFoundError(
+            f"Run directory {run_dir} is missing local artifacts.  Please ensure that the run completed successfully."
+        )
+    local_config = load_run_config(local_config)
+    local_idata = az.from_netcdf(local_idata)
+
+    # only include parameters that are in the include_parameters and sampled_names lists
+    sampled_names = (
+        list(local_idata.posterior.data_vars)
+        if include_parameters is None
+        else include_parameters
+    )
+    plot_idata = local_idata.copy()
+    plot_idata.posterior = plot_idata.posterior[sampled_names]
+
+    param_specs = local_config.parameter_specifications()
+    prior_support = {
+        name: (param_specs[name].low, param_specs[name].high) for name in sampled_names
+    }
+    prior_axis_scales = {
+        name: "log" if param_specs[name].kind == "log_uniform" else "linear"
+        for name in sampled_names
+    }
+
+    make_cornerplot(
+        idata=plot_idata,
+        out_path=output_path,
+        prior_support=prior_support,
+        prior_axis_scales=prior_axis_scales,
+        latex_labels=PHYSICAL_LATEX_LABELS,
+        divergences=True,
+        title_fmt=".3g",
+        plot_datapoints=True,
+        fill_contours=True,
+        max_n_ticks=4,
+        use_math_text=True,
+    )
+    if save_to is None:
+        plt.show()
+    else:
+        print(f"Saved corner plot to {output_path}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Dispatch a configured inference run or completed-run corner plot.
+
+    Paths inside a run TOML are resolved relative to that configuration file.
+    Command-line output paths are expanded and resolved from the invoking process.
+
+    ``run`` executes inference and writes the configured run artifacts.
+    ``corner`` loads ``resolved_config.toml`` and ``samples.nc`` from an existing run directory, then displays the figure or saves it to ``--save-to``.
+
+    Return zero after the selected command completes successfully.
     """
     from psrspin.config import load_run_config
 
     args = _parser().parse_args(argv)
-    config = load_run_config(args.config)
-    if args.output_directory is not None:
-        output = config.output.model_copy(
-            update={"directory": args.output_directory.expanduser().resolve()}
+    if args.command == "run":
+        config = load_run_config(args.config)
+        if args.output_directory is not None:
+            output = config.output.model_copy(
+                update={"directory": args.output_directory.expanduser().resolve()}
+            )
+            config = config.model_copy(update={"output": output})
+        _execute(config, progress_bar=not args.no_progress)
+        print(f"Saved run artifacts to {config.output.directory}")
+
+    elif args.command == "corner":
+        _plot_corner(
+            args.run_directory, save_to=args.save_to, include_parameters=args.parameters
         )
-        config = config.model_copy(update={"output": output})
-    _execute(config, progress_bar=not args.no_progress)
-    print(f"Saved run artifacts to {config.output.directory}")
     return 0
 
 

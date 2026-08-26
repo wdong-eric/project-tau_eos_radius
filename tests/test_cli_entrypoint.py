@@ -63,6 +63,38 @@ def test_cli_dispatches_the_resolved_config(monkeypatch, tmp_path):
     assert captured["progress_bar"] is False
 
 
+def test_cli_dispatches_corner(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_plot_corner(run_directory, *, save_to, include_parameters):
+        captured["run_directory"] = run_directory
+        captured["save_to"] = save_to
+        captured["include_parameters"] = include_parameters
+
+    monkeypatch.setattr(cli, "_plot_corner", fake_plot_corner)
+    run_directory = tmp_path / "run"
+    output = tmp_path / "corner.png"
+
+    result = cli.main(
+        [
+            "corner",
+            str(run_directory),
+            "--save-to",
+            str(output),
+            "--parameters",
+            "tau",
+            "ratio",
+        ]
+    )
+
+    assert result == 0
+    assert captured == {
+        "run_directory": run_directory,
+        "save_to": output,
+        "include_parameters": ["tau", "ratio"],
+    }
+
+
 def test_pyproject_registers_psrspin_as_the_sole_software_identity():
     import tomllib
 

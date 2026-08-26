@@ -71,12 +71,17 @@ identifies only their product `x_s * delta_lag_0`.
 
 ```bash
 psrspin run CONFIG.toml
+psrspin corner RUN_DIRECTORY [--save-to PATH] [--parameters NAME [NAME ...]]
 ```
 
-The CLI is for observational runs and requires a PINT `.par/.tim` input.
-Synthetic code instead calls `assemble_runtime(config, dataset)`. Only output
-location and progress display can be overridden on the command line.
-Scientific and sampler settings remain in the resolved TOML.
+The `run` command executes an observational configuration and requires PINT
+`.par/.tim` input. Synthetic workflows instead call
+`assemble_runtime(config, dataset)`. Only output location and progress display
+can be overridden for `run`; scientific and sampler settings remain in TOML.
+
+The `corner` command post-processes any completed run directory containing
+`resolved_config.toml` and `samples.nc`. It displays the figure interactively
+unless `--save-to` is supplied, and `--parameters` optionally selects a subset.
 
 Each run records:
 
