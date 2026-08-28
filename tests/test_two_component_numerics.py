@@ -44,7 +44,7 @@ def test_reduced_state_mean_matches_analytic_transient(delta_lag_0):
         dts=dts,
         tau=tau,
         lag=lag,
-        d_omgc_dot=delta_omgc_dot,
+        omgc_dot=delta_omgc_dot,
         ratio=ratio,
         Q_xitot=0.0,
         p_xic=0.4,
@@ -80,7 +80,7 @@ def test_reduced_state_mean_matches_analytic_transient(delta_lag_0):
 
 
 def test_canonical_parameter_map_contains_only_inertia_noise_fields():
-    params = two_component.ParamSet2C.from_xi_fraction(
+    params = two_component.TwoComponentParamSet.from_xi_fraction(
         ratio=0.25, Q_xitot=1.4e-24, p_xic=0.75
     )
     assert params._fields == ("ratio", "Q_xitot", "p_xic")
@@ -98,7 +98,7 @@ def test_reduced_dynamics_are_jittable_and_differentiable():
             dts=dts,
             tau=jax.numpy.exp(theta),
             lag=2.0e-4,
-            d_omgc_dot=-7.0e-12,
+            omgc_dot=-7.0e-12,
             ratio=0.25,
             Q_xitot=1.0e-24,
             p_xic=0.4,

@@ -9,7 +9,7 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 
-class ParamSet2C(NamedTuple):
+class TwoComponentParamSet(NamedTuple):
     """Canonical two-component inertia and torque-noise parameterization."""
 
     ratio: object
@@ -41,9 +41,11 @@ dtype = jnp.float64
 TAYLOR_THRESHOLD = 1.0e-5
 
 
-def make_KFmats_FQB_2C_xi3(dts, tau, lag, d_omgc_dot, ratio, Q_xitot, p_xic):
+def make_KFmats_FQB_2C_xi3(dts, tau, lag, omgc_dot, ratio, Q_xitot, p_xic):
     """Build ``F``, ``Q``, and ``B`` for the reduced physical state from total-inertia-normalized torque noise."""
-    params = ParamSet2C.from_xi_fraction(ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic)
+    params = TwoComponentParamSet.from_xi_fraction(
+        ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic
+    )
     dts = jnp.asarray(dts, dtype=dtype)
     tau = jnp.asarray(tau, dtype=dtype)
     u = dts / tau
@@ -81,7 +83,7 @@ def make_KFmats_FQB_2C_xi3(dts, tau, lag, d_omgc_dot, ratio, Q_xitot, p_xic):
     B = _construct_2C_torques_B3(
         dts,
         tau,
-        d_omgc_dot,
+        omgc_dot,
         params.x_s,
         lag,
         relaxation=relaxation,
@@ -90,17 +92,17 @@ def make_KFmats_FQB_2C_xi3(dts, tau, lag, d_omgc_dot, ratio, Q_xitot, p_xic):
     return F, Q, B
 
 
-def make_initial_state_2C_xi3(delta_phic_0, delta_omgc_0, lag, delta_lag_0):
+def make_initial_state_2C_xi3(phic_0, omgc_0, lag, delta_lag_0):
     """Condition the reduced state at the first pulse-emission epoch."""
-    delta_phic_0 = jnp.asarray(delta_phic_0, dtype=dtype)
-    delta_omgc_0 = jnp.asarray(delta_omgc_0, dtype=dtype)
+    phic_0 = jnp.asarray(phic_0, dtype=dtype)
+    omgc_0 = jnp.asarray(omgc_0, dtype=dtype)
     lag = jnp.asarray(lag, dtype=dtype)
     delta_lag_0 = jnp.asarray(delta_lag_0, dtype=dtype)
     x0 = jnp.stack(
         [
-            delta_phic_0,
-            delta_omgc_0,
-            delta_omgc_0 - lag + delta_lag_0,
+            phic_0,
+            omgc_0,
+            omgc_0 - lag + delta_lag_0,
         ]
     )
     return x0, jnp.zeros((3, 3), dtype=dtype)
@@ -131,11 +133,11 @@ def _construct_2C_transit_F3(
 
 
 def _construct_2C_torques_B3(
-    dts, tau, d_omgc_dot, x_s, lag, *, relaxation, integrated_relaxation
+    dts, tau, omgc_dot, x_s, lag, *, relaxation, integrated_relaxation
 ):
     x_c = 1.0 - x_s
-    spin_phase = d_omgc_dot * dts**2 / 2.0
-    spin_freq = d_omgc_dot * dts
+    spin_phase = omgc_dot * dts**2 / 2.0
+    spin_freq = omgc_dot * dts
     lag_phase = lag * tau * integrated_relaxation
     lag_freq = lag * relaxation
     # (len(dts_tau), 3)

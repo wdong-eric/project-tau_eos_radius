@@ -10,7 +10,7 @@ from psrspin.statespace.models import two_component
 
 PARAMS = {
     "lag": -2.5e-3,
-    "d_omgc_dot": 7.0e-12,
+    "omgc_dot": 7.0e-12,
     "ratio": 0.23 / 0.77,
     "Q_xitot": 4.0e-24,
     "p_xic": 0.61,

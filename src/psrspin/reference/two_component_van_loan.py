@@ -6,8 +6,8 @@ delta_omega_s)``.  In continuous time its frequency drift is
 ``d omega_c / dt = -x_s (omega_c - omega_s) / tau + N_c``
 ``d omega_s / dt = +x_c (omega_c - omega_s) / tau + N_s``,
 
-where ``N_c = d_omgc_dot + x_s * lag / tau`` and
-``N_s = d_omgc_dot - x_c * lag / tau``.  Independent crust and superfluid
+where ``N_c = omgc_dot + x_s * lag / tau`` and
+``N_s = omgc_dot - x_c * lag / tau``.  Independent crust and superfluid
 torque noises have intensities ``Q_xic / x_c**2`` and ``Q_xis / x_s**2``.
 
 This module deliberately derives the discrete matrices from SciPy matrix
@@ -27,7 +27,7 @@ def make_two_component_fqb_van_loan_four_state(
     *,
     tau,
     lag,
-    d_omgc_dot,
+    omgc_dot,
     ratio,
     Q_xitot,
     p_xic,
@@ -57,7 +57,7 @@ def make_two_component_fqb_van_loan_four_state(
         Positive crust--superfluid coupling time in seconds.
     lag
         Signed equilibrium crust-minus-superfluid angular-frequency lag.
-    d_omgc_dot
+    omgc_dot
         Common reference angular acceleration.
     ratio
         Positive inertia ratio ``I_s / I_c``.
@@ -81,7 +81,7 @@ def make_two_component_fqb_van_loan_four_state(
     ...     np.array([0.0]),
     ...     tau=2.0,
     ...     lag=0.0,
-    ...     d_omgc_dot=0.0,
+    ...     omgc_dot=0.0,
     ...     ratio=0.25,
     ...     Q_xitot=0.0,
     ...     p_xic=0.4,
@@ -99,8 +99,8 @@ def make_two_component_fqb_van_loan_four_state(
         raise ValueError("tau must be finite and positive.")
     if not np.isfinite(ratio) or ratio <= 0.0:
         raise ValueError("ratio must be finite and positive.")
-    if not np.all(np.isfinite([lag, d_omgc_dot])):
-        raise ValueError("lag and d_omgc_dot must be finite.")
+    if not np.all(np.isfinite([lag, omgc_dot])):
+        raise ValueError("lag and omgc_dot must be finite.")
     if not np.isfinite(Q_xitot) or Q_xitot < 0.0:
         raise ValueError("Q_xitot must be finite and non-negative.")
     if not np.isfinite(p_xic) or not 0.0 <= p_xic <= 1.0:
@@ -123,8 +123,8 @@ def make_two_component_fqb_van_loan_four_state(
         [
             0.0,
             0.0,
-            tau * d_omgc_dot + x_s * lag,
-            tau * d_omgc_dot - x_c * lag,
+            tau * omgc_dot + x_s * lag,
+            tau * omgc_dot - x_c * lag,
         ]
     )
     Q_xic = Q_xitot * p_xic
@@ -209,7 +209,7 @@ def make_two_component_fqb_van_loan(dts, **parameters):
     Examples
     --------
     >>> F, Q, B = make_two_component_fqb_van_loan(
-    ...     [0.0], tau=1.0, lag=0.0, d_omgc_dot=0.0,
+    ...     [0.0], tau=1.0, lag=0.0, omgc_dot=0.0,
     ...     ratio=1.0, Q_xitot=0.0, p_xic=0.5,
     ... )
     >>> F.shape, Q.shape, B.shape

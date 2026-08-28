@@ -78,7 +78,7 @@ class TwoComponentTimingModel(_TimingModelBase):
             dts=self.dts,
             tau=params["tau"],
             lag=params["lag"],
-            d_omgc_dot=params["delta_omgc_dot"],
+            omgc_dot=params["delta_omgc_dot"],
             ratio=params["ratio"],
             Q_xitot=params["Q_xitot"],
             p_xic=params["p_xic"],
