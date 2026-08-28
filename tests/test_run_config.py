@@ -45,10 +45,11 @@ value = 1.0
 backend = "nuts"
 seed = 4
 num_warmup = 10
-num_samples = 20
+num_samples_per_chain = 20
 num_chains = 1
 chain_method = "sequential"
 target_accept = 0.9
+checkpoint_every = 5
 
 [output]
 directory = "results/run-a"

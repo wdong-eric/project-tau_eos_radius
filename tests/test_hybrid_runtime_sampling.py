@@ -36,9 +36,7 @@ class _LogUniformLikelihood:
     linear_model_parameter_names = ()
     parameter_names = ("scale",)
     required_fixed_parameter_names = ()
-    parameter_domains = {
-        "scale": ParameterDomain(low=0.0, low_inclusive=False)
-    }
+    parameter_domains = {"scale": ParameterDomain(low=0.0, low_inclusive=False)}
 
     def __call__(self, parameters):
         offset = (jnp.log(parameters["scale"]) - jnp.log(1.0e5)) / 0.25
@@ -110,13 +108,9 @@ def sampler_case():
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             truth[name] = -8.0
         else:  # pragma: no cover - pinned Discovery factory contract
-            raise AssertionError(
-                f"unexpected Discovery measurement parameter {name!r}"
-            )
+            raise AssertionError(f"unexpected Discovery measurement parameter {name!r}")
     simulated = simulate_hybrid_residuals(truth_likelihood, truth, seed=20260815)
-    likelihood, observation_model = _hybrid_likelihood(
-        _dataset(simulated.residual_s)
-    )
+    likelihood, observation_model = _hybrid_likelihood(_dataset(simulated.residual_s))
 
     specifications = {
         name: (
@@ -145,19 +139,14 @@ def _assert_phase_recovery(samples):
 def _likelihood_at_posterior_mean(likelihood, registry, posterior):
     parameters = dict(registry.fixed_values)
     parameters.update(
-        {
-            name: float(np.mean(posterior[name]))
-            for name in registry.sampled_names
-        }
+        {name: float(np.mean(posterior[name])) for name in registry.sampled_names}
     )
     return float(likelihood(parameters))
 
 
 def test_registry_model_recovers_phase_with_nuts(sampler_case):
     likelihood, registry, model = sampler_case
-    efac_name = next(
-        name for name in registry.sampled_names if name.endswith("_efac")
-    )
+    efac_name = next(name for name in registry.sampled_names if name.endswith("_efac"))
     assert registry.sampled_names == ("delta_phic_0", efac_name)
     assert model._psrspin_sampled_param_names == registry.sampled_names
 
@@ -165,7 +154,7 @@ def test_registry_model_recovers_phase_with_nuts(sampler_case):
         model,
         init_values={"delta_phic_0": PHASE_TRUTH_RAD, efac_name: 1.0},
         num_warmup=100,
-        num_samples=120,
+        num_samples_per_chain=120,
         num_chains=1,
         chain_method="sequential",
         seed=731,
@@ -190,7 +179,7 @@ def test_registry_model_recovers_phase_with_nuts(sampler_case):
     assert 1 <= diagnostics["n_steps_median"] <= diagnostics["n_steps_max"]
 
 
-def test_runtime_two_chain_log_uniform_initialization_is_in_model_space():
+def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path):
     likelihood = _LogUniformLikelihood()
     registry = ParameterRegistry.from_likelihood(
         likelihood,
@@ -199,13 +188,16 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space():
     sampler = SimpleNamespace(
         seed=419,
         num_warmup=80,
-        num_samples=80,
+        num_samples_per_chain=80,
         num_chains=2,
         chain_method="sequential",
         target_accept=0.85,
+        checkpoint_every=80,
     )
     runtime = SimpleNamespace(
-        config=SimpleNamespace(sampler=sampler),
+        config=SimpleNamespace(
+            sampler=sampler, output=SimpleNamespace(directory=tmp_path)
+        ),
         registry=registry,
         numpyro_model=registry.make_numpyro_model(likelihood),
     )
@@ -213,7 +205,7 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space():
     idata = _run_nuts(runtime, progress_bar=False)
 
     scale = np.asarray(idata.posterior["scale"], dtype=np.float64)
-    assert scale.shape == (2, sampler.num_samples)
+    assert scale.shape == (2, sampler.num_samples_per_chain)
     assert np.isfinite(scale).all()
     assert np.all((1.0e3 < scale) & (scale < 1.0e7))
     assert np.all(np.std(scale, axis=1) > 0.0)
@@ -221,9 +213,7 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space():
     assert not np.asarray(idata.sample_stats["diverging"]).any()
 
 
-def test_same_registry_model_recovers_phase_with_local_jaxns(
-    sampler_case, tmp_path
-):
+def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_path):
     likelihood, registry, model = sampler_case
     results_path = tmp_path / "hybrid_nested_results.json"
     checkpoint_path = tmp_path / "hybrid_nested_checkpoint.json"

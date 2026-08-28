@@ -248,7 +248,7 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
     idata = run_numpyro_model_nuts(
         registry.make_numpyro_model(likelihood),
         num_warmup=500,
-        num_samples=500,
+        num_samples_per_chain=500,
         num_chains=4,
         chain_method="sequential",
         seed=731,

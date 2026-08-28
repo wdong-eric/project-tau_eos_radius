@@ -121,13 +121,14 @@ kind = "uniform"
 low = -20.0
 high = -10.0
 
-# NUTS draw counts are per chain. chain_method controls how NumPyro executes
-# chains; it does not change the scientific model.
+# NUTS draw counts and checkpoint_every are per chain. chain_method controls
+# how NumPyro executes chains; it does not change the scientific model.
 [sampler]
 backend = "nuts"
 seed = 0
 num_warmup = 1000
-num_samples = 1000
+num_samples_per_chain = 1000
+checkpoint_every = 250
 num_chains = 1
 chain_method = "sequential"
 target_accept = 0.9

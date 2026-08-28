@@ -75,10 +75,11 @@ def _config(**overrides):
             "backend": "nuts",
             "seed": 1,
             "num_warmup": 5,
-            "num_samples": 5,
+            "num_samples_per_chain": 5,
             "num_chains": 1,
             "chain_method": "sequential",
             "target_accept": 0.9,
+            "checkpoint_every": 2,
         },
         "output": {"directory": "unused"},
     }
@@ -227,16 +228,21 @@ def test_multichain_runtime_uses_chain_specific_default_initialization(
             "backend": "nuts",
             "seed": 5,
             "num_warmup": 2,
-            "num_samples": 2,
+            "num_samples_per_chain": 2,
             "num_chains": 2,
             "chain_method": "sequential",
             "target_accept": 0.9,
+            "checkpoint_every": 1,
         },
     )
     run_configured_runtime(build_runtime(config), progress_bar=False)
 
     assert "init_values" not in calls
     assert "init_params" not in calls
+    assert calls["checkpoint_path"] == (
+        config.output.directory / "nuts_checkpoint.pkl"
+    )
+    assert calls["checkpoint_every"] == config.sampler.checkpoint_every
 
 
 def test_nuts_runtime_persists_resolved_config_and_outputs(

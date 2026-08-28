@@ -173,7 +173,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
             1.0,
         )
         assert fit_config.sampler.num_warmup == 1000
-        assert fit_config.sampler.num_samples == 2000
+        assert fit_config.sampler.num_samples_per_chain == 2000
         assert fit_config.sampler.target_accept == pytest.approx(0.95)
     truth = study["injection"]["truth"]
     assert truth["Q_xitot"] == pytest.approx(1.0e-28)

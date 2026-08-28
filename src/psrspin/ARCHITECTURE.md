@@ -88,6 +88,7 @@ Each run records:
 - `resolved_config.toml`
 - `samples.nc`
 - `sampler_diagnostics.json`
+- for NUTS, `nuts_checkpoint.pkl`
 - for jaxns, `ns_results.json`, `nested_checkpoint.json`, and `evidence.json`
 
 Observational runs additionally copy the configured top-level `.par` and `.tim`

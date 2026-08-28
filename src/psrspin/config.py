@@ -146,10 +146,11 @@ class NUTSSamplerConfig(_StrictModel):
     backend: Literal["nuts"]
     seed: StrictInt = Field(ge=0, le=_MAX_SEED)
     num_warmup: StrictInt = Field(ge=0)
-    num_samples: StrictInt = Field(gt=0)
+    num_samples_per_chain: StrictInt = Field(gt=0)
     num_chains: StrictInt = Field(gt=0)
     chain_method: Literal["parallel", "sequential", "vectorized"]
     target_accept: StrictFloat = Field(gt=0.0, lt=1.0)
+    checkpoint_every: StrictInt = Field(gt=0)
 
 
 class JaxnsSamplerConfig(_StrictModel):

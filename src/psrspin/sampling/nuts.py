@@ -1,23 +1,52 @@
+import pickle
 from collections.abc import Callable, Mapping
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
 import arviz as az
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from psrspin._io import atomic_destination
 
-def _normalize_numpyro_model_idata(idata: az.InferenceData) -> az.InferenceData:
-    if not hasattr(idata, "sample_stats"):
-        raise ValueError("NumPyro model InferenceData is missing sample_stats.")
-    if "lp" not in idata.sample_stats:
-        raise ValueError("NumPyro model InferenceData sample_stats is missing 'lp'.")
-    if "acceptance_rate" not in idata.sample_stats:
-        raise ValueError(
-            "NumPyro model InferenceData sample_stats is missing 'acceptance_rate'."
+
+class NUTSCheckpointMetadata(NamedTuple):
+    """Metadata for a NUTS checkpoint file."""
+
+    num_warmup: int
+    num_samples_per_chain: int
+    num_chains: int
+    chain_method: Literal["parallel", "sequential", "vectorized"]
+    seed: int
+    acceptance_prob: float | None
+    sampled_param_names: tuple[str, ...]
+
+
+class NUTSCheckpoint(NamedTuple):
+    """A checkpoint of a NUTS run, including the MCMC state and metadata."""
+
+    metadata: NUTSCheckpointMetadata
+    last_state: Any
+    idata: az.InferenceData
+
+
+def _save_nuts_checkpoint(
+    checkpoint: NUTSCheckpoint,
+    checkpoint_path: Path,
+) -> None:
+    with atomic_destination(checkpoint_path) as dest, open(dest, "wb") as f:
+        pickle.dump(checkpoint, f)
+
+
+def _load_nuts_checkpoint(checkpoint_path: Path) -> NUTSCheckpoint:
+    with open(checkpoint_path, "rb") as f:
+        checkpoint = pickle.load(f)
+    if not isinstance(checkpoint, NUTSCheckpoint):
+        raise TypeError(
+            f"Checkpoint file {checkpoint_path} does not contain a valid NUTSCheckpoint."
         )
-    idata.attrs["backend"] = "numpyro"
-    return idata
+    return checkpoint
 
 
 def summarize_nuts_diagnostics(
@@ -84,13 +113,15 @@ def run_numpyro_model_nuts(
     model_kwargs: Mapping[str, Any] | None = None,
     init_values: Mapping[str, Any] | None = None,
     num_warmup: int = 1000,
-    num_samples: int = 1000,
+    num_samples_per_chain: int = 1000,
     num_chains: int = 1,
     chain_method: Literal["parallel", "sequential", "vectorized"] = "parallel",
     seed: int = 0,
     progress_bar: bool = True,
     init_params: Mapping[str, Any] | None = None,
     acceptance_prob: float | None = None,
+    checkpoint_path: Path | None = None,
+    checkpoint_every: int | None = None,
 ) -> az.InferenceData:
     """Run NUTS with a declarative NumPyro model.
 
@@ -106,19 +137,9 @@ def run_numpyro_model_nuts(
         from numpyro.infer import MCMC, NUTS
         from numpyro.infer.initialization import init_to_value
     except ImportError as exc:
-        raise ImportError(
-            "numpyro is required for run_numpyro_model_nuts. Install it with: pip install numpyro"
-        ) from exc
+        raise ImportError("numpyro is required for run_numpyro_model_nuts.") from exc
 
     numpyro.enable_x64()
-    if num_chains <= 0:
-        raise ValueError("num_chains must be positive")
-    if num_warmup < 0:
-        raise ValueError("num_warmup must be non-negative")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-    if acceptance_prob is not None and not (0.0 < float(acceptance_prob) < 1.0):
-        raise ValueError("acceptance_prob must be between 0 and 1 (exclusive)")
     local_device_count = jax.local_device_count()
     if chain_method == "parallel" and local_device_count < num_chains:
         raise ValueError(
@@ -142,45 +163,107 @@ def run_numpyro_model_nuts(
         }
         kernel_kwargs["init_strategy"] = init_to_value(values=init_vals)
 
-    kernel = NUTS(model_fn, **kernel_kwargs)
-    mcmc = MCMC(
-        kernel,
+    if checkpoint_every is None:
+        checkpoint_every = num_samples_per_chain
+
+    sampled_param_names = tuple(getattr(model_fn, "_psrspin_sampled_param_names", ()))
+    coords = {"param": list(sampled_param_names)} if sampled_param_names else None
+    dims = {"theta": ["param"]} if sampled_param_names else None
+    metadata = NUTSCheckpointMetadata(
         num_warmup=num_warmup,
-        num_samples=num_samples,
+        num_samples_per_chain=num_samples_per_chain,
         num_chains=num_chains,
         chain_method=chain_method,
-        progress_bar=progress_bar,
+        seed=seed,
+        acceptance_prob=acceptance_prob,
+        sampled_param_names=sampled_param_names,
     )
-    rng = jax.random.PRNGKey(seed)
-    run_kwargs = dict(model_kwargs)
+
+    idata = None
+    last_state = None
+    completed = 0
+
+    if checkpoint_path is not None and checkpoint_path.exists():
+        checkpoint = _load_nuts_checkpoint(checkpoint_path)
+        if checkpoint.metadata != metadata:
+            raise ValueError(
+                f"Checkpoint file {checkpoint_path} has incompatible metadata. "
+                f"Expected {metadata}, found {checkpoint.metadata}."
+            )
+        last_state = checkpoint.last_state
+        idata = checkpoint.idata
+        completed = idata.posterior.sizes["draw"]
+        if completed > num_samples_per_chain:
+            raise ValueError(
+                f"Checkpoint file {checkpoint_path} contains more samples "
+                f"({completed}) than requested ({num_samples_per_chain})."
+            )
+
+    prepared_init_params = None
     if init_params is not None:
-        if "init_params" in run_kwargs:
+        if "init_params" in model_kwargs:
             raise ValueError(
                 "init_params was provided both as an explicit argument and inside model_kwargs."
             )
-        run_kwargs["init_params"] = {
-            k: jnp.asarray(v, dtype=jnp.float64) for k, v in init_params.items()
+        prepared_init_params = {
+            name: jnp.asarray(value, dtype=jnp.float64)
+            for name, value in init_params.items()
         }
-    mcmc.run(
-        rng,
-        *model_args,
-        extra_fields=("potential_energy", "accept_prob", "num_steps"),
-        **run_kwargs,
-    )
 
-    sampled_param_names = tuple(
-        getattr(model_fn, "_psrspin_sampled_param_names", ())
-    )
-    coords = {"param": list(sampled_param_names)} if sampled_param_names else None
-    dims = {"theta": ["param"]} if sampled_param_names else None
-    idata = az.from_numpyro(
-        mcmc,
-        log_likelihood=False,
-        coords=coords,
-        dims=dims,
-    )
-    out = _normalize_numpyro_model_idata(idata)
-    out.attrs["chain_method"] = chain_method
-    out.attrs["num_chains"] = int(num_chains)
-    out.attrs["local_device_count"] = int(local_device_count)
-    return out
+    remaining_samples = num_samples_per_chain - completed
+    if remaining_samples > 0:
+        kernel = NUTS(model_fn, **kernel_kwargs)
+
+        first_chunk_size = min(remaining_samples, checkpoint_every)
+        sampler = MCMC(
+            kernel,
+            num_warmup=num_warmup,
+            num_samples=first_chunk_size,
+            num_chains=num_chains,
+            chain_method=chain_method,
+            progress_bar=progress_bar,
+        )
+
+        while remaining_samples > 0:
+            samples_this_checkpoint = min(checkpoint_every, remaining_samples)
+            sampler.num_samples = samples_this_checkpoint
+
+            continuing = last_state is not None
+            if continuing:
+                sampler.post_warmup_state = last_state
+
+            chunk_rng = last_state.rng_key if continuing else jax.random.PRNGKey(seed)
+            sampler.run(
+                chunk_rng,
+                *model_args,
+                extra_fields=("potential_energy", "accept_prob", "num_steps"),
+                init_params=None if continuing else prepared_init_params,
+                **model_kwargs,
+            )
+            chunk_idata = az.from_numpyro(
+                sampler,
+                log_likelihood=False,
+                coords=coords,
+                dims=dims,
+            )
+            idata = (
+                chunk_idata
+                if idata is None
+                else az.concat(idata, chunk_idata, dim="draw")
+            )
+            last_state = sampler.last_state
+            remaining_samples -= samples_this_checkpoint
+
+            if checkpoint_path is not None:
+                _save_nuts_checkpoint(
+                    NUTSCheckpoint(
+                        metadata=metadata, last_state=last_state, idata=idata
+                    ),
+                    checkpoint_path,
+                )
+
+    idata.attrs["backend"] = "numpyro"
+    idata.attrs["chain_method"] = chain_method
+    idata.attrs["num_chains"] = int(num_chains)
+    idata.attrs["local_device_count"] = int(local_device_count)
+    return idata

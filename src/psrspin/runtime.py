@@ -205,9 +205,10 @@ def _run_nuts(runtime: RuntimeComponents, *, progress_bar: bool) -> az.Inference
     """Run NUTS using only the validated sampler fields in ``runtime``.
 
     The registry-built NumPyro model is passed without explicit initial values,
-    allowing NumPyro to initialize each chain independently.  The immediate
-    return value is :class:`arviz.InferenceData`; files are written by
-    :func:`run_configured_runtime`.
+    allowing NumPyro to initialize each chain independently.
+    The NUTS checkpoint is written atomically inside the configured output directory.
+    The immediate return value is :class:`arviz.InferenceData`;
+    final artifacts are written by :func:`run_configured_runtime`.
 
     Schematic example
     -----------------
@@ -216,17 +217,19 @@ def _run_nuts(runtime: RuntimeComponents, *, progress_bar: bool) -> az.Inference
         idata = _run_nuts(runtime, progress_bar=False)
         tuple(idata.posterior.sizes[name] for name in ("chain", "draw"))
         # (runtime.config.sampler.num_chains,
-        #  runtime.config.sampler.num_samples)
+        #  runtime.config.sampler.num_samples_per_chain)
     """
     sampler = runtime.config.sampler
     return run_numpyro_model_nuts(
         runtime.numpyro_model,
         num_warmup=sampler.num_warmup,
-        num_samples=sampler.num_samples,
+        num_samples_per_chain=sampler.num_samples_per_chain,
         num_chains=sampler.num_chains,
         chain_method=sampler.chain_method,
         seed=sampler.seed,
         acceptance_prob=sampler.target_accept,
+        checkpoint_path=runtime.config.output.directory / "nuts_checkpoint.pkl",
+        checkpoint_every=sampler.checkpoint_every,
         progress_bar=progress_bar,
     )
 
@@ -301,8 +304,8 @@ def run_configured_runtime(
         type(idata).__name__
         # 'InferenceData'
         sorted(path.name for path in runtime.config.output.directory.iterdir())
-        # ['inputs', 'resolved_config.toml', 'sampler_diagnostics.json',
-        #  'samples.nc']
+        # ['inputs', 'nuts_checkpoint.pkl', 'resolved_config.toml',
+        #  'sampler_diagnostics.json', 'samples.nc']
 
     A successful jaxns run also has ``evidence.json``, ``ns_results.json``, and
     ``nested_checkpoint.json``.

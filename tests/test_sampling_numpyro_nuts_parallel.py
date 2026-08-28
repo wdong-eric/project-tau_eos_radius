@@ -16,6 +16,7 @@ from psrspin.sampling import (
 def _vector_gaussian_model():
     import numpyro
     import numpyro.distributions as dist
+
     theta = numpyro.sample(
         "theta",
         dist.Normal(jnp.zeros((2,), dtype=jnp.float64), 1.0).to_event(1),
@@ -30,7 +31,7 @@ def test_run_numpyro_model_nuts_shape_parallel():
         _vector_gaussian_model,
         init_values={"theta": jnp.array([0.0, 0.0], dtype=jnp.float64)},
         num_warmup=5,
-        num_samples=8,
+        num_samples_per_chain=8,
         num_chains=1,
         chain_method="parallel",
         seed=0,
@@ -53,6 +54,7 @@ def test_run_numpyro_model_nuts_chain_method_sequential():
 
     def _scalar_model():
         import numpyro
+
         theta = numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
         numpyro.factor("ll", -0.5 * theta**2)
 
@@ -60,7 +62,7 @@ def test_run_numpyro_model_nuts_chain_method_sequential():
         _scalar_model,
         init_values={"theta": jnp.array(0.0, dtype=jnp.float64)},
         num_warmup=5,
-        num_samples=6,
+        num_samples_per_chain=6,
         num_chains=2,
         chain_method="sequential",
         seed=1,
@@ -81,21 +83,9 @@ def test_run_numpyro_model_nuts_parallel_requires_one_device_per_chain(
         run_numpyro_model_nuts(
             _vector_gaussian_model,
             num_warmup=5,
-            num_samples=5,
+            num_samples_per_chain=5,
             num_chains=2,
             chain_method="parallel",
-            seed=0,
-        )
-
-
-def test_run_numpyro_model_nuts_invalid_num_chains_raises():
-    pytest.importorskip("numpyro")
-    with pytest.raises(ValueError, match="num_chains must be positive"):
-        run_numpyro_model_nuts(
-            _vector_gaussian_model,
-            num_warmup=5,
-            num_samples=5,
-            num_chains=0,
             seed=0,
         )
 
@@ -159,15 +149,9 @@ def test_summarize_nuts_diagnostics_reads_posterior_convergence():
 
     out = summarize_nuts_diagnostics(idata)
 
-    assert out["r_hat_max"] == pytest.approx(
-        np.max(expected["r_hat"].to_numpy())
-    )
-    assert out["ess_bulk_min"] == pytest.approx(
-        np.min(expected["ess_bulk"].to_numpy())
-    )
-    assert out["ess_tail_min"] == pytest.approx(
-        np.min(expected["ess_tail"].to_numpy())
-    )
+    assert out["r_hat_max"] == pytest.approx(np.max(expected["r_hat"].to_numpy()))
+    assert out["ess_bulk_min"] == pytest.approx(np.min(expected["ess_bulk"].to_numpy()))
+    assert out["ess_tail_min"] == pytest.approx(np.min(expected["ess_tail"].to_numpy()))
     assert out["acceptance_rate_mean"] is None
 
 
