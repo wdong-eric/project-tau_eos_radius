@@ -7,7 +7,6 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
 import scienceplots  # noqa: F401
 
 plt.style.use(["science", "no-latex"])

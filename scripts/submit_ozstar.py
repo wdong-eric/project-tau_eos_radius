@@ -16,20 +16,20 @@ def _parser() -> argparse.ArgumentParser:
         description="Submit a job to OzSTAR",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--image",
         type=Path,
         required=True,
         help="Apptainer image to use for the job",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--time",
         type=str,
         dest="run_time",
         required=True,
         help="Time limit for the job in HH:MM:SS format",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--cpus-per-task",
         type=int,
         required=True,
@@ -37,66 +37,66 @@ def _parser() -> argparse.ArgumentParser:
     )
     # Mutually exclusive group for memory specification
     mem_setup = parser.add_mutually_exclusive_group(required=True)
-    mem_setup.add_argument(
+    _ = mem_setup.add_argument(
         "--mem",
         type=str,
         help="Total memory for the job (e.g., 16G, 1T)",
     )
-    mem_setup.add_argument(
+    _ = mem_setup.add_argument(
         "--mem-per-cpu",
         type=str,
         help="Memory per CPU for the job (e.g., 4G, 1T)",
     )
     # Additional optional arguments
-    parser.add_argument(
+    _ = parser.add_argument(
         "--project-root",
         type=Path,
         default=_PROJECT_ROOT,
         help="Root directory of the project",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--job-name",
         type=str,
         help="Name of the job",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--log-directory",
         type=Path,
         help="Directory for Slurm stdout and stderr; defaults to the project root",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--gpus",
         type=int,
         default=0,
         help="Number of GPUs to request for the job",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--jobfs-size",
         type=str,
         default=None,
         help="Size of the JOBFS (e.g., 10G, 1T). If not specified, JOBFS will not be used.",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--bind",
         action="append",
         default=[],
         type=str,
         help="Additional directories to bind to the Apptainer container (can be specified multiple times). Project root is always bound by default.",
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print the generated batch script without calling sbatch.",
     )
     # Email notification settings
     mail_setup = parser.add_mutually_exclusive_group()
-    mail_setup.add_argument(
+    _ = mail_setup.add_argument(
         "--mail-user",
         type=str,
         default=_DEFAULT_MAIL_USER,
         help="Email address for job notifications",
     )
-    mail_setup.add_argument(
+    _ = mail_setup.add_argument(
         "--no-mail",
         action="store_const",
         const=None,
@@ -111,19 +111,19 @@ def _parser() -> argparse.ArgumentParser:
         help="Run the PSRSpin command-line interface",
         description="Run the PSRSpin command-line interface. Config paths outside the project root are not bound automatically; pass their directory with --bind before the psrspin runner.",
     )
-    psrspin_runner.add_argument(
+    _ = psrspin_runner.add_argument(
         "psrspin_args",
         nargs=argparse.REMAINDER,
         help="Arguments to pass to the PSRSpin CLI",
     )
     # general script subparser
     script_runner = runners.add_parser("script", help="Run a general Python script")
-    script_runner.add_argument(
+    _ = script_runner.add_argument(
         "script_path",
         type=Path,
         help="Python script to run",
     )
-    script_runner.add_argument(
+    _ = script_runner.add_argument(
         "script_args",
         nargs=argparse.REMAINDER,
         help="Arguments to pass to the script",

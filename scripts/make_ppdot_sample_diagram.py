@@ -9,9 +9,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import LinearSegmentedColormap, Normalize
-
 import scienceplots  # noqa: F401
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 
 plt.style.use(["science", "no-latex"])
 
@@ -87,7 +86,7 @@ def read_bilby_log_evidence(path: Path) -> float:
 def read_nested_log_evidence(path: Path) -> float:
     if not path.exists():
         raise FileNotFoundError(f"Missing nested results file: {path}")
-    from timkf.sampling.nested import load_nested_results
+    from psrspin.sampling.nested import load_nested_results
 
     results = load_nested_results(str(path))
     return float(results.log_Z_mean)

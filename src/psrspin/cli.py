@@ -28,26 +28,26 @@ def _parser() -> argparse.ArgumentParser:
         help="run one PINT-backed TOML configuration",
         description="Run one PINT-backed TOML configuration.",
     )
-    run.add_argument("config", type=Path)
-    run.add_argument(
+    _ = run.add_argument("config", type=Path)
+    _ = run.add_argument(
         "--output-directory",
         type=Path,
         help="operational output-path override; model settings remain in TOML",
     )
-    run.add_argument("--no-progress", action="store_true")
+    _ = run.add_argument("--no-progress", action="store_true")
     # corner plot command
     corner = commands.add_parser(
         "corner",
         help="plot posterior samples from a completed run",
         description="Plot posterior samples from a completed psrspin run directory.",
     )
-    corner.add_argument("run_directory", type=Path)
-    corner.add_argument(
+    _ = corner.add_argument("run_directory", type=Path)
+    _ = corner.add_argument(
         "--save-to",
         type=Path,
         help="save the corner plot to this path. If not provided, the plot will be displayed.",
     )
-    corner.add_argument(
+    _ = corner.add_argument(
         "--parameters",
         type=str,
         nargs="+",
@@ -60,7 +60,7 @@ def _execute(config, *, progress_bar: bool) -> None:
     """Assemble and run one already validated configuration.
 
     Imports are deferred so that parser/help use does not import the JAX and sampler stack.
-    The immediate call builds :class:`~psrspin.runtime.RuntimeComponents` 
+    The immediate call builds :class:`~psrspin.runtime.RuntimeComponents`
     and delegates artifact persistence to :func:`~psrspin.runtime.run_configured_runtime`.
 
     Examples
