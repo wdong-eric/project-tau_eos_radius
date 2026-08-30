@@ -13,6 +13,7 @@ dependencies = [
     "discovery",
     "jax>=0.9.0.1",
     "jaxns>=2.6.9",
+    "jaxtyping>=0.3.11",
     "marimo>=0.20.2",
     "matplotlib>=3.10.8",
     "numpy>=2.4.2",

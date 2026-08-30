@@ -38,7 +38,7 @@ def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
         "n_ecorr_supports": 6,
         "ecorr_support_sizes": [3],
         "n_padded_rows": 18,
-        "n_latent_coefficients": 4,
+        "n_design_coeffs": 4,
         "n_dm_fourier_modes": 2,
     }
     for block, rows in enumerate(
@@ -72,16 +72,14 @@ def test_fixture_uses_exact_discovery_parameters_and_dm_mode_count(
         "J1234+5678_dmGP_gamma",
         "J1234+5678_dmGP_log10_A",
     )
-    assert likelihood.linear_model.n_latent_coefficients == 4
+    assert likelihood.linear_model.n_design_coeffs == 4
     assert set(runtime.registry.parameter_names) == set(runtime.config.parameters)
 
 
 def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case):
     case, _, runtime = canonical_case
     value, theta, point = benchmark._value_function(runtime)
-    structure = benchmark._primal_structure(
-        value, theta, n_toas=case["n_toas"]
-    )
+    structure = benchmark._primal_structure(value, theta, n_toas=case["n_toas"])
     differentiated_structure = benchmark._target_structure(
         jax.value_and_grad(value),
         theta,
@@ -94,20 +92,16 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
     assert structure["forbidden_n_toa_squared_aval_shapes"] == []
     assert not structure["materialized_whitening_matrix_detected"]
     assert differentiated_structure["evaluated_target"] == "value_and_grad"
-    assert differentiated_structure[
-        "target_forbidden_n_toa_squared_aval_shapes"
-    ] == []
-    assert inventory["groups"][
-        "linear_model.design_matrix_at_evaluation_point"
-    ] == {
+    assert differentiated_structure["target_forbidden_n_toa_squared_aval_shapes"] == []
+    assert inventory["groups"]["linear_model.design_matrix_at_evaluation_point"] == {
         "array_count": 1,
         "logical_nbytes": 18 * 4 * np.dtype(np.float64).itemsize,
         "shapes": ["(18, 4)"],
         "dtypes": ["float64"],
     }
-    assert inventory["groups"]["layout.padded_ecorr_support_mask"][
-        "shapes"
-    ] == ["(6, 3, 3)"]
+    assert inventory["groups"]["layout.padded_ecorr_support_mask"]["shapes"] == [
+        "(6, 3, 3)"
+    ]
     assert "layout.residual_s_by_block" not in inventory["groups"]
     assert "layout.omega_ref_rad_s_by_block" not in inventory["groups"]
     assert {
@@ -119,9 +113,7 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
     assert np.isfinite(np.asarray(jax.jit(value)(theta)))
 
 
-def test_controller_runs_fresh_targets_and_writes_versioned_json(
-    tmp_path, monkeypatch
-):
+def test_controller_runs_fresh_targets_and_writes_versioned_json(tmp_path, monkeypatch):
     cases = [
         benchmark._case(
             "mock",

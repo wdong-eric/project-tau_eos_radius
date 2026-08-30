@@ -4,40 +4,78 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax import vmap
+from jaxtyping import ArrayLike, Float
+
+from .._shapes import (
+    # integer types
+    IntegerByEpoch,
+    IntegerScalar,
+    # matrix types
+    MatrixMxD,
+    MatrixMxDByEpoch,
+    MatrixMxM,
+    MatrixMxMByEpoch,
+    MatrixMxS,
+    MatrixMxSByEpoch,
+    MatrixSxD,
+    MatrixSxM,
+    MatrixSxMByEpoch,
+    MatrixSxS,
+    MatrixSxSByEpoch,
+    MatrixSxSByTransition,
+    # float types
+    Scalar,
+    ScalarByEpoch,
+    # vector types
+    VectorM,
+    VectorMByEpoch,
+    VectorS,
+    VectorSByEpoch,
+    VectorSByTransition,
+)
 
 
-def log_likelihood(vec, chol_cov, dim_y):
-    dim_y = jnp.asarray(dim_y, dtype=jnp.float64)
+def log_likelihood(vec: VectorM, chol_cov: MatrixMxM, obs_dim: IntegerScalar) -> Scalar:
     # because we pass the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_cov)))
     return -0.5 * (
         logdet_cov
         + vec.T @ jsp.linalg.cho_solve((chol_cov, True), vec)
-        + dim_y * jnp.log(2.0 * jnp.pi)
+        + obs_dim * jnp.log(2.0 * jnp.pi)
     )
 
 
-def predict_state(x, F, B):
+def predict_state(x: VectorS, F: MatrixSxS, B: VectorS) -> VectorS:
     return F @ x + B
 
 
-def predict_covariance(P, F, Q):
+def predict_covariance(P: MatrixSxS, F: MatrixSxS, Q: MatrixSxS) -> MatrixSxS:
     return F @ P @ F.T + Q
 
 
-def update_state(x_predict, K, innovation):
+def update_state(x_predict: VectorS, K: MatrixSxM, innovation: VectorM) -> VectorS:
     return x_predict + K @ innovation
 
 
-def update_covariance(P_predict, K, H, R):
+def update_covariance(
+    P_predict: MatrixSxS, K: MatrixSxM, H: MatrixMxS, R: MatrixMxM
+) -> MatrixSxS:
     id_minus_KH = jnp.eye(P_predict.shape[0], dtype=jnp.float64) - K @ H
     # Joseph formulation of covariance update: ensure symmetry & numerical stability
     return id_minus_KH @ P_predict @ id_minus_KH.T + K @ R @ K.T
 
 
-def _prepend_initial_transition(Fs, Bs, Qs):
-    """Prepend the initial transition matrices to the arrays of per-epoch matrices.
+def _prepend_initial_transition(
+    Fs: MatrixSxSByTransition,
+    Bs: VectorSByTransition,
+    Qs: MatrixSxSByTransition,
+) -> tuple[
+    Float[ArrayLike, "n_transitions+1 n_states n_states"],
+    Float[ArrayLike, "n_transitions+1 n_states"],
+    Float[ArrayLike, "n_transitions+1 n_states n_states"],
+]:
+    """Prepend the initial transition matrices to the arrays of per-transition matrices.
     The identity transition is used for the prior at epoch 0.
     """
     id = jnp.eye(Fs.shape[-1], dtype=Fs.dtype)[None, :, :]
@@ -48,7 +86,12 @@ def _prepend_initial_transition(Fs, Bs, Qs):
     )
 
 
-def step_epoch(x_P, FBQyHR):
+def step_epoch(
+    x_P: tuple[VectorS, MatrixSxS],
+    FBQyHR: tuple[MatrixSxS, VectorS, MatrixSxS, VectorM, MatrixMxS, MatrixMxM],
+) -> tuple[
+    tuple[VectorS, MatrixSxS], tuple[VectorM, MatrixMxM, MatrixSxM, VectorS, MatrixSxS]
+]:
     x, P = x_P
     F, B, Q, y, H, R = FBQyHR
     x_pred = predict_state(x, F, B)
@@ -56,51 +99,77 @@ def step_epoch(x_P, FBQyHR):
 
     P_HT = P_pred @ H.T  # save intermediate step
 
-    innov = y - H @ x_pred
+    innov: VectorM = y - H @ x_pred
     S = H @ P_HT + R
     # direct inverse for computing K = P@H.T @ S^-1 is less precise than solving for K
-    chol_S = jnp.linalg.cholesky(S)
-    K = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
+    chol_S: MatrixMxM = jnp.linalg.cholesky(S)
+    K: MatrixSxM = jsp.linalg.cho_solve((chol_S, True), P_HT.T).T
 
     x = update_state(x_pred, K, innov)
-    P = update_covariance(P_pred, K, H, R)
-    return (x, P), (innov, chol_S, K, x_pred, P_pred)
+    P_update = update_covariance(P_pred, K, H, R)
+    return (x, P_update), (innov, chol_S, K, x_pred, P_pred)
 
 
-def step_epoch_whitening(carry, inputs):
+def step_epoch_whitening(
+    carry: tuple[VectorS, MatrixSxS, MatrixSxD],
+    inputs: tuple[
+        MatrixSxS, VectorS, MatrixSxS, VectorM, MatrixMxS, MatrixMxM, MatrixMxD
+    ],
+) -> tuple[tuple[VectorS, MatrixSxS, MatrixSxD], tuple[VectorM, MatrixMxD, Scalar]]:
     x, P, Xi_state = carry
     F, B, Q, y, H, R, design_matrix_epoch = inputs
 
-    (x, P), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
+    (x, P_update), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
     Xi_pred = F @ Xi_state
     design_innov = design_matrix_epoch - H @ Xi_pred
-    Xi_state = Xi_pred + K @ design_innov
+    Xi_state: MatrixSxD = Xi_pred + K @ design_innov
 
     # Whiten by solving L z = innov and L T_tilde = design_innov; S = L L^T.
-    z = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
-    whitened_design_matrix = jsp.linalg.solve_triangular(
+    z: VectorM = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
+    whitened_design_matrix: MatrixMxD = jsp.linalg.solve_triangular(
         chol_S, design_innov, lower=True
     )
     # because we have gotten the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_S)))
-    return (x, P, Xi_state), (z, whitened_design_matrix, logdet_S)
+    return (x, P_update, Xi_state), (z, whitened_design_matrix, logdet_S)
 
 
 class JaxKalmanFilterBasics:
     """Basic JAX Kalman predict/update utilities used by higher-level wrappers."""
 
     def __init__(self, n_states: int):
-        self.n_states = n_states
+        self.n_states: int = n_states
         self.op_dtype = jnp.float64
 
-    def run_skf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
+    def run_skf(
+        self,
+        *,
+        Fs: MatrixSxSByTransition,
+        Bs: VectorSByTransition,
+        Hs: MatrixMxSByEpoch,
+        Qs: MatrixSxSByTransition,
+        Rs: MatrixMxMByEpoch,
+        ys: VectorMByEpoch,
+        x0: VectorS,
+        P0: MatrixSxS,
+        obs_dim_by_epoch: IntegerByEpoch,
+    ) -> tuple[
+        ScalarByEpoch,
+        VectorSByEpoch,
+        MatrixSxSByEpoch,
+        VectorSByEpoch,
+        MatrixSxSByEpoch,
+        VectorMByEpoch,
+        MatrixMxMByEpoch,
+        MatrixSxMByEpoch,
+    ]:
         def step(carry, inputs):
-            F, B, Q, y, H, R, dim_y = inputs
+            F, B, Q, y, H, R, obs_dim = inputs
             (x, P), (innov, chol_S, K, x_pred, P_pred) = step_epoch(
                 carry, (F, B, Q, y, H, R)
             )
-            ll = log_likelihood(innov, chol_S, dim_y)
+            ll = log_likelihood(innov, chol_S, obs_dim)
             S = chol_S @ chol_S.T
             return (x, P), (x, P, x_pred, P_pred, ll, innov, S, K)
 
@@ -110,11 +179,23 @@ class JaxKalmanFilterBasics:
         x_filt, P_filt, x_pred, P_pred, ll, innovation, S, K = outputs
         return ll, x_filt, P_filt, x_pred, P_pred, innovation, S, K
 
-    def run_skf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
+    def run_skf_likelihood(
+        self,
+        *,
+        Fs: MatrixSxSByTransition,
+        Bs: VectorSByTransition,
+        Hs: MatrixMxSByEpoch,
+        Qs: MatrixSxSByTransition,
+        Rs: MatrixMxMByEpoch,
+        ys: VectorMByEpoch,
+        x0: VectorS,
+        P0: MatrixSxS,
+        obs_dim_by_epoch: IntegerByEpoch,
+    ) -> ScalarByEpoch:
         def step(carry, inputs):
-            F, B, Q, y, H, R, dim_y = inputs
+            F, B, Q, y, H, R, obs_dim = inputs
             (x, P), (innov, chol_S, _, _, _) = step_epoch(carry, (F, B, Q, y, H, R))
-            return (x, P), log_likelihood(innov, chol_S, dim_y)
+            return (x, P), log_likelihood(innov, chol_S, obs_dim)
 
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
         inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, obs_dim_by_epoch)
@@ -122,13 +203,24 @@ class JaxKalmanFilterBasics:
         return loglikes
 
     def run_skf_innovation_whitening(
-        self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, design_matrix
-    ):
+        self,
+        *,
+        Fs: MatrixSxSByTransition,
+        Bs: VectorSByTransition,
+        Hs: MatrixMxSByEpoch,
+        Qs: MatrixSxSByTransition,
+        Rs: MatrixMxMByEpoch,
+        ys: VectorMByEpoch,
+        x0: VectorS,
+        P0: MatrixSxS,
+        design_matrix: MatrixMxDByEpoch,
+    ) -> tuple[VectorMByEpoch, MatrixMxDByEpoch, Scalar]:
         """Whiten observations and design-matrix columns with one KF scan."""
-        n_latent_coeffs = int(design_matrix.shape[-1])
         # Auxiliary-state response to the shared latent coefficients, used to
         # whiten the design matrix in parallel with the innovations.
-        Xi_state0 = jnp.zeros((self.n_states, n_latent_coeffs), dtype=self.op_dtype)
+        Xi_state0 = jnp.zeros(
+            (self.n_states, int(design_matrix.shape[-1])), dtype=self.op_dtype
+        )
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
         inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, design_matrix)
         _, (z, whitened_design_matrix, logdet_S) = jax.lax.scan(
@@ -136,7 +228,18 @@ class JaxKalmanFilterBasics:
         )
         return z, whitened_design_matrix, jnp.sum(logdet_S)
 
-    def run_pkf(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+    def run_pkf(
+        self,
+        *,
+        Fs: MatrixSxSByTransition,
+        Bs: VectorSByTransition,
+        Hs: MatrixMxSByEpoch,
+        Qs: MatrixSxSByTransition,
+        Rs: MatrixMxMByEpoch,
+        ys: VectorMByEpoch,
+        x0: VectorS,
+        P0: MatrixSxS,
+    ) -> tuple[VectorSByEpoch, MatrixSxSByEpoch]:
         """Return filtered posterior moments from the parallel scan.
 
         Returns:
@@ -153,7 +256,25 @@ class JaxKalmanFilterBasics:
         )
         return bs, Cs  # (x_filt, P_filt)
 
-    def run_pkf_likelihood(self, *, Fs, Bs, Hs, Qs, Rs, ys, x0, P0, obs_dim_by_epoch):
+    def run_pkf_likelihood(
+        self,
+        *,
+        Fs: MatrixSxSByTransition,
+        Bs: VectorSByTransition,
+        Hs: MatrixMxSByEpoch,
+        Qs: MatrixSxSByTransition,
+        Rs: MatrixMxMByEpoch,
+        ys: VectorMByEpoch,
+        x0: VectorS,
+        P0: MatrixSxS,
+        obs_dim_by_epoch: IntegerByEpoch,
+    ) -> tuple[
+        ScalarByEpoch,
+        VectorSByEpoch,
+        MatrixSxSByEpoch,
+        VectorSByEpoch,
+        MatrixSxSByEpoch,
+    ]:
         """Compute per-epoch likelihoods from parallel-filtered posteriors.
 
         The parallel scan first produces all filtered posteriors `(x_filt, P_filt)`.
@@ -169,14 +290,23 @@ class JaxKalmanFilterBasics:
         P_pred = jnp.concatenate((P0[None, :, :], P_pred_rest), axis=0)
 
         loglike = vmap(
-            lambda xp, Pp, y, H, R, dim_y: log_likelihood(
-                y - H @ xp, jnp.linalg.cholesky(H @ Pp @ H.T + R), dim_y
+            lambda xp, Pp, y, H, R, obs_dim: log_likelihood(
+                y - H @ xp, jnp.linalg.cholesky(H @ Pp @ H.T + R), obs_dim
             )
         )(x_pred, P_pred, ys, Hs, Rs, obs_dim_by_epoch)
         return loglike, x_filt, P_filt, x_pred, P_pred
 
 
-def first_filtering_element(F0, B0, H0, Q0, R0, y0, x0, P0):
+def first_filtering_element(
+    F0: MatrixSxS,
+    B0: VectorS,
+    H0: MatrixMxS,
+    Q0: MatrixSxS,
+    R0: MatrixMxM,
+    y0: VectorM,
+    x0: VectorS,
+    P0: MatrixSxS,
+):
     """Construct the first associative element using prior `(x0, P0)`."""
     x_pred0 = F0 @ x0 + B0
     P_pred0 = F0 @ P0 @ F0.T + Q0
@@ -193,7 +323,9 @@ def first_filtering_element(F0, B0, H0, Q0, R0, y0, x0, P0):
     return A1, b1, C1, J1, eta1
 
 
-def generic_filtering_element(F, B, H, Q, R, y):
+def generic_filtering_element(
+    F: MatrixSxS, B: VectorS, H: MatrixMxS, Q: MatrixSxS, R: MatrixMxM, y: VectorM
+):
     """Construct an associative element for a non-initial time step."""
     S = H @ Q @ H.T + R
     chol, lower = jsp.linalg.cho_factor(S)

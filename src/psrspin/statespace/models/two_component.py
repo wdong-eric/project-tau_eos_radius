@@ -8,32 +8,38 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
+from .._shapes import (
+    BoolByTransition,
+    MatrixSxS,
+    MatrixSxSByTransition,
+    Scalar,
+    ScalarByTransition,
+    VectorS,
+    VectorSByTransition,
+)
+
 
 class TwoComponentParamSet(NamedTuple):
     """Canonical two-component inertia and torque-noise parameterization."""
 
-    ratio: object
-    Q_xitot: object
-    p_xic: object
-
-    @classmethod
-    def from_xi_fraction(cls, *, ratio, Q_xitot, p_xic):
-        return cls(ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic)
+    ratio: Scalar
+    Q_xitot: Scalar
+    p_xic: Scalar
 
     @property
-    def x_c(self):
+    def x_c(self) -> Scalar:
         return 1.0 / (1.0 + self.ratio)
 
     @property
-    def x_s(self):
+    def x_s(self) -> Scalar:
         return self.ratio / (1.0 + self.ratio)
 
     @property
-    def Q_xic(self):
+    def Q_xic(self) -> Scalar:
         return self.Q_xitot * self.p_xic
 
     @property
-    def Q_xis(self):
+    def Q_xis(self) -> Scalar:
         return self.Q_xitot * (1.0 - self.p_xic)
 
 
@@ -41,11 +47,17 @@ dtype = jnp.float64
 TAYLOR_THRESHOLD = 1.0e-5
 
 
-def make_KFmats_FQB_2C_xi3(dts, tau, lag, omgc_dot, ratio, Q_xitot, p_xic):
+def make_KFmats_FQB_2C_xi3(
+    dts: ScalarByTransition,
+    tau: Scalar,
+    lag: Scalar,
+    omgc_dot: Scalar,
+    ratio: Scalar,
+    Q_xitot: Scalar,
+    p_xic: Scalar,
+) -> tuple[MatrixSxSByTransition, MatrixSxSByTransition, VectorSByTransition]:
     """Build ``F``, ``Q``, and ``B`` for the reduced physical state from total-inertia-normalized torque noise."""
-    params = TwoComponentParamSet.from_xi_fraction(
-        ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic
-    )
+    params = TwoComponentParamSet(ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic)
     dts = jnp.asarray(dts, dtype=dtype)
     tau = jnp.asarray(tau, dtype=dtype)
     u = dts / tau
@@ -92,7 +104,9 @@ def make_KFmats_FQB_2C_xi3(dts, tau, lag, omgc_dot, ratio, Q_xitot, p_xic):
     return F, Q, B
 
 
-def make_initial_state_2C_xi3(phic_0, omgc_0, lag, delta_lag_0):
+def make_initial_state_2C_xi3(
+    phic_0: Scalar, omgc_0: Scalar, lag: Scalar, delta_lag_0: Scalar
+) -> tuple[VectorS, MatrixSxS]:
     """Condition the reduced state at the first pulse-emission epoch."""
     phic_0 = jnp.asarray(phic_0, dtype=dtype)
     omgc_0 = jnp.asarray(omgc_0, dtype=dtype)
@@ -109,8 +123,14 @@ def make_initial_state_2C_xi3(phic_0, omgc_0, lag, delta_lag_0):
 
 
 def _construct_2C_transit_F3(
-    tau, x_s, *, dts_tau, decay, relaxation, integrated_relaxation
-):
+    tau: Scalar,
+    x_s: Scalar,
+    *,
+    dts_tau: ScalarByTransition,
+    decay: ScalarByTransition,
+    relaxation: ScalarByTransition,
+    integrated_relaxation: ScalarByTransition,
+) -> MatrixSxSByTransition:
     one = jnp.ones_like(dts_tau, dtype=dtype)
     zero = jnp.zeros_like(dts_tau, dtype=dtype)
     x_c = 1.0 - x_s
@@ -133,8 +153,15 @@ def _construct_2C_transit_F3(
 
 
 def _construct_2C_torques_B3(
-    dts, tau, omgc_dot, x_s, lag, *, relaxation, integrated_relaxation
-):
+    dts: ScalarByTransition,
+    tau: Scalar,
+    omgc_dot: Scalar,
+    x_s: Scalar,
+    lag: Scalar,
+    *,
+    relaxation: ScalarByTransition,
+    integrated_relaxation: ScalarByTransition,
+) -> VectorSByTransition:
     x_c = 1.0 - x_s
     spin_phase = omgc_dot * dts**2 / 2.0
     spin_freq = omgc_dot * dts
@@ -152,8 +179,18 @@ def _construct_2C_torques_B3(
 
 
 def _construct_2C_proccov_Q3(
-    Q_xitot, Q_xic, Q_xis, tau, x_c, x_s, *, dts_tau, decay_m1, decay, small_mask
-):
+    Q_xitot: Scalar,
+    Q_xic: Scalar,
+    Q_xis: Scalar,
+    tau: Scalar,
+    x_c: Scalar,
+    x_s: Scalar,
+    *,
+    dts_tau: ScalarByTransition,
+    decay_m1: ScalarByTransition,
+    decay: ScalarByTransition,
+    small_mask: BoolByTransition,
+) -> MatrixSxSByTransition:
     ratio = x_s / x_c
     ratio_inv = x_c / x_s
     # q_dd = Q_xic / x_c**2 + Q_xis / x_s**2
@@ -164,7 +201,7 @@ def _construct_2C_proccov_Q3(
     # q_dm = Q_xic / x_c - Q_xis / x_s
     qdm_c = Q_xic - Q_xis * ratio_inv
     qdm_s = Q_xic * ratio - Q_xis
-    # reuable kernels
+    # reusable kernels
     u = dts_tau
     k = decay
     h = -decay_m1

@@ -80,9 +80,7 @@ def test_reduced_state_mean_matches_analytic_transient(delta_lag_0):
 
 
 def test_canonical_parameter_map_contains_only_inertia_noise_fields():
-    params = two_component.TwoComponentParamSet.from_xi_fraction(
-        ratio=0.25, Q_xitot=1.4e-24, p_xic=0.75
-    )
+    params = two_component.TwoComponentParamSet(ratio=0.25, Q_xitot=1.4e-24, p_xic=0.75)
     assert params._fields == ("ratio", "Q_xitot", "p_xic")
     assert params.x_c == pytest.approx(0.8)
     assert params.x_s == pytest.approx(0.2)

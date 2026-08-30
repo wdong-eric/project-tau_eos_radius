@@ -8,8 +8,19 @@ The state is ``(delta_phi_c, delta_omega_c)`` and obeys
 
 import jax.numpy as jnp
 
+from .._shapes import (
+    MatrixSxS,
+    MatrixSxSByTransition,
+    Scalar,
+    ScalarByTransition,
+    VectorS,
+    VectorSByTransition,
+)
 
-def make_KFmats_FQB_1C_STRN(dts, delta_omgc_dot, Qc):
+
+def make_KFmats_FQB_1C_STRN(
+    dts: ScalarByTransition, delta_omgc_dot: Scalar, Qc: Scalar
+) -> tuple[MatrixSxSByTransition, MatrixSxSByTransition, VectorSByTransition]:
     """Return the exact discrete transition, covariance, and drive."""
     dts = jnp.asarray(dts, dtype=jnp.float64)
     delta_omgc_dot = jnp.asarray(delta_omgc_dot, dtype=jnp.float64)
@@ -38,7 +49,9 @@ def make_KFmats_FQB_1C_STRN(dts, delta_omgc_dot, Qc):
     return F, Q, B
 
 
-def make_initial_state_1C_timing(delta_phic_0, delta_omgc_0):
+def make_initial_state_1C_timing(
+    delta_phic_0: Scalar, delta_omgc_0: Scalar
+) -> tuple[VectorS, MatrixSxS]:
     """Return the sampled pre-observation state with exact zero covariance."""
     x0 = jnp.asarray([delta_phic_0, delta_omgc_0], dtype=jnp.float64)
     return x0, jnp.zeros((2, 2), dtype=jnp.float64)

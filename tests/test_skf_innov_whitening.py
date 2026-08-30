@@ -8,13 +8,13 @@ from psrspin.statespace import PreparedKFInputs, innovation_whiten
 
 
 def _kf_inputs(*, q_scale=1.0) -> PreparedKFInputs:
-    n_obs = 5
+    n_epochs = 5
     max_obs_dim = 2
-    obs_dim = np.asarray([1, 2, 1, 2, 1], dtype=np.int32)
-    H = np.zeros((n_obs, max_obs_dim, 2))
-    R = np.zeros((n_obs, max_obs_dim, max_obs_dim))
-    y = np.zeros((n_obs, max_obs_dim))
-    for epoch, dimension in enumerate(obs_dim):
+    obs_dim_by_epoch = np.asarray([1, 2, 1, 2, 1], dtype=np.int32)
+    H = np.zeros((n_epochs, max_obs_dim, 2))
+    R = np.zeros((n_epochs, max_obs_dim, max_obs_dim))
+    y = np.zeros((n_epochs, max_obs_dim))
+    for epoch, dimension in enumerate(obs_dim_by_epoch):
         H[epoch, 0] = [1.0, 0.1]
         y[epoch, 0] = 0.02 * (epoch + 1)
         R[epoch, 0, 0] = 0.2
@@ -27,26 +27,25 @@ def _kf_inputs(*, q_scale=1.0) -> PreparedKFInputs:
 
     dts = jnp.asarray([0.4, 0.7, 0.5, 1.1])
     F = jax.vmap(lambda dt: jnp.array([[1.0, dt], [0.0, 0.85]]))(dts)
-    Q = jnp.repeat(
-        jnp.array([[[0.015, 0.002], [0.002, 0.01]]]), n_obs - 1, axis=0
-    ) * q_scale
+    Q = (
+        jnp.repeat(jnp.array([[[0.015, 0.002], [0.002, 0.01]]]), n_epochs - 1, axis=0)
+        * q_scale
+    )
     return PreparedKFInputs(
         y=jnp.asarray(y),
         H=jnp.asarray(H),
         R=jnp.asarray(R),
         F=F,
-        B=jnp.array(
-            [[0.01, -0.002], [0.005, 0.001], [-0.003, 0.002], [0.004, -0.001]]
-        ),
+        B=jnp.array([[0.01, -0.002], [0.005, 0.001], [-0.003, 0.002], [0.004, -0.001]]),
         Q=Q,
         x0=jnp.array([0.03, -0.01]),
         P0=jnp.array([[0.4, 0.05], [0.05, 0.2]]),
-        obs_dim_by_epoch=obs_dim,
+        obs_dim_by_epoch=obs_dim_by_epoch,
     )
 
 
 def _design_matrix(kf_inputs):
-    design_matrix = np.zeros((kf_inputs.n_obs, kf_inputs.max_obs_dim, 3))
+    design_matrix = np.zeros((kf_inputs.n_epochs, kf_inputs.max_obs_dim, 3))
     for epoch, dimension in enumerate(kf_inputs.obs_dim_by_epoch):
         row = [1.0, np.sin(0.3 * (epoch + 1)), np.cos(0.3 * (epoch + 1))]
         design_matrix[epoch, :dimension] = row

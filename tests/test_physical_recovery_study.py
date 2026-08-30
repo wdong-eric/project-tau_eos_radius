@@ -182,7 +182,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     blocks = injection_runtime.likelihood.observation_model.row_indices_by_block
     assert len(blocks) == 157
     assert {rows.size for rows in blocks} == {2}
-    assert injection_runtime.likelihood.linear_model.n_latent_coefficients == 60
+    assert injection_runtime.likelihood.linear_model.n_design_coeffs == 60
     dm_design = np.asarray(
         injection_runtime.likelihood.linear_model.evaluate_design_matrix(truth)
     )

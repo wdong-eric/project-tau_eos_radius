@@ -10,47 +10,45 @@ from psrspin.statespace import KalmanFilterStandard, PreparedKFInputs
 
 
 def _kf_inputs() -> PreparedKFInputs:
-    n_obs = 5
+    n_epochs = 5
     n_states = 2
     max_obs_dim = 2
     return PreparedKFInputs(
-        y=np.full((n_obs, max_obs_dim), 0.3, dtype=np.float64),
+        y=np.full((n_epochs, max_obs_dim), 0.3, dtype=np.float64),
         H=np.broadcast_to(
             np.array([[1.0, 0.0], [1.0, 0.0]], dtype=np.float64),
-            (n_obs, max_obs_dim, n_states),
+            (n_epochs, max_obs_dim, n_states),
         ).copy(),
         R=np.broadcast_to(
             0.1 * np.eye(max_obs_dim),
-            (n_obs, max_obs_dim, max_obs_dim),
+            (n_epochs, max_obs_dim, max_obs_dim),
         ).copy(),
-        F=np.broadcast_to(
-            np.eye(n_states), (n_obs - 1, n_states, n_states)
-        ).copy(),
-        B=np.zeros((n_obs - 1, n_states), dtype=np.float64),
+        F=np.broadcast_to(np.eye(n_states), (n_epochs - 1, n_states, n_states)).copy(),
+        B=np.zeros((n_epochs - 1, n_states), dtype=np.float64),
         Q=np.broadcast_to(
-            1.0e-6 * np.eye(n_states), (n_obs - 1, n_states, n_states)
+            1.0e-6 * np.eye(n_states), (n_epochs - 1, n_states, n_states)
         ).copy(),
         x0=np.zeros(n_states, dtype=np.float64),
         P0=np.eye(n_states, dtype=np.float64),
-        obs_dim_by_epoch=np.full(n_obs, max_obs_dim, dtype=np.int32),
+        obs_dim_by_epoch=np.full(n_epochs, max_obs_dim, dtype=np.int32),
     )
 
 
 def _zero_residual_kf_inputs() -> PreparedKFInputs:
-    n_obs = 2
+    n_epochs = 2
     max_obs_dim = 2
     return PreparedKFInputs(
-        y=np.zeros((n_obs, max_obs_dim), dtype=np.float64),
-        H=np.zeros((n_obs, max_obs_dim, 1), dtype=np.float64),
+        y=np.zeros((n_epochs, max_obs_dim), dtype=np.float64),
+        H=np.zeros((n_epochs, max_obs_dim, 1), dtype=np.float64),
         R=np.broadcast_to(
-            np.eye(max_obs_dim), (n_obs, max_obs_dim, max_obs_dim)
+            np.eye(max_obs_dim), (n_epochs, max_obs_dim, max_obs_dim)
         ).copy(),
-        F=np.ones((n_obs - 1, 1, 1), dtype=np.float64),
-        B=np.zeros((n_obs - 1, 1), dtype=np.float64),
-        Q=np.zeros((n_obs - 1, 1, 1), dtype=np.float64),
+        F=np.ones((n_epochs - 1, 1, 1), dtype=np.float64),
+        B=np.zeros((n_epochs - 1, 1), dtype=np.float64),
+        Q=np.zeros((n_epochs - 1, 1, 1), dtype=np.float64),
         x0=np.zeros(1, dtype=np.float64),
         P0=np.zeros((1, 1), dtype=np.float64),
-        obs_dim_by_epoch=np.full(n_obs, max_obs_dim, dtype=np.int32),
+        obs_dim_by_epoch=np.full(n_epochs, max_obs_dim, dtype=np.int32),
     )
 
 
@@ -94,9 +92,7 @@ def test_kf_likelihood_responds_to_first_observation():
     shifted_y[0, 0] = 2.0
 
     baseline = KalmanFilterStandard(kf_inputs).get_likelihood()
-    shifted = KalmanFilterStandard(
-        replace(kf_inputs, y=shifted_y)
-    ).get_likelihood()
+    shifted = KalmanFilterStandard(replace(kf_inputs, y=shifted_y)).get_likelihood()
 
     assert np.isclose(float(shifted - baseline), -2.0)
 
@@ -107,12 +103,12 @@ def test_parallel_likelihood_and_states_match_sequential_filter():
     H = rng.normal(
         0.0,
         0.2,
-        size=(kf_inputs.n_obs, kf_inputs.max_obs_dim, kf_inputs.n_states),
+        size=(kf_inputs.n_epochs, kf_inputs.max_obs_dim, kf_inputs.n_states),
     )
     H[:, :, 0] += 1.0
     kf_inputs = replace(
         kf_inputs,
-        y=rng.normal(0.0, 0.1, size=(kf_inputs.n_obs, kf_inputs.max_obs_dim)),
+        y=rng.normal(0.0, 0.1, size=(kf_inputs.n_epochs, kf_inputs.max_obs_dim)),
         H=H,
     )
     kf = KalmanFilterStandard(kf_inputs)
@@ -149,6 +145,6 @@ def test_kf_likelihood_is_jax_traceable():
         ),
     ],
 )
-def test_standalone_kf_rejects_malformed_static_shapes(replacement, message):
+def test_prepared_kf_inputs_rejects_malformed_structure(replacement, message):
     with pytest.raises(ValueError, match=message):
-        KalmanFilterStandard(replace(_kf_inputs(), **replacement))
+        replace(_kf_inputs(), **replacement)

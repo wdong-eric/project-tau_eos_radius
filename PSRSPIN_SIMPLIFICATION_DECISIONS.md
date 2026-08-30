@@ -88,7 +88,7 @@ Implemented renames are:
 - `low_rank_residual_s` -> `linear_component_residual_s`
 - configuration `low_rank` -> `linear_components`
 - active benchmark schema v3 uses `linear_model`, `design_matrix`, and
-  `n_latent_coefficients`; schema-v1 and schema-v2 measurements remain
+  `n_design_coeffs`; schema-v1 and schema-v2 measurements remain
   historical artifacts
 
 ### Naming precision
@@ -102,7 +102,7 @@ Implemented renames are:
   `n_chromatic_fourier_modes`, and
   `n_achromatic_robustness_fourier_modes`; each mode contributes two latent
   sine/cosine coefficients.
-- Use `n_latent_coefficients` for the complete coefficient dimension, including
+- Use `n_design_coeffs` for the complete coefficient dimension, including
   any retained timing coefficients.
 - Prefer `kf_inputs`, `measurement_blocks`, `measurement_block_layout`, and
   `woodbury_inputs` where those are the exact objects.
@@ -136,7 +136,7 @@ Implemented renames are:
   nonnegative strict integer. The internal Discovery builder trusts those
   canonical values instead of repeating type/range checks or coercing them with
   `int(...)`.
-- Derive `DiscoveryLinearModel.n_latent_coefficients` as a read-only property:
+- Derive `DiscoveryLinearModel.n_design_coeffs` as a read-only property:
   twice the sum of the three Fourier-mode counts plus the number of retained
   timing labels. Remove the redundant stored field and constructor arguments.
 

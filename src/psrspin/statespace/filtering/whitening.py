@@ -2,27 +2,30 @@
 
 import jax.numpy as jnp
 
+from .._shapes import MatrixMxDByEpoch, Scalar, VectorMByEpoch
 from ._kalman_core import JaxKalmanFilterBasics
 from .kalman import PreparedKFInputs
 
 
-def innovation_whiten(kf_inputs: PreparedKFInputs, design_matrix):
+def innovation_whiten(
+    kf_inputs: PreparedKFInputs, design_matrix: MatrixMxDByEpoch
+) -> tuple[VectorMByEpoch, MatrixMxDByEpoch, Scalar]:
     """Whiten residuals and design-matrix columns with one Kalman scan."""
     design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
     if design_matrix.ndim != 3 or design_matrix.shape[:2] != kf_inputs.y.shape:
         raise ValueError(
-            "design_matrix must have shape (n_obs, max_obs_dim, n_latent_coefficients)"
+            "design_matrix must have shape (n_epochs, max_obs_dim, n_design_coeffs)"
         )
 
-    backend = JaxKalmanFilterBasics(int(kf_inputs.H.shape[-1]))
+    backend = JaxKalmanFilterBasics(kf_inputs.n_states)
     return backend.run_skf_innovation_whitening(
-        Fs=jnp.asarray(kf_inputs.F, dtype=jnp.float64),
-        Bs=jnp.asarray(kf_inputs.B, dtype=jnp.float64),
-        Hs=jnp.asarray(kf_inputs.H, dtype=jnp.float64),
-        Qs=jnp.asarray(kf_inputs.Q, dtype=jnp.float64),
-        Rs=jnp.asarray(kf_inputs.R, dtype=jnp.float64),
-        ys=jnp.asarray(kf_inputs.y, dtype=jnp.float64),
-        x0=jnp.asarray(kf_inputs.x0, dtype=jnp.float64),
-        P0=jnp.asarray(kf_inputs.P0, dtype=jnp.float64),
+        Fs=kf_inputs.F,
+        Bs=kf_inputs.B,
+        Hs=kf_inputs.H,
+        Qs=kf_inputs.Q,
+        Rs=kf_inputs.R,
+        ys=kf_inputs.y,
+        x0=kf_inputs.x0,
+        P0=kf_inputs.P0,
         design_matrix=design_matrix,
     )

@@ -153,9 +153,9 @@ def materialize_state_space_observation_moments(
     )
     observation_mean = jax.vmap(lambda H, mean: H @ mean)(Hs, state_means)
 
-    n_obs, max_obs_dim = Hs.shape[:2]
+    n_epochs, max_obs_dim = Hs.shape[:2]
     observation_covariance = jnp.zeros(
-        (n_obs, max_obs_dim, n_obs, max_obs_dim), dtype=jnp.float64
+        (n_epochs, max_obs_dim, n_epochs, max_obs_dim), dtype=jnp.float64
     )
 
     def fill_column(j, covariance):
@@ -179,15 +179,15 @@ def materialize_state_space_observation_moments(
             return jax.lax.cond(i > j, update, lambda value: value, carry)
 
         covariance, _ = jax.lax.fori_loop(
-            0, n_obs, fill_later_row, (covariance, state_cross)
+            0, n_epochs, fill_later_row, (covariance, state_cross)
         )
         return covariance
 
     observation_covariance = jax.lax.fori_loop(
-        0, n_obs, fill_column, observation_covariance
+        0, n_epochs, fill_column, observation_covariance
     )
     indices = jnp.asarray(_realized_flat_indices(kf_inputs))
-    flat_size = int(n_obs * max_obs_dim)
+    flat_size = int(n_epochs * max_obs_dim)
     flat_covariance = observation_covariance.reshape((flat_size, flat_size))
     return StateSpaceObservationMoments(
         mean=observation_mean.reshape(-1)[indices],
@@ -223,10 +223,10 @@ def dense_hybrid_loglike(
         ``obs_dim_by_epoch``.
     design_matrix
         Padded linear responses with shape
-        ``(n_obs, max_obs_dim, n_latent_coefficients)``.
+        ``(n_epochs, max_obs_dim, n_design_coeffs)``.
     coefficient_covariance
         Gaussian coefficient covariance with shape
-        ``(n_latent_coefficients, n_latent_coefficients)``. An empty ``(0, 0)``
+        ``(n_design_coeffs, n_design_coeffs)``. An empty ``(0, 0)``
         array selects the pure state-space case.
 
     Returns
@@ -260,16 +260,16 @@ def dense_hybrid_loglike(
     coefficient_covariance = jnp.asarray(coefficient_covariance, dtype=jnp.float64)
     if design_matrix.ndim != 3 or design_matrix.shape[:2] != kf_inputs.y.shape:
         raise ValueError(
-            "design_matrix must have shape (n_obs, max_obs_dim, n_latent_coefficients)"
+            "design_matrix must have shape (n_epochs, max_obs_dim, n_design_coeffs)"
         )
-    n_latent_coefficients = design_matrix.shape[-1]
+    n_design_coeffs = design_matrix.shape[-1]
     if coefficient_covariance.shape != (
-        n_latent_coefficients,
-        n_latent_coefficients,
+        n_design_coeffs,
+        n_design_coeffs,
     ):
         raise ValueError(
             "coefficient_covariance must have shape "
-            f"({n_latent_coefficients}, {n_latent_coefficients})"
+            f"({n_design_coeffs}, {n_design_coeffs})"
         )
 
     indices = jnp.asarray(_realized_flat_indices(kf_inputs))
@@ -277,7 +277,7 @@ def dense_hybrid_loglike(
     residual = jnp.asarray(kf_inputs.y, dtype=jnp.float64).reshape(-1)[indices]
     residual = residual - moments.mean
     n_padded = design_matrix.shape[0] * design_matrix.shape[1]
-    realized_design_matrix = design_matrix.reshape((n_padded, n_latent_coefficients))[
+    realized_design_matrix = design_matrix.reshape((n_padded, n_design_coeffs))[
         indices
     ]
     covariance = (

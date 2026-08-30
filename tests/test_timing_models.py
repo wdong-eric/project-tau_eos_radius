@@ -36,7 +36,7 @@ def _one_component_params(**overrides):
 
 
 def test_two_component_model_returns_reduced_jax_dynamics():
-    model = TwoComponentTimingModel([0.0, 1.5, 5.0, 12.0])
+    model = TwoComponentTimingModel(np.asarray([0.0, 1.5, 5.0, 12.0]))
     params = _two_component_params()
     F, Q, B, x0, P0 = model.prepare_dynamics(params)
 
@@ -55,17 +55,8 @@ def test_two_component_model_returns_reduced_jax_dynamics():
     np.testing.assert_array_equal(P0, np.zeros((3, 3)))
 
 
-def test_for_hybrid_is_a_thin_constructor_alias():
-    model = TwoComponentTimingModel.for_hybrid([0.0, 1.0])
-
-    assert isinstance(model, TwoComponentTimingModel)
-    assert not hasattr(model, "prepare")
-    assert not hasattr(model, "loglike")
-    assert "backend" not in inspect.signature(TwoComponentTimingModel).parameters
-
-
 def test_two_component_dynamics_are_jitted_and_differentiable():
-    model = TwoComponentTimingModel([0.0, 1.5, 5.0])
+    model = TwoComponentTimingModel(np.asarray([0.0, 1.5, 5.0]))
     fixed = _two_component_params()
 
     def final_phase(lag):
@@ -82,7 +73,7 @@ def test_two_component_dynamics_are_jitted_and_differentiable():
 
 
 def test_one_component_qc_zero_is_deterministic():
-    model = OneComponentTimingModel([0.0, 2.0, 5.0])
+    model = OneComponentTimingModel(np.asarray([0.0, 2.0, 5.0]))
     F, Q, B, x0, P0 = model.prepare_dynamics(
         _one_component_params(
             delta_phic_0=0.0,
@@ -101,8 +92,8 @@ def test_one_component_qc_zero_is_deterministic():
 
 def test_timing_models_require_strictly_increasing_finite_state_times():
     with pytest.raises(ValueError, match="strictly increasing"):
-        OneComponentTimingModel([0.0, 0.0])
+        OneComponentTimingModel(np.asarray([0.0, 0.0]))
     with pytest.raises(ValueError, match="finite"):
-        TwoComponentTimingModel([0.0, np.inf])
+        TwoComponentTimingModel(np.asarray([0.0, np.inf]))
     with pytest.raises(ValueError, match="at least two"):
-        TwoComponentTimingModel([0.0])
+        TwoComponentTimingModel(np.asarray([0.0]))

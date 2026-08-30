@@ -1,14 +1,32 @@
 """Physical timing dynamics used by the hybrid likelihood."""
 
 from abc import ABC, abstractmethod
-from typing import ClassVar
+from collections.abc import Mapping
+from typing import ClassVar, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
 
 from psrspin.parameters import ParameterDomain
 
+from .._shapes import (
+    MatrixSxS,
+    MatrixSxSByTransition,
+    Scalar,
+    ScalarByEpoch,
+    ScalarByTransition,
+    VectorS,
+    VectorSByTransition,
+)
 from . import one_component, two_component
+
+
+class DynamicsElements(NamedTuple):
+    F: MatrixSxSByTransition
+    Q: MatrixSxSByTransition
+    B: VectorSByTransition
+    x0: VectorS
+    P0: MatrixSxS
 
 
 class _TimingModelBase(ABC):
@@ -16,7 +34,7 @@ class _TimingModelBase(ABC):
     REQUIRED_FIXED_PARAMETER_KEYS: frozenset[str] = frozenset()
     N_STATES: int
 
-    def __init__(self, state_times_s):
+    def __init__(self, state_times_s: ScalarByEpoch):
         times = np.asarray(state_times_s, dtype=np.float64)
         if times.ndim != 1 or times.size < 2:
             raise ValueError(
@@ -28,20 +46,24 @@ class _TimingModelBase(ABC):
         if np.any(dts <= 0.0):
             raise ValueError("state_times_s must be strictly increasing")
 
-        self.state_times_s = jnp.asarray(times, dtype=jnp.float64)
-        self.dts = jnp.asarray(dts, dtype=jnp.float64)
+        self.state_times_s: ScalarByEpoch = jnp.asarray(times, dtype=jnp.float64)
+        self.dts: ScalarByTransition = jnp.asarray(dts, dtype=jnp.float64)
 
-    @classmethod
-    def for_hybrid(cls, state_times_s):
-        """Construct the physical model on a measurement-block time grid."""
-        return cls(state_times_s)
-
-    def prepare_dynamics(self, params: dict):
+    def prepare_dynamics(self, params: Mapping[str, Scalar]) -> DynamicsElements:
         """Return ``F, Q, B, x0, P0`` for one physical parameter point."""
-        return self._make_dynamics_and_initial_state(params)
+        F, Q, B, x0, P0 = self._make_dynamics_and_initial_state(params)
+        return DynamicsElements(F, Q, B, x0, P0)
 
     @abstractmethod
-    def _make_dynamics_and_initial_state(self, params: dict):
+    def _make_dynamics_and_initial_state(
+        self, params: Mapping[str, Scalar]
+    ) -> tuple[
+        MatrixSxSByTransition,
+        MatrixSxSByTransition,
+        VectorSByTransition,
+        VectorS,
+        MatrixSxS,
+    ]:
         """Construct transitions, process covariance, drive, and initial state."""
 
 
@@ -62,7 +84,7 @@ class TwoComponentTimingModel(_TimingModelBase):
             "lag",
         }
     )
-    PARAMETER_DOMAINS: ClassVar[dict[str, ParameterDomain]] = {
+    PARAMETER_DOMAINS: ClassVar[Mapping[str, ParameterDomain]] = {
         "tau": ParameterDomain(low=0.0, low_inclusive=False),
         "ratio": ParameterDomain(low=0.0, low_inclusive=False),
         "Q_xitot": ParameterDomain(low=0.0),
@@ -73,7 +95,15 @@ class TwoComponentTimingModel(_TimingModelBase):
     # In practice, it can be fixed to any value, e.g., 0.0, and not sampled.
     REQUIRED_FIXED_PARAMETER_KEYS = frozenset({"lag"})
 
-    def _make_dynamics_and_initial_state(self, params: dict):
+    def _make_dynamics_and_initial_state(
+        self, params: Mapping[str, Scalar]
+    ) -> tuple[
+        MatrixSxSByTransition,
+        MatrixSxSByTransition,
+        VectorSByTransition,
+        VectorS,
+        MatrixSxS,
+    ]:
         F, Q, B = two_component.make_KFmats_FQB_2C_xi3(
             dts=self.dts,
             tau=params["tau"],
@@ -97,11 +127,19 @@ class OneComponentTimingModel(_TimingModelBase):
 
     N_STATES = 2
     PARAMETER_KEYS = frozenset({"Qc", "delta_phic_0", "delta_omgc_0", "delta_omgc_dot"})
-    PARAMETER_DOMAINS: ClassVar[dict[str, ParameterDomain]] = {
+    PARAMETER_DOMAINS: ClassVar[Mapping[str, ParameterDomain]] = {
         "Qc": ParameterDomain(low=0.0)
     }
 
-    def _make_dynamics_and_initial_state(self, params: dict):
+    def _make_dynamics_and_initial_state(
+        self, params: Mapping[str, Scalar]
+    ) -> tuple[
+        MatrixSxSByTransition,
+        MatrixSxSByTransition,
+        VectorSByTransition,
+        VectorS,
+        MatrixSxS,
+    ]:
         F, Q, B = one_component.make_KFmats_FQB_1C_STRN(
             dts=self.dts, delta_omgc_dot=params["delta_omgc_dot"], Qc=params["Qc"]
         )

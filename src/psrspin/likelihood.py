@@ -206,7 +206,7 @@ class HybridLikelihood:
             kf_inputs, design_matrix = likelihood.prepare(theta)
             assert design_matrix.shape[:2] == kf_inputs.y.shape
             assert design_matrix.shape[-1] == (
-                likelihood.linear_model.n_latent_coefficients
+                likelihood.linear_model.n_design_coeffs
             )
 
         These arrays are the immediate outputs; whitening and likelihood
@@ -217,7 +217,7 @@ class HybridLikelihood:
             measurement_parameters,
             linear_model_parameters,
         ) = self._partition(parameters)
-        F, Q, B, x0, P0 = self.physical_model.prepare_dynamics(physical_parameters)
+        dynamics = self.physical_model.prepare_dynamics(physical_parameters)
         measurement_blocks = self.observation_model.evaluate(
             measurement_parameters,
             n_states=self.physical_model.N_STATES,
@@ -226,11 +226,11 @@ class HybridLikelihood:
             y=measurement_blocks.y_padded,
             H=measurement_blocks.H_padded,
             R=measurement_blocks.R_padded,
-            F=F,
-            B=B,
-            Q=Q,
-            x0=x0,
-            P0=P0,
+            F=dynamics.F,
+            B=dynamics.B,
+            Q=dynamics.Q,
+            x0=dynamics.x0,
+            P0=dynamics.P0,
             obs_dim_by_epoch=measurement_blocks.obs_dim_by_epoch,
         )
         design_matrix = self.observation_model.pad_row_responses(
@@ -281,7 +281,7 @@ class HybridLikelihood:
             **{name: parameters[name] for name in self.linear_model_parameter_names},
             self._Z_KEY: z.reshape(-1),
             self._WHITENED_DESIGN_MATRIX_KEY: whitened_design_matrix.reshape(
-                (-1, self.linear_model.n_latent_coefficients)
+                (-1, self.linear_model.n_design_coeffs)
             ),
         }
         return self._kernel_product(woodbury_inputs) - 0.5 * normalization
