@@ -14,21 +14,17 @@ from psrspin.reference import (
     materialize_flat_covariance_oracle,
     validate_discovery_measurement_covariance,
 )
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 
-def _dataset(times_s, backend_flags) -> TimingDataset:
+def _dataset(times_s, backend_flags) -> PreparedTimingData:
     times_s = np.asarray(times_s, dtype=np.float64)
     n_rows = times_s.size
-    return TimingDataset(
+    return PreparedTimingData(
         pulsar_name="J1234+5678",
         residual_s=np.linspace(-3.0e-6, 2.0e-6, n_rows),
-        site_toa_mjd=np.longdouble("60000")
-        + times_s.astype(np.longdouble) / np.longdouble("86400"),
-        site_time_scale=np.repeat("tdb", n_rows),
         ssb_toa_s=times_s,
         state_time_s=times_s - times_s[0],
-        time_origin_mjd_tdb=np.longdouble("60000"),
         nominal_uncertainty_s=np.linspace(1.0e-6, 2.0e-6, n_rows),
         frequency_mhz=np.linspace(700.0, 1400.0, n_rows),
         backend_flags=np.asarray(backend_flags),
@@ -50,8 +46,12 @@ def _measurement_parameters(adapter):
 def _singleton_layout(n_blocks):
     times_s = np.arange(n_blocks, dtype=np.float64) * 2.1
     dataset = _dataset(times_s, np.repeat("A", n_blocks))
-    adapter = build_discovery_measurement_adapter(dataset)
-    return build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    return build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
 
 
 def _evaluate_arrays(layout, diagonal, coefficient_variance):
@@ -82,8 +82,12 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
         [0.0, 0.2, 0.3, 2.1, 2.3, 5.0],
         ["A", "A", "B", "A", "B", "A"],
     )
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     parameters = _measurement_parameters(adapter)
     evaluation = adapter.evaluate(parameters)
     validate_discovery_measurement_covariance(adapter, evaluation)

@@ -16,6 +16,7 @@ from .._shapes import (
     ScalarByEpoch,
     ScalarByTransition,
     VectorS,
+    VectorSByEpoch,
     VectorSByTransition,
 )
 from . import one_component, two_component
@@ -65,6 +66,31 @@ class _TimingModelBase(ABC):
         MatrixSxS,
     ]:
         """Construct transitions, process covariance, drive, and initial state."""
+
+    def simulate(
+        self, params: Mapping[str, Scalar], *, rng: np.random.Generator
+    ) -> VectorSByEpoch:
+        """Simulate the physical model for one parameter point."""
+        F, Q, B, x0, P0 = self.prepare_dynamics(params)
+
+        n_epochs: int = self.state_times_s.size
+        physical_states = np.empty((n_epochs, self.N_STATES), dtype=np.float64)
+        if np.array_equal(P0, np.zeros_like(P0)):
+            physical_states[0] = x0
+        else:
+            physical_states[0] = rng.multivariate_normal(
+                mean=x0, cov=P0, check_valid="raise"
+            )
+        for block in range(1, n_epochs):
+            process_noise = rng.multivariate_normal(
+                mean=np.zeros(self.N_STATES, dtype=np.float64),
+                cov=Q[block - 1],
+                check_valid="raise",
+            )
+            physical_states[block] = (
+                F[block - 1] @ physical_states[block - 1] + B[block - 1] + process_noise
+            )
+        return physical_states
 
 
 class TwoComponentTimingModel(_TimingModelBase):

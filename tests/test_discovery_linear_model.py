@@ -12,10 +12,10 @@ from psrspin.adapters.discovery_linear_model import (
 )
 from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 
-def _dataset(*, retain_timing: bool = True) -> TimingDataset:
+def _dataset(*, retain_timing: bool = True) -> PreparedTimingData:
     if retain_timing:
         timing_design_matrix = np.array(
             [[0.0, 1.0], [1.0, 0.5], [2.0, -0.5], [3.0, -1.0]]
@@ -26,14 +26,11 @@ def _dataset(*, retain_timing: bool = True) -> TimingDataset:
         timing_design_matrix = np.empty((4, 0))
         timing_labels = ()
         timing_units = ()
-    return TimingDataset(
+    return PreparedTimingData(
         pulsar_name="J1234+5678",
         residual_s=np.array([1.0, -2.0, 3.0, -4.0]) * 1.0e-6,
-        site_toa_mjd=np.array([60000.0, 60000.0, 60000.1, 60000.2]),
-        site_time_scale=np.repeat("tdb", 4),
         ssb_toa_s=np.array([0.0, 0.0, 10.0, 20.0]),
         state_time_s=np.array([0.0, 0.0, 10.0, 20.0]),
-        time_origin_mjd_tdb=np.longdouble("60000"),
         nominal_uncertainty_s=np.array([1.0, 1.5, 2.0, 2.5]) * 1.0e-6,
         frequency_mhz=np.array([700.0, 1400.0, 900.0, 1600.0]),
         backend_flags=np.array(["A", "A", "B", "B"]),
@@ -122,7 +119,8 @@ def test_linear_model_containers_are_shallow_frozen_identity_objects():
         prior.labels = tuple(reversed(prior.labels))
 
     linear_model = build_discovery_linear_model(
-        dataset,
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
@@ -131,14 +129,15 @@ def test_linear_model_containers_are_shallow_frozen_identity_objects():
     assert linear_model == linear_model
     assert linear_model != replace(linear_model)
     with pytest.raises(FrozenInstanceError):
-        linear_model.n_latent_coefficients = 0
+        linear_model.n_design_coeffs = 0
 
 
 def test_linear_model_matches_discovery_design_and_full_coefficient_covariance():
     dataset = _dataset()
     timing_covariance = np.array([[4.0, 0.6], [0.6, 2.0]])
     linear_model = build_discovery_linear_model(
-        dataset,
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=2,
         n_chromatic_fourier_modes=1,
         n_achromatic_robustness_fourier_modes=1,
@@ -164,7 +163,7 @@ def test_linear_model_matches_discovery_design_and_full_coefficient_covariance()
         "J1234+5678_dmGP_gamma",
         "J1234+5678_dmGP_log10_A",
     )
-    assert linear_model.n_latent_coefficients == 10
+    assert linear_model.n_design_coeffs == 10
     assert linear_model.n_rows == dataset.n_rows
     assert linear_model.component_counts == {
         "n_dm_fourier_modes": 2,
@@ -185,8 +184,10 @@ def test_linear_model_calls_the_three_named_discovery_fourier_factories(monkeypa
         return original(proxy, prior, components, **kwargs)
 
     monkeypatch.setattr(signals, "makegp_fourier", capture)
+    dataset = _dataset(retain_timing=False)
     build_discovery_linear_model(
-        _dataset(retain_timing=False),
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=2,
         n_chromatic_fourier_modes=3,
         n_achromatic_robustness_fourier_modes=4,
@@ -209,7 +210,8 @@ def test_timing_prior_stays_correlated_in_original_labeled_coordinates():
     dataset = _dataset()
     timing_covariance = np.array([[4.0, 0.6], [0.6, 2.0]])
     linear_model = build_discovery_linear_model(
-        dataset,
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
@@ -222,18 +224,21 @@ def test_timing_prior_stays_correlated_in_original_labeled_coordinates():
     np.testing.assert_array_equal(coefficient_covariance, timing_covariance)
     assert linear_model.timing_design_labels == ("A1", "DMX_0001")
     assert linear_model.timing_design_units == ("1 / (Hz lsec)", "s / (pc / cm3)")
-    assert set(linear_model.timing_design_labels).isdisjoint(
-        {"Offset", "F0", "F1"}
-    )
+    assert set(linear_model.timing_design_labels).isdisjoint({"Offset", "F0", "F1"})
     assert linear_model.parameter_names == ()
 
 
 def test_coeval_rows_keep_distinct_unaveraged_frequency_responses():
     dataset = _dataset(retain_timing=False)
-    measurement = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, measurement)
+    measurement = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), measurement
+    )
     linear_model = build_discovery_linear_model(
-        dataset,
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=1,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
@@ -248,8 +253,10 @@ def test_coeval_rows_keep_distinct_unaveraged_frequency_responses():
 
 
 def test_chromatic_design_and_powerlaw_covariance_are_jittable_and_differentiable():
+    dataset = _dataset(retain_timing=False)
     linear_model = build_discovery_linear_model(
-        _dataset(retain_timing=False),
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=2,
         n_achromatic_robustness_fourier_modes=0,
@@ -269,9 +276,9 @@ def test_chromatic_design_and_powerlaw_covariance_are_jittable_and_differentiabl
         covariance = linear_model.evaluate_coefficient_covariance(parameters)
         return jnp.sum(design_matrix**2) + jnp.linalg.slogdet(covariance)[1]
 
-    value, gradients = jax.jit(
-        jax.value_and_grad(objective, argnums=(0, 1, 2))
-    )(3.5, -13.5, 4.2)
+    value, gradients = jax.jit(jax.value_and_grad(objective, argnums=(0, 1, 2)))(
+        3.5, -13.5, 4.2
+    )
     assert np.isfinite(value)
     assert all(np.isfinite(gradient) and gradient != 0.0 for gradient in gradients)
 
@@ -280,7 +287,8 @@ def test_timing_prior_alignment_and_component_choices_are_explicit():
     dataset = _dataset()
     with pytest.raises(ValueError, match="required for retained timing"):
         build_discovery_linear_model(
-            dataset,
+            dataset.to_discovery_det_timing_design_view(),
+            dataset.to_discovery_fourier_view(),
             n_dm_fourier_modes=0,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
@@ -306,28 +314,37 @@ def test_timing_prior_alignment_and_component_choices_are_explicit():
     ):
         with pytest.raises(ValueError, match=message):
             build_discovery_linear_model(
-                dataset,
+                dataset.to_discovery_det_timing_design_view(),
+                dataset.to_discovery_fourier_view(),
                 n_dm_fourier_modes=0,
                 n_chromatic_fourier_modes=0,
                 n_achromatic_robustness_fourier_modes=0,
                 timing_prior=prior,
             )
+    empty_dataset = _dataset(retain_timing=False)
     empty = build_discovery_linear_model(
-        _dataset(retain_timing=False),
+        empty_dataset.to_discovery_det_timing_design_view(),
+        empty_dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
         timing_prior=None,
     )
     assert empty.parameter_names == ()
-    assert empty.n_latent_coefficients == 0
+    assert empty.n_design_coeffs == 0
     assert empty.evaluate_design_matrix({}).shape == (4, 0)
     assert empty.evaluate_coefficient_covariance({}).shape == (0, 0)
+    rng = np.random.default_rng(17)
+    rng_state = rng.bit_generator.state
+    assert empty.simulate_design_coeffs({}, rng=rng).shape == (0,)
+    assert rng.bit_generator.state == rng_state
 
 
 def test_linear_model_checks_external_discovery_output_shapes():
+    dataset = _dataset(retain_timing=False)
     linear_model = build_discovery_linear_model(
-        _dataset(retain_timing=False),
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=1,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,

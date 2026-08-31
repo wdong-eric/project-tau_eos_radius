@@ -7,14 +7,14 @@ state-space formulation.
 
 1. `load_run_config` validates one versioned TOML file and resolves its paths.
 2. Observational runs use PINT to evaluate `.par/.tim` once. Synthetic work
-   constructs a `TimingDataset` and passes it directly to `assemble_runtime`.
+   constructs `PreparedTimingData` and passes it directly to `assemble_runtime`.
    Sampling never calls PINT.
 3. `TimingObservationModel` combines Discovery EFAC/T2EQUAD and
    singleton-inclusive ECORR with the parameter-independent timing-block
    geometry. Discovery also supplies Fourier responses, power-law coefficient
    covariances, and Woodbury algebra to the separate linear model.
 4. `TwoComponentTimingModel` or `OneComponentTimingModel` supplies only the
-   physical state dynamics used by `HybridLikelihood`.
+   physical state dynamics used by `HybridModel`.
 5. One Kalman scan produces the whitened residual and combined whitened design
    matrix; the normalized likelihood includes every retained TOA.
 6. `ParameterRegistry` assigns every public likelihood parameter one owner and
@@ -22,39 +22,39 @@ state-space formulation.
    and local jaxns.
 
 ```text
-PINT .par/.tim ---------> TimingDataset
-synthetic construction -> TimingDataset
-CONFIG.toml + TimingDataset
+PINT .par/.tim ---------> PreparedTimingData
+synthetic construction -> PreparedTimingData
+CONFIG.toml + PreparedTimingData
   -> TimingObservationModel + marginalized linear components
   -> physical 2C or 1C dynamics
-  -> HybridLikelihood
+  -> HybridModel
   -> ParameterRegistry
   -> NumPyro NUTS or local jaxns
 ```
 
 ## Public contracts
 
-- `psrspin.timing_dataset.TimingDataset`: repository-owned timing products with
-  ordered arrays, explicit SSB and pulse-emission clocks, units, and one scalar
-  reference spin frequency. Its compact `validate()` method checks the
-  scientific contract at the dataset boundary; the PINT loader calls it once
-  before returning.
+- `psrspin.timing_dataset.PreparedTimingData`: repository-owned timing products
+  with ordered arrays, explicit SSB and pulse-emission clocks, units, and one
+  scalar reference spin frequency. Construction validates the scientific
+  contract at the prepared-data boundary.
 - `psrspin.parameters.ParameterRegistry`: exact likelihood-coordinate names;
   no aliases, derived defaults, or hidden prior transforms.
 - `psrspin.observations.TimingObservationModel`: the one public owner of
   Discovery measurement noise and timing-block geometry.
-- `psrspin.likelihood.HybridLikelihood`: one JAX-float64 normalized likelihood,
-  owning its observation, linear, and physical models.
+- `psrspin.hybrid.HybridModel`: one assembled physical, measurement, and linear
+  design model with a JAX-float64 normalized likelihood.
 - `psrspin.runtime.RuntimeComponents`: the five top-level runtime products:
-  `config`, `dataset`, `likelihood`, `registry`, and `numpyro_model`. Scientific
-  collaborators are reached through `likelihood`, not duplicated here.
+  `config`, `dataset`, `hybrid_model`, `registry`, and `numpyro_model`.
+  Scientific collaborators are reached through `hybrid_model`, not duplicated
+  here.
 - `psrspin.config.RunConfig`: strict schema v1 with unknown fields rejected.
   Its fixed measurement-convention literals document the T2EQUAD and
   singleton-inclusive `enterprise=False` ECORR choices in every resolved run;
   they do not select alternate internal paths.
-- `psrspin.simulation.simulate_hybrid_residuals`: one fixed-linearization residual
-  simulator using the assembled physical dynamics, Discovery measurement terms,
-  and marginalized linear components in dataset array order.
+- `psrspin.hybrid.HybridModel.simulate_hybrid_residuals`: one fixed-linearization
+  residual simulator using the assembled physical dynamics, Discovery
+  measurement terms, and marginalized linear components in dataset array order.
 
 The physical two-component state is
 `(delta_phic, delta_omgc, delta_omgs)`. Its public parameters are `tau`, `lag`,
@@ -97,7 +97,7 @@ timing-file `INCLUDE` trees, so the runtime does not implement speculative tree
 discovery or path rewriting. In the persisted `resolved_config.toml`, the PINT
 input paths name those copies relative to the output directory and
 `output.directory = "."`, making it an output-local replay recipe. Synthetic
-runs assembled from an in-memory `TimingDataset` do not create `inputs/`.
+runs assembled from in-memory `PreparedTimingData` do not create `inputs/`.
 
 An output directory is a trusted single-run workspace: the user must not point
 unrelated runs or concurrent writers at the same directory. The runtime does
@@ -121,8 +121,8 @@ reports the requested `dlogZ` termination criterion.
   Discovery measurement noise with timing-block geometry.
 - `psrspin.adapters`: the isolated PINT and pinned-Discovery boundaries.
 - `psrspin.sampling`: backend execution only; priors come from the registry.
-- `psrspin.simulation`: residual-space injection through the canonical assembled
-  likelihood; it is not a native-TOA writer.
+- `psrspin.hybrid`: the assembled model, normalized likelihood, and
+  residual-space injection; it is not a native-TOA writer.
 - `psrspin.reference`: independent NumPy/SciPy three-/four-state Van Loan and
   dense-covariance checks, never a selectable production backend.
 

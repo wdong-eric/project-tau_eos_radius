@@ -1,0 +1,236 @@
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import jax.numpy as jnp
+import numpy as np
+
+from psrspin.adapters.discovery_linear_model import DiscoveryLinearModel
+from psrspin.observations import TimingObservationModel
+from psrspin.statespace import (
+    OneComponentTimingModel,
+    PreparedKFInputs,
+    TwoComponentTimingModel,
+    innovation_whiten,
+)
+from psrspin.statespace._shapes import Scalar, VectorD, VectorSByEpoch
+
+
+@dataclass
+class SimulationResult:
+    """One decomposed draw in the row coordinates of a hybrid likelihood.
+
+    Attributes
+    ----------
+    residual_s
+        Total simulated timing residual in seconds.
+    simulated_physical_states
+        Simulated physical state at each measurement block. The first state is
+        ``x0`` when ``P0`` is exactly zero and otherwise is drawn from
+        ``N(x0, P0)``.
+    physical_residual_s
+        Row-aligned response of the physical state, ``H_i x_i``, in seconds.
+    linear_component_residual_s
+        Row-aligned response of the sampled latent coefficients, in seconds.
+    measurement_noise_s
+        Row-aligned Gaussian draw from each realized measurement block ``R_i``.
+    latent_coefficients
+        One draw from the linear model's full coefficient covariance.
+
+    Notes
+    -----
+    The three residual components sum elementwise to ``residual_s``. This
+    decomposition is an immediate simulator output, not a posterior separation
+    inferred from data.
+    """
+
+    residual_s: np.ndarray
+    physical_residual_s: np.ndarray
+    linear_component_residual_s: np.ndarray
+    measurement_noise_s: np.ndarray
+    simulated_physical_states: VectorSByEpoch
+    latent_coefficients: VectorD
+
+
+class HybridModel:
+    _Z_KEY = "__psrspin_private_innovation"
+    _WHITENED_DESIGN_MATRIX_KEY = "__psrspin_private_whitened_design_matrix"
+
+    def __init__(
+        self,
+        physical_model: OneComponentTimingModel | TwoComponentTimingModel,
+        measurement_model: TimingObservationModel,
+        linear_design_model: DiscoveryLinearModel,
+    ):
+        self.physical_model: OneComponentTimingModel | TwoComponentTimingModel = (
+            physical_model
+        )
+        self.measurement_model: TimingObservationModel = measurement_model
+        self.linear_design_model: DiscoveryLinearModel = linear_design_model
+
+        self.physical_parameter_names = tuple(sorted(physical_model.PARAMETER_KEYS))
+        self.measurement_parameter_names = tuple(measurement_model.parameter_names)
+        self.linear_design_parameter_names = tuple(linear_design_model.parameter_names)
+        self.parameter_names = (
+            self.physical_parameter_names
+            + self.measurement_parameter_names
+            + self.linear_design_parameter_names
+        )
+
+        self.parameter_domains = {
+            **physical_model.PARAMETER_DOMAINS,
+            **measurement_model.parameter_domains,
+        }
+        self.required_fixed_parameter_names = tuple(
+            sorted(physical_model.REQUIRED_FIXED_PARAMETER_KEYS)
+        )
+
+        if len(self.parameter_names) != len(set(self.parameter_names)):
+            raise ValueError(
+                "physical, measurement, and linear-model parameters overlap"
+            )
+        if not set(self.required_fixed_parameter_names).issubset(
+            self.physical_parameter_names
+        ):
+            raise ValueError(
+                "required fixed parameters must be a subset of physical model parameters"
+            )
+        if measurement_model.n_rows != linear_design_model.n_rows:
+            raise ValueError(
+                "measurement model and linear design model must have the same number of rows"
+            )
+        if not np.array_equal(
+            np.asarray(physical_model.state_times_s),
+            np.asarray(measurement_model.state_time_s),
+        ):
+            raise ValueError("physical-model epochs do not match measurement blocks")
+
+        n_padded = len(measurement_model.row_indices_by_block) * max(
+            rows.size for rows in measurement_model.row_indices_by_block
+        )
+        self._kernel_product = linear_design_model.make_whitened_kernel_product(
+            residual_key=self._Z_KEY,
+            design_matrix_key=self._WHITENED_DESIGN_MATRIX_KEY,
+            n_padded=n_padded,
+        )
+
+    def log_likelihood(self, parameters: Mapping[str, Scalar]):
+        kf_inputs, design_matrix = self.prepare(parameters)
+        z, whitened_design_matrix, ss_logdet = innovation_whiten(
+            kf_inputs, design_matrix
+        )
+        n_realized = jnp.sum(jnp.asarray(kf_inputs.obs_dim_by_epoch, dtype=jnp.float64))
+        normalization = ss_logdet + n_realized * jnp.log(2.0 * jnp.pi)
+        if self._kernel_product is None:
+            return -0.5 * (jnp.sum(z**2) + normalization)
+        woodbury_inputs = {
+            **{name: parameters[name] for name in self.linear_design_parameter_names},
+            self._Z_KEY: z.reshape(-1),
+            self._WHITENED_DESIGN_MATRIX_KEY: whitened_design_matrix.reshape(
+                (-1, self.linear_design_model.n_design_coeffs)
+            ),
+        }
+        return self._kernel_product(woodbury_inputs) - 0.5 * normalization
+
+    def prepare(self, parameters: Mapping[str, Scalar]):
+        physical_params, measurement_params, linear_design_params = (
+            self._partition_parameters(parameters)
+        )
+        dynamics = self.physical_model.prepare_dynamics(physical_params)
+        measurement_blocks = self.measurement_model.evaluate(
+            measurement_params, n_states=self.physical_model.N_STATES
+        )
+        kf_inputs = PreparedKFInputs(
+            y=measurement_blocks.y_padded,
+            H=measurement_blocks.H_padded,
+            R=measurement_blocks.R_padded,
+            F=dynamics.F,
+            B=dynamics.B,
+            Q=dynamics.Q,
+            x0=dynamics.x0,
+            P0=dynamics.P0,
+            obs_dim_by_epoch=measurement_blocks.obs_dim_by_epoch,
+        )
+        design_matrix = self.measurement_model.pad_row_responses(
+            self.linear_design_model.evaluate_design_matrix(linear_design_params)
+        )
+        return kf_inputs, design_matrix
+
+    def _partition_parameters(
+        self, parameters: Mapping[str, Scalar]
+    ) -> tuple[Mapping[str, Scalar], Mapping[str, Scalar], Mapping[str, Scalar]]:
+        """
+        Partition the parameters into physical model parameters, measurement model parameters,
+        and linear design model parameters.
+
+        Args:
+            parameters (Mapping[str, Scalar]): The full set of parameters.
+
+        Returns:
+            tuple: A tuple containing three mappings for physical model parameters,
+                   measurement model parameters, and linear design model parameters.
+        """
+        if (actual := set(parameters)) != (expected := set(self.parameter_names)):
+            raise ValueError(
+                f"hybrid parameters must match exactly: missing={sorted(expected - actual)}, unknown={sorted(actual - expected)}"
+            )
+        return (
+            {name: parameters[name] for name in self.physical_parameter_names},
+            {name: parameters[name] for name in self.measurement_parameter_names},
+            {name: parameters[name] for name in self.linear_design_parameter_names},
+        )
+
+    def simulate_hybrid_residuals(
+        self, parameters: Mapping[str, Scalar], *, seed: int
+    ) -> SimulationResult:
+        """
+        Simulate the hybrid residuals using the physical model, measurement model, and linear design model.
+
+        Returns:
+            SimulationResult: The result of the simulation containing the simulated residuals and other relevant information.
+        """
+        rng = np.random.default_rng(int(seed))
+        physical_params, measurement_params, linear_design_params = (
+            self._partition_parameters(parameters)
+        )
+        # Step 1: Simulate the physical model
+        simulated_physical_states = self.physical_model.simulate(
+            physical_params, rng=rng
+        )
+
+        # Step 2: Simulate the design coefficients from the linear design model
+        simulated_design_coeffs = self.linear_design_model.simulate_design_coeffs(
+            linear_design_params, rng=rng
+        )
+        design_matrix = self.measurement_model.pad_row_responses(
+            self.linear_design_model.evaluate_design_matrix(linear_design_params)
+        )
+        simulated_design_contributions = np.empty(self.measurement_model.n_rows)
+        for block_idx, row_indices in enumerate(
+            self.measurement_model.row_indices_by_block
+        ):
+            size = row_indices.size
+            simulated_design_contributions[row_indices] = (
+                design_matrix[block_idx, :size] @ simulated_design_coeffs
+            )
+
+        # Step 3: Simulate the measurement model based on the physical simulation
+        simulated_physical_residuals, simulated_measurement_noises = (
+            self.measurement_model.simulate_physical_residuals_and_measurement_noises(
+                measurement_params, physical_states=simulated_physical_states, rng=rng
+            )
+        )
+
+        simulated_residuals = (
+            simulated_physical_residuals
+            + simulated_design_contributions
+            + simulated_measurement_noises
+        )
+
+        return SimulationResult(
+            residual_s=simulated_residuals,
+            physical_residual_s=simulated_physical_residuals,
+            linear_component_residual_s=simulated_design_contributions,
+            measurement_noise_s=simulated_measurement_noises,
+            simulated_physical_states=simulated_physical_states,
+            latent_coefficients=simulated_design_coeffs,
+        )

@@ -14,6 +14,7 @@ VectorM: TypeAlias = Float[ArrayLike, "obs_dim"]  # noqa: F821
 MatrixMxM: TypeAlias = Float[ArrayLike, "obs_dim obs_dim"]
 MatrixMxS: TypeAlias = Float[ArrayLike, "obs_dim n_states"]
 # Design matrix types
+VectorD: TypeAlias = Float[ArrayLike, "n_design_coeffs"]  # noqa: F821
 MatrixSxD: TypeAlias = Float[ArrayLike, "n_states n_design_coeffs"]
 MatrixMxD: TypeAlias = Float[ArrayLike, "obs_dim n_design_coeffs"]
 # Arrays of the above types, specifically with length n_transitions = n_epochs - 1

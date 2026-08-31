@@ -94,15 +94,15 @@ def runtime():
 
 def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     assert runtime.dataset.pulsar_name == "J1234+5678"
-    assert runtime.likelihood.physical_model.N_STATES == 3
-    assert runtime.likelihood.linear_model.timing_design_labels == ("A1",)
-    assert runtime.registry.parameter_names == runtime.likelihood.parameter_names
+    assert runtime.hybrid_model.physical_model.N_STATES == 3
+    assert runtime.hybrid_model.linear_design_model.timing_design_labels == ("A1",)
+    assert runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
     assert runtime.registry.sampled_names == ("tau",)
-    assert runtime.likelihood.required_fixed_parameter_names == ("lag",)
+    assert runtime.hybrid_model.required_fixed_parameter_names == ("lag",)
     assert set(runtime.registry.owner_by_name.values()) == {
         "physical",
         "measurement",
-        "linear_model",
+        "linear_design",
     }
 
 
@@ -110,7 +110,7 @@ def test_runtime_components_are_shallow_frozen_identity_objects(runtime):
     assert tuple(field.name for field in fields(runtime)) == (
         "config",
         "dataset",
-        "likelihood",
+        "hybrid_model",
         "registry",
         "numpyro_model",
     )
@@ -134,12 +134,12 @@ def test_loading_or_building_runtime_requires_a_pint_input(loader):
         loader(_config(input=None))
 
 
-def test_runtime_likelihood_and_shared_sampler_model_are_finite(runtime):
+def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(runtime):
     parameters = dict(runtime.registry.fixed_values)
     parameters["tau"] = 1.0e5
 
-    eager = runtime.likelihood(parameters)
-    compiled = jax.jit(runtime.likelihood)(parameters)
+    eager = runtime.hybrid_model.log_likelihood(parameters)
+    compiled = jax.jit(runtime.hybrid_model.log_likelihood)(parameters)
     np.testing.assert_allclose(compiled, eager)
     assert np.isfinite(np.asarray(eager))
 

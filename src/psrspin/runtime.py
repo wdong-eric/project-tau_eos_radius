@@ -1,7 +1,7 @@
 """Assemble and execute the canonical single-pulsar inference runtime.
 
 Assembly accepts one repository-owned
-:class:`~psrspin.timing_dataset.TimingDataset`, connects pinned Discovery
+:class:`~psrspin.timing_dataset.PreparedTimingData`, connects pinned Discovery
 measurement and linear-model components to one physical state-space model, and
 creates the shared NumPyro model.  Execution is kept separate:
 :func:`run_configured_runtime` checks the pinned Discovery revision, dispatches
@@ -28,7 +28,7 @@ from psrspin.adapters.discovery_linear_model import (
 )
 from psrspin.adapters.pint import load_pint_timing_dataset
 from psrspin.config import RunConfig, resolved_config_toml
-from psrspin.likelihood import HybridLikelihood
+from psrspin.hybrid import HybridModel
 from psrspin.observations import build_timing_observation_model
 from psrspin.parameters import ParameterRegistry
 from psrspin.sampling import (
@@ -37,7 +37,7 @@ from psrspin.sampling import (
     summarize_nuts_diagnostics,
 )
 from psrspin.statespace import OneComponentTimingModel, TwoComponentTimingModel
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 _DISCOVERY_REVISION = "e981c0c607f6d8563e8801f3ccf83cb14e557d12"
 _JAXNS_DLOGZ_TERMINATION_BIT = 4
@@ -48,10 +48,10 @@ logger = logging.getLogger(__name__)
 class RuntimeComponents:
     """Hold one fully assembled, parameter-ready inference problem.
 
-    The dataset and likelihood collaborators are established before sampling.
+    The dataset and hybrid-model collaborators are established before sampling.
     Only sampled public values described by ``registry`` vary; fixed values are
-    injected when ``numpyro_model`` calls ``likelihood``. The same callable is
-    passed unchanged to NUTS or local jaxns.
+    injected when ``numpyro_model`` evaluates ``hybrid_model.log_likelihood``.
+    The same callable is passed unchanged to NUTS or local jaxns.
 
     Schematic example
     -----------------
@@ -61,7 +61,7 @@ class RuntimeComponents:
     .. code-block:: python
 
         runtime = build_runtime(config)
-        runtime.registry.parameter_names == runtime.likelihood.parameter_names
+        runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
         # True
         runtime.dataset.n_rows
         # 128
@@ -71,13 +71,13 @@ class RuntimeComponents:
     """
 
     config: RunConfig
-    dataset: TimingDataset
-    likelihood: HybridLikelihood
+    dataset: PreparedTimingData
+    hybrid_model: HybridModel
     registry: ParameterRegistry
     numpyro_model: Callable[[], None]
 
 
-def load_timing_dataset(config: RunConfig) -> TimingDataset:
+def load_timing_dataset(config: RunConfig) -> PreparedTimingData:
     """Load owned timing products from the configured PINT input.
 
     The PINT input performs one timing evaluation and converts its products at
@@ -93,7 +93,7 @@ def load_timing_dataset(config: RunConfig) -> TimingDataset:
 
         dataset = load_timing_dataset(config)
         (type(dataset).__name__, dataset.n_rows > 0)
-        # ('TimingDataset', True)
+        # ('PreparedTimingData', True)
 
     The immediate result is the canonical dataset. Measurement blocks and the
     physical likelihood are assembled later.
@@ -116,14 +116,16 @@ def load_timing_dataset(config: RunConfig) -> TimingDataset:
     )
 
 
-def assemble_runtime(config: RunConfig, dataset: TimingDataset) -> RuntimeComponents:
+def assemble_runtime(
+    config: RunConfig, dataset: PreparedTimingData
+) -> RuntimeComponents:
     """Assemble every likelihood collaborator on an existing timing dataset.
 
     Discovery supplies the measurement-noise parameterization and marginalized
     linear components.  The observation layer combines Discovery's grouping
     information into physical measurement blocks, and the configured one- or
     two-component model supplies the state dynamics on those block times.
-    :class:`HybridLikelihood` then owns their disjoint parameter partition,
+    :class:`HybridModel` then owns their disjoint parameter partition,
     which :class:`ParameterRegistry` checks against the configured prior
     declarations before constructing the shared NumPyro model.
 
@@ -136,13 +138,15 @@ def assemble_runtime(config: RunConfig, dataset: TimingDataset) -> RuntimeCompon
         runtime = assemble_runtime(config, dataset)
         runtime.dataset is dataset
         # True
-        runtime.registry.parameter_names == runtime.likelihood.parameter_names
+        runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
         # True
 
     The immediate output is an in-memory :class:`RuntimeComponents`; no sampler
     runs and no output directory is touched.
     """
-    observation_model = build_timing_observation_model(dataset)
+    measurement_model = build_timing_observation_model(
+        dataset.to_timing_observation_view(), dataset.to_discovery_measurement_view()
+    )
     timing_config = config.linear_components.timing_prior
     timing_prior = None
     if timing_config is not None:
@@ -151,8 +155,9 @@ def assemble_runtime(config: RunConfig, dataset: TimingDataset) -> RuntimeCompon
             units=timing_config.units,
             covariance=np.asarray(timing_config.covariance, dtype=np.float64),
         )
-    linear_model = build_discovery_linear_model(
-        dataset,
+    linear_design_model = build_discovery_linear_model(
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=config.linear_components.n_dm_fourier_modes,
         n_chromatic_fourier_modes=config.linear_components.n_chromatic_fourier_modes,
         n_achromatic_robustness_fourier_modes=(
@@ -165,16 +170,16 @@ def assemble_runtime(config: RunConfig, dataset: TimingDataset) -> RuntimeCompon
         if config.physical.kind == "two_component"
         else OneComponentTimingModel
     )
-    physical_model = model_class.for_hybrid(observation_model.state_time_s)
-    likelihood = HybridLikelihood(physical_model, observation_model, linear_model)
-    registry = ParameterRegistry.from_likelihood(
-        likelihood, config.parameter_specifications()
+    physical_model = model_class(measurement_model.state_time_s)
+    hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
+    registry = ParameterRegistry.from_hybrid_model(
+        hybrid_model, config.parameter_specifications()
     )
-    numpyro_model = registry.make_numpyro_model(likelihood)
+    numpyro_model = registry.make_numpyro_model(hybrid_model)
     return RuntimeComponents(
         config=config,
         dataset=dataset,
-        likelihood=likelihood,
+        hybrid_model=hybrid_model,
         registry=registry,
         numpyro_model=numpyro_model,
     )
@@ -324,7 +329,7 @@ def run_configured_runtime(
             f"found {discovery_revision!r}"
         )
 
-    observation_model = runtime.likelihood.observation_model
+    measurement_model = runtime.hybrid_model.measurement_model
     logger.info(
         "Discovery revision=%s; pulsar=%s; TOAs=%d; measurement blocks=%d; "
         "linear components=%s; maximum block spans: state_time=%g s, "
@@ -332,10 +337,10 @@ def run_configured_runtime(
         discovery_revision,
         runtime.dataset.pulsar_name,
         runtime.dataset.n_rows,
-        len(observation_model.row_indices_by_block),
-        runtime.likelihood.linear_model.component_counts,
-        float(np.max(observation_model.max_state_time_span_s)),
-        float(np.max(observation_model.max_unaveraged_ssb_span_s)),
+        len(measurement_model.row_indices_by_block),
+        runtime.hybrid_model.linear_design_model.component_counts,
+        float(np.max(measurement_model.max_state_time_span_s)),
+        float(np.max(measurement_model.max_unaveraged_ssb_span_s)),
     )
 
     samples_path = output / "samples.nc"

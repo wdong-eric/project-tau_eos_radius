@@ -9,26 +9,19 @@ from psrspin.adapters.pint import (
     load_pint_timing_dataset,
 )
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 PINT_DATA = Path(__file__).parent / "data" / "pint"
 PARFILE = PINT_DATA / "binary_bt.par"
 TIMFILE = PINT_DATA / "binary_bt.tim"
-DM_CLOCK_PARFILE = PINT_DATA / "binary_bt_dm_clock.par"
-DM_CLOCK_TIMFILE = PINT_DATA / "binary_bt_dm_clock.tim"
 
 
-def _manual_dataset(**overrides) -> TimingDataset:
+def _manual_dataset(**overrides) -> PreparedTimingData:
     values = {
         "pulsar_name": "J1234+5678",
         "residual_s": np.array([1.0e-6, -2.0e-6, 3.0e-6]),
-        "site_toa_mjd": np.array(
-            [58000.1, 58000.2, 58000.3], dtype=np.longdouble
-        ),
-        "site_time_scale": np.array(["utc", "utc", "utc"]),
         "ssb_toa_s": np.array([0.4, 8640.5, 17280.6]),
         "state_time_s": np.array([0.0, 8640.0, 17280.0]),
-        "time_origin_mjd_tdb": np.longdouble("58000.099995370370370"),
         "nominal_uncertainty_s": np.array([1.0e-6, 2.0e-6, 1.5e-6]),
         "frequency_mhz": np.array([1400.0, 1200.0, 1600.0]),
         "backend_flags": np.array(["A", "B", "A"]),
@@ -39,11 +32,11 @@ def _manual_dataset(**overrides) -> TimingDataset:
         "timing_design_units": ("s / lsec",),
     }
     values.update(overrides)
-    return TimingDataset(**values)
+    return PreparedTimingData(**values)
 
 
 @pytest.fixture(scope="module")
-def pint_dataset() -> TimingDataset:
+def pint_dataset() -> PreparedTimingData:
     dataset = load_pint_timing_dataset(
         PARFILE,
         TIMFILE,
@@ -57,13 +50,12 @@ def pint_dataset() -> TimingDataset:
     return dataset
 
 
-def test_timing_dataset_validation_is_explicit_and_non_mutating():
-    dataset = _manual_dataset(state_time_s=np.array([1.0, 8640.0, 17280.0]))
+def test_timing_dataset_validation_is_eager_and_non_mutating():
+    state_time_s = np.array([1.0, 8640.0, 17280.0])
 
-    np.testing.assert_array_equal(dataset.state_time_s, [1.0, 8640.0, 17280.0])
     with pytest.raises(ValueError, match="must start at zero"):
-        dataset.validate()
-    np.testing.assert_array_equal(dataset.state_time_s, [1.0, 8640.0, 17280.0])
+        _manual_dataset(state_time_s=state_time_s)
+    np.testing.assert_array_equal(state_time_s, [1.0, 8640.0, 17280.0])
 
 
 def test_timing_dataset_preserves_nonblank_identifiers_exactly():
@@ -71,16 +63,14 @@ def test_timing_dataset_preserves_nonblank_identifiers_exactly():
         pulsar_name=" J1234+5678 ",
         backend_flags=np.array([" A", "B ", " A"]),
     )
-    dataset.validate()
 
     assert dataset.pulsar_name == " J1234+5678 "
     np.testing.assert_array_equal(dataset.backend_flags, [" A", "B ", " A"])
 
 
 def test_timing_dataset_requires_one_scalar_reference_frequency():
-    dataset = _manual_dataset(omega_ref_rad_s=np.array([200.0, 201.0, 200.0]))
     with pytest.raises(ValueError, match="must be a scalar"):
-        dataset.validate()
+        _manual_dataset(omega_ref_rad_s=np.array([200.0, 201.0, 200.0]))
 
 
 @pytest.mark.parametrize(
@@ -93,10 +83,6 @@ def test_timing_dataset_requires_one_scalar_reference_frequency():
         (
             {"ssb_toa_s": np.array([0.4, 8640.5])},
             "ssb_toa_s must be 1-dimensional and have 3 rows",
-        ),
-        (
-            {"time_origin_mjd_tdb": np.longdouble("inf")},
-            "time_origin_mjd_tdb must be finite",
         ),
         (
             {"nominal_uncertainty_s": np.array([1.0, 0.0, 1.0])},
@@ -128,12 +114,9 @@ def test_timing_dataset_requires_one_scalar_reference_frequency():
         ),
     ],
 )
-def test_timing_dataset_diagnoses_semantic_or_alignment_errors(
-    overrides, message
-):
-    dataset = _manual_dataset(**overrides)
+def test_timing_dataset_diagnoses_semantic_or_alignment_errors(overrides, message):
     with pytest.raises(ValueError, match=message):
-        dataset.validate()
+        _manual_dataset(**overrides)
 
 
 @pytest.mark.parametrize(
@@ -150,12 +133,9 @@ def test_timing_dataset_diagnoses_semantic_or_alignment_errors(
         ),
     ],
 )
-def test_timing_dataset_rejects_missing_or_lossily_coerced_metadata(
-    overrides, message
-):
-    dataset = _manual_dataset(**overrides)
+def test_timing_dataset_rejects_missing_or_lossily_coerced_metadata(overrides, message):
     with pytest.raises(TypeError, match=message):
-        dataset.validate()
+        _manual_dataset(**overrides)
 
 
 def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_dataset):
@@ -164,12 +144,9 @@ def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_dataset):
     assert dataset.pulsar_name == "J1234+5678"
     # The fixture is deliberately unsorted; every row product follows the one
     # stable physical-time permutation.
-    np.testing.assert_array_equal(dataset.site_time_scale, ["tdb", "tdb", "tdb"])
     np.testing.assert_array_equal(dataset.backend_flags, ["A", "B", "A"])
     np.testing.assert_allclose(dataset.frequency_mhz, [1400.0, 1200.0, 1600.0])
-    np.testing.assert_allclose(
-        dataset.nominal_uncertainty_s, [1.0e-6, 2.0e-6, 1.5e-6]
-    )
+    np.testing.assert_allclose(dataset.nominal_uncertainty_s, [1.0e-6, 2.0e-6, 1.5e-6])
     np.testing.assert_allclose(dataset.omega_ref_rad_s, 2.0 * np.pi * 100.0)
     assert dataset.state_time_s[0] == 0.0
     assert np.all(np.diff(dataset.state_time_s) > 0.0)
@@ -212,46 +189,6 @@ def test_pint_adapter_preserves_backend_identifiers_exactly():
     ]
 
 
-def test_pint_adapter_recovers_native_site_toas_with_dm_and_time_correction():
-    from pint.pulsar_mjd import time_from_mjd_string, time_to_longdouble
-
-    dataset = load_pint_timing_dataset(
-        DM_CLOCK_PARFILE,
-        DM_CLOCK_TIMFILE,
-        ephem="builtin",
-        include_bipm=False,
-        bipm_version=None,
-        planets=False,
-        backend_flag="be",
-        allow_reduced_precision=True,
-    )
-    dataset.validate()
-
-    expected_native_mjd = np.asarray(
-        [
-            time_to_longdouble(time_from_mjd_string(value, scale="utc"))
-            for value in ("58000.1", "58000.2", "58000.3")
-        ],
-        dtype=np.longdouble,
-    )
-    tolerance_day = max(
-        np.longdouble("2e-14"),
-        2.0 * np.finfo(np.longdouble).eps * np.longdouble(60000.0),
-    )
-    np.testing.assert_allclose(
-        dataset.site_toa_mjd,
-        expected_native_mjd,
-        rtol=0.0,
-        atol=tolerance_day,
-    )
-    np.testing.assert_array_equal(dataset.site_time_scale, ["utc", "utc", "utc"])
-
-    # PINT applied the fixture's 1.25 s TIME correction internally.  The
-    # boundary reverses that correction for the native site clock while both
-    # model-evaluated relative clocks retain it.
-    assert not np.allclose(dataset.ssb_toa_s, dataset.state_time_s)
-
-
 def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
     tmp_path, pint_dataset
 ):
@@ -289,12 +226,16 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
         residual_shift_s, input_shift_s, rtol=5.0e-4, atol=1.0e-10
     )
 
-    measurement = build_discovery_measurement_adapter(shifted)
+    measurement = build_discovery_measurement_adapter(
+        shifted.to_discovery_measurement_view()
+    )
     measurement_parameters = {
         name: 1.0 if name.endswith("_efac") else -20.0
         for name in measurement.parameter_names
     }
-    layout = build_timing_measurement_block_layout(shifted, measurement)
+    layout = build_timing_measurement_block_layout(
+        shifted.to_timing_observation_view(), measurement
+    )
     measurement_blocks = layout.evaluate(
         measurement.evaluate(measurement_parameters), n_states=3
     )
@@ -380,10 +321,13 @@ def test_pint_adapter_rejects_overlapping_or_ambiguous_input_semantics(
     par.write_text(PARFILE.read_text() + (par_suffix or ""))
     tim_text = TIMFILE.read_text()
     if tim_replace == "ALL_WIDEBAND":
-        tim_text = "\n".join(
-            line + " -pp_dm 10 -pp_dme 0.1" if line.startswith("fake ") else line
-            for line in tim_text.splitlines()
-        ) + "\n"
+        tim_text = (
+            "\n".join(
+                line + " -pp_dm 10 -pp_dme 0.1" if line.startswith("fake ") else line
+                for line in tim_text.splitlines()
+            )
+            + "\n"
+        )
     elif tim_replace is not None:
         original = "fake 1200.0 58000.200000000000 2.0 @ -be B"
         tim_text = tim_text.replace(original, tim_replace)

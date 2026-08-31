@@ -3,14 +3,13 @@ import numpy as np
 import pytest
 
 from psrspin.adapters.discovery_linear_model import build_discovery_linear_model
-from psrspin.likelihood import HybridLikelihood
+from psrspin.hybrid import HybridModel
 from psrspin.observations import build_timing_observation_model
 from psrspin.parameters import ParameterRegistry, ParameterSpec
 from psrspin.reference import materialize_state_space_observation_moments
 from psrspin.sampling import run_numpyro_model_nuts, summarize_nuts_diagnostics
-from psrspin.simulation import simulate_hybrid_residuals
 from psrspin.statespace import TwoComponentTimingModel
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 TAU_TRUTH_S = 2.0e4
 NORMALIZED_TIMES = np.array(
@@ -40,22 +39,15 @@ NORMALIZED_TIMES = np.array(
 )
 
 
-def _dataset(residual_s: np.ndarray | None = None) -> TimingDataset:
+def _dataset(residual_s: np.ndarray | None = None) -> PreparedTimingData:
     times = TAU_TRUTH_S * NORMALIZED_TIMES
     if residual_s is None:
         residual_s = np.zeros(times.size, dtype=np.float64)
-    time_origin_mjd_tdb = np.longdouble("60000")
-    return TimingDataset(
+    return PreparedTimingData(
         pulsar_name="J1234+5678",
         residual_s=np.asarray(residual_s, dtype=np.float64),
-        site_toa_mjd=(
-            time_origin_mjd_tdb
-            + times.astype(np.longdouble) / np.longdouble("86400")
-        ),
-        site_time_scale=np.full(times.size, "tdb"),
         ssb_toa_s=times,
         state_time_s=times,
-        time_origin_mjd_tdb=time_origin_mjd_tdb,
         nominal_uncertainty_s=np.full(times.size, 2.0e-6),
         frequency_mhz=np.linspace(800.0, 1400.0, times.size),
         backend_flags=np.full(times.size, "A"),
@@ -67,22 +59,26 @@ def _dataset(residual_s: np.ndarray | None = None) -> TimingDataset:
     )
 
 
-def _likelihood(dataset):
-    observation_model = build_timing_observation_model(dataset)
-    linear_model = build_discovery_linear_model(
-        dataset,
+def _hybrid_model(dataset):
+    measurement_model = build_timing_observation_model(
+        dataset.to_timing_observation_view(),
+        dataset.to_discovery_measurement_view(),
+    )
+    linear_design_model = build_discovery_linear_model(
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
         timing_prior=None,
     )
     return (
-        HybridLikelihood(
-            TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
-            observation_model,
-            linear_model,
+        HybridModel(
+            TwoComponentTimingModel(measurement_model.state_time_s),
+            measurement_model,
+            linear_design_model,
         ),
-        observation_model,
+        measurement_model,
     )
 
 
@@ -104,18 +100,20 @@ def _truth(observation_model):
 
 
 def _injected_case():
-    truth_likelihood, truth_observation = _likelihood(_dataset())
-    truth = _truth(truth_observation)
-    simulation = simulate_hybrid_residuals(truth_likelihood, truth, seed=20260816)
-    fit_likelihood, _ = _likelihood(_dataset(simulation.residual_s))
-    return truth_likelihood, fit_likelihood, truth, simulation
+    truth_hybrid_model, truth_measurement_model = _hybrid_model(_dataset())
+    truth = _truth(truth_measurement_model)
+    simulation = truth_hybrid_model.simulate_hybrid_residuals(
+        truth, seed=20260816
+    )
+    fit_hybrid_model, _ = _hybrid_model(_dataset(simulation.residual_s))
+    return truth_hybrid_model, fit_hybrid_model, truth, simulation
 
 
 def test_equilibrium_lag_is_not_identifiable_from_crust_phase():
-    truth_likelihood, fit_likelihood, truth, simulation = _injected_case()
+    truth_hybrid_model, fit_hybrid_model, truth, simulation = _injected_case()
     alternate = {**truth, "lag": -9.0e-4}
-    alternate_simulation = simulate_hybrid_residuals(
-        truth_likelihood, alternate, seed=20260816
+    alternate_simulation = truth_hybrid_model.simulate_hybrid_residuals(
+        alternate, seed=20260816
     )
 
     np.testing.assert_allclose(
@@ -125,30 +123,26 @@ def test_equilibrium_lag_is_not_identifiable_from_crust_phase():
         atol=2.0e-16,
     )
     assert not np.allclose(
-        alternate_simulation.physical_state_by_block[:, 2],
-        simulation.physical_state_by_block[:, 2],
+        alternate_simulation.simulated_physical_states[:, 2],
+        simulation.simulated_physical_states[:, 2],
         rtol=0.0,
         atol=1.0e-8,
     )
-    assert float(fit_likelihood(alternate)) == pytest.approx(
-        float(fit_likelihood(truth)), rel=0.0, abs=2.0e-10
+    assert float(fit_hybrid_model.log_likelihood(alternate)) == pytest.approx(
+        float(fit_hybrid_model.log_likelihood(truth)), rel=0.0, abs=2.0e-10
     )
 
 
 def test_ratio_and_delta_lag_are_degenerate_in_deterministic_crust_phase():
-    truth_likelihood, fit_likelihood, truth, simulation = _injected_case()
+    truth_hybrid_model, fit_hybrid_model, truth, simulation = _injected_case()
     alternate = {**truth, "ratio": 4.0, "delta_lag_0": 5.0e-7}
-    alternate_simulation = simulate_hybrid_residuals(
-        truth_likelihood, alternate, seed=20260816
+    alternate_simulation = truth_hybrid_model.simulate_hybrid_residuals(
+        alternate, seed=20260816
     )
 
-    original_amplitude = truth["ratio"] / (1.0 + truth["ratio"]) * truth[
-        "delta_lag_0"
-    ]
+    original_amplitude = truth["ratio"] / (1.0 + truth["ratio"]) * truth["delta_lag_0"]
     alternate_amplitude = (
-        alternate["ratio"]
-        / (1.0 + alternate["ratio"])
-        * alternate["delta_lag_0"]
+        alternate["ratio"] / (1.0 + alternate["ratio"]) * alternate["delta_lag_0"]
     )
     assert alternate_amplitude == pytest.approx(original_amplitude)
     np.testing.assert_allclose(
@@ -158,57 +152,60 @@ def test_ratio_and_delta_lag_are_degenerate_in_deterministic_crust_phase():
         atol=2.0e-16,
     )
     assert not np.allclose(
-        alternate_simulation.physical_state_by_block[:, 2],
-        simulation.physical_state_by_block[:, 2],
+        alternate_simulation.simulated_physical_states[:, 2],
+        simulation.simulated_physical_states[:, 2],
         rtol=0.0,
         atol=1.0e-8,
     )
-    assert float(fit_likelihood(alternate)) == pytest.approx(
-        float(fit_likelihood(truth)), rel=0.0, abs=2.0e-10
+    assert float(fit_hybrid_model.log_likelihood(alternate)) == pytest.approx(
+        float(fit_hybrid_model.log_likelihood(truth)), rel=0.0, abs=2.0e-10
     )
 
 
 def test_stochastic_covariance_breaks_ratio_degeneracy_with_crust_torque_noise():
-    likelihood, observation_model = _likelihood(_dataset())
+    hybrid_model, measurement_model = _hybrid_model(_dataset())
     truth = {
-        **_truth(observation_model),
+        **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
         "p_xic": 0.4,
     }
     alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
 
     truth_moments = materialize_state_space_observation_moments(
-        likelihood.prepare(truth)[0]
+        hybrid_model.prepare(truth)[0]
     )
     alternate_moments = materialize_state_space_observation_moments(
-        likelihood.prepare(alternate)[0]
+        hybrid_model.prepare(alternate)[0]
     )
     dot_moments = materialize_state_space_observation_moments(
-        likelihood.prepare({**truth, "delta_omgc_dot": 1.0e-12})[0]
+        hybrid_model.prepare({**truth, "delta_omgc_dot": 1.0e-12})[0]
     )
 
     np.testing.assert_allclose(
         alternate_moments.mean, truth_moments.mean, rtol=0.0, atol=2.0e-16
     )
-    assert np.max(
-        np.abs(np.asarray(alternate_moments.covariance - truth_moments.covariance))
-    ) > 1.0e-10
+    assert (
+        np.max(
+            np.abs(np.asarray(alternate_moments.covariance - truth_moments.covariance))
+        )
+        > 1.0e-10
+    )
     np.testing.assert_array_equal(dot_moments.covariance, truth_moments.covariance)
 
 
 def test_ratio_degeneracy_survives_pure_superfluid_torque_noise():
-    likelihood, observation_model = _likelihood(_dataset())
+    hybrid_model, measurement_model = _hybrid_model(_dataset())
     truth = {
-        **_truth(observation_model),
+        **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
         "p_xic": 0.0,
     }
     alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
     truth_moments = materialize_state_space_observation_moments(
-        likelihood.prepare(truth)[0]
+        hybrid_model.prepare(truth)[0]
     )
     alternate_moments = materialize_state_space_observation_moments(
-        likelihood.prepare(alternate)[0]
+        hybrid_model.prepare(alternate)[0]
     )
 
     np.testing.assert_allclose(
@@ -224,7 +221,7 @@ def test_ratio_degeneracy_survives_pure_superfluid_torque_noise():
 
 @pytest.mark.sampler_slow
 def test_deterministic_two_component_relaxation_recovers_physical_parameters():
-    _, likelihood, truth, _ = _injected_case()
+    _, hybrid_model, truth, _ = _injected_case()
     prior_bounds = {
         "delta_lag_0": (-6.0e-6, 8.0e-6),
         "delta_omgc_0": (-1.0e-6, 1.0e-6),
@@ -238,7 +235,7 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
         kind = "log_uniform" if name == "tau" else "uniform"
         specifications[name] = ParameterSpec(kind, low=low, high=high)
 
-    registry = ParameterRegistry.from_likelihood(likelihood, specifications)
+    registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     assert registry.sampled_names == (
         "delta_lag_0",
         "delta_omgc_0",
@@ -246,7 +243,7 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
         "tau",
     )
     idata = run_numpyro_model_nuts(
-        registry.make_numpyro_model(likelihood),
+        registry.make_numpyro_model(hybrid_model),
         num_warmup=500,
         num_samples_per_chain=500,
         num_chains=4,

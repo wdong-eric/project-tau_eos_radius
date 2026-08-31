@@ -90,6 +90,39 @@ def test_one_component_qc_zero_is_deterministic():
     np.testing.assert_array_equal(P0, np.zeros((2, 2)))
 
 
+def test_timing_model_simulation_draws_nonzero_initial_covariance(monkeypatch):
+    model = OneComponentTimingModel(np.asarray([0.0, 1.0]))
+    F = np.eye(2, dtype=np.float64)[None, :, :]
+    Q = np.array([[[0.3, 0.05], [0.05, 0.2]]], dtype=np.float64)
+    B = np.array([[0.1, -0.2]], dtype=np.float64)
+    x0 = np.array([1.0, -1.0], dtype=np.float64)
+    P0 = np.array([[0.5, 0.1], [0.1, 0.4]], dtype=np.float64)
+    monkeypatch.setattr(
+        model,
+        "prepare_dynamics",
+        lambda _params: (F, Q, B, x0, P0),
+    )
+
+    seed = 19
+    expected_rng = np.random.default_rng(seed)
+    expected_initial = expected_rng.multivariate_normal(
+        mean=x0, cov=P0, check_valid="raise"
+    )
+    expected_process_noise = expected_rng.multivariate_normal(
+        mean=np.zeros(2, dtype=np.float64), cov=Q[0], check_valid="raise"
+    )
+    expected = np.stack(
+        (
+            expected_initial,
+            F[0] @ expected_initial + B[0] + expected_process_noise,
+        )
+    )
+
+    simulated = model.simulate({}, rng=np.random.default_rng(seed))
+
+    np.testing.assert_array_equal(simulated, expected)
+
+
 def test_timing_models_require_strictly_increasing_finite_state_times():
     with pytest.raises(ValueError, match="strictly increasing"):
         OneComponentTimingModel(np.asarray([0.0, 0.0]))

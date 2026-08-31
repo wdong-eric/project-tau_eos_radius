@@ -9,7 +9,7 @@ import pytest
 from psrspin.adapters.discovery_linear_model import (
     build_discovery_linear_model,
 )
-from psrspin.likelihood import HybridLikelihood
+from psrspin.hybrid import HybridModel
 from psrspin.observations import build_timing_observation_model
 from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
 from psrspin.runtime import _run_nuts
@@ -20,9 +20,8 @@ from psrspin.sampling import (
     summarize_nuts_diagnostics,
 )
 from psrspin.sampling.nested import load_nested_checkpoint
-from psrspin.simulation import simulate_hybrid_residuals
 from psrspin.statespace import TwoComponentTimingModel
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 pytestmark = pytest.mark.sampler_slow
 
@@ -30,36 +29,30 @@ PHASE_TRUTH_RAD = 0.02
 PHASE_RECOVERY_TOLERANCE_RAD = 0.003
 
 
-class _LogUniformLikelihood:
+class _LogUniformHybridModel:
     physical_parameter_names = ("scale",)
     measurement_parameter_names = ()
-    linear_model_parameter_names = ()
+    linear_design_parameter_names = ()
     parameter_names = ("scale",)
     required_fixed_parameter_names = ()
     parameter_domains = {"scale": ParameterDomain(low=0.0, low_inclusive=False)}
 
-    def __call__(self, parameters):
+    def log_likelihood(self, parameters):
         offset = (jnp.log(parameters["scale"]) - jnp.log(1.0e5)) / 0.25
         return -0.5 * offset**2
 
 
-def _dataset(residual_s=None) -> TimingDataset:
+def _dataset(residual_s=None) -> PreparedTimingData:
     n_rows = 10
     times = 1.0e3 * np.arange(n_rows, dtype=np.float64)
     uncertainty_s = 2.0e-5
     if residual_s is None:
         residual_s = np.zeros(n_rows, dtype=np.float64)
-    return TimingDataset(
+    return PreparedTimingData(
         pulsar_name="J1234+5678",
         residual_s=np.asarray(residual_s, dtype=np.float64),
-        site_toa_mjd=(
-            np.longdouble("60000")
-            + times.astype(np.longdouble) / np.longdouble("86400")
-        ),
-        site_time_scale=np.repeat("tdb", n_rows),
         ssb_toa_s=times,
         state_time_s=times,
-        time_origin_mjd_tdb=np.longdouble("60000"),
         nominal_uncertainty_s=np.full(n_rows, uncertainty_s),
         frequency_mhz=np.linspace(800.0, 1400.0, n_rows),
         backend_flags=np.full(n_rows, "A"),
@@ -71,26 +64,30 @@ def _dataset(residual_s=None) -> TimingDataset:
     )
 
 
-def _hybrid_likelihood(dataset):
-    observation_model = build_timing_observation_model(dataset)
-    linear_model = build_discovery_linear_model(
-        dataset,
+def _hybrid_model(dataset):
+    measurement_model = build_timing_observation_model(
+        dataset.to_timing_observation_view(),
+        dataset.to_discovery_measurement_view(),
+    )
+    linear_design_model = build_discovery_linear_model(
+        dataset.to_discovery_det_timing_design_view(),
+        dataset.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
         timing_prior=None,
     )
-    likelihood = HybridLikelihood(
-        TwoComponentTimingModel.for_hybrid(observation_model.state_time_s),
-        observation_model,
-        linear_model,
+    hybrid_model = HybridModel(
+        TwoComponentTimingModel(measurement_model.state_time_s),
+        measurement_model,
+        linear_design_model,
     )
-    return likelihood, observation_model
+    return hybrid_model, measurement_model
 
 
 @pytest.fixture(scope="module")
 def sampler_case():
-    truth_likelihood, truth_observation = _hybrid_likelihood(_dataset())
+    truth_hybrid_model, truth_measurement_model = _hybrid_model(_dataset())
     truth = {
         "tau": 2.0e4,
         "lag": 4.0e-6,
@@ -102,15 +99,15 @@ def sampler_case():
         "delta_omgc_0": 0.0,
         "delta_lag_0": 2.0e-6,
     }
-    for name in truth_observation.parameter_names:
+    for name in truth_measurement_model.parameter_names:
         if name.endswith("_efac"):
             truth[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             truth[name] = -8.0
         else:  # pragma: no cover - pinned Discovery factory contract
             raise AssertionError(f"unexpected Discovery measurement parameter {name!r}")
-    simulated = simulate_hybrid_residuals(truth_likelihood, truth, seed=20260815)
-    likelihood, observation_model = _hybrid_likelihood(_dataset(simulated.residual_s))
+    simulated = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260815)
+    hybrid_model, measurement_model = _hybrid_model(_dataset(simulated.residual_s))
 
     specifications = {
         name: (
@@ -120,12 +117,12 @@ def sampler_case():
         )
         for name, value in truth.items()
     }
-    for name in observation_model.parameter_names:
+    for name in measurement_model.parameter_names:
         if name.endswith("_efac"):
             specifications[name] = ParameterSpec("uniform", low=0.5, high=1.5)
-    registry = ParameterRegistry.from_likelihood(likelihood, specifications)
-    model = registry.make_numpyro_model(likelihood)
-    return likelihood, registry, model
+    registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
+    model = registry.make_numpyro_model(hybrid_model)
+    return hybrid_model, registry, model
 
 
 def _assert_phase_recovery(samples):
@@ -136,16 +133,16 @@ def _assert_phase_recovery(samples):
     )
 
 
-def _likelihood_at_posterior_mean(likelihood, registry, posterior):
+def _likelihood_at_posterior_mean(hybrid_model, registry, posterior):
     parameters = dict(registry.fixed_values)
     parameters.update(
         {name: float(np.mean(posterior[name])) for name in registry.sampled_names}
     )
-    return float(likelihood(parameters))
+    return float(hybrid_model.log_likelihood(parameters))
 
 
 def test_registry_model_recovers_phase_with_nuts(sampler_case):
-    likelihood, registry, model = sampler_case
+    hybrid_model, registry, model = sampler_case
     efac_name = next(name for name in registry.sampled_names if name.endswith("_efac"))
     assert registry.sampled_names == ("delta_phic_0", efac_name)
     assert model._psrspin_sampled_param_names == registry.sampled_names
@@ -170,7 +167,7 @@ def test_registry_model_recovers_phase_with_nuts(sampler_case):
     assert np.all((0.5 < efac) & (efac < 1.5))
     assert np.isfinite(np.asarray(idata.sample_stats["lp"])).all()
     assert np.isfinite(
-        _likelihood_at_posterior_mean(likelihood, registry, idata.posterior)
+        _likelihood_at_posterior_mean(hybrid_model, registry, idata.posterior)
     )
 
     diagnostics = summarize_nuts_diagnostics(idata)
@@ -180,9 +177,9 @@ def test_registry_model_recovers_phase_with_nuts(sampler_case):
 
 
 def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path):
-    likelihood = _LogUniformLikelihood()
-    registry = ParameterRegistry.from_likelihood(
-        likelihood,
+    hybrid_model = _LogUniformHybridModel()
+    registry = ParameterRegistry.from_hybrid_model(
+        hybrid_model,
         {"scale": ParameterSpec("log_uniform", low=1.0e3, high=1.0e7)},
     )
     sampler = SimpleNamespace(
@@ -199,7 +196,7 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
             sampler=sampler, output=SimpleNamespace(directory=tmp_path)
         ),
         registry=registry,
-        numpyro_model=registry.make_numpyro_model(likelihood),
+        numpyro_model=registry.make_numpyro_model(hybrid_model),
     )
 
     idata = _run_nuts(runtime, progress_bar=False)
@@ -214,7 +211,7 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
 
 
 def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_path):
-    likelihood, registry, model = sampler_case
+    hybrid_model, registry, model = sampler_case
     results_path = tmp_path / "hybrid_nested_results.json"
     checkpoint_path = tmp_path / "hybrid_nested_checkpoint.json"
     sampler_options = {
@@ -236,7 +233,7 @@ def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_p
     phase = np.asarray(idata.posterior["delta_phic_0"])
     _assert_phase_recovery(phase)
     assert np.isfinite(
-        _likelihood_at_posterior_mean(likelihood, registry, idata.posterior)
+        _likelihood_at_posterior_mean(hybrid_model, registry, idata.posterior)
     )
     for name in ("log_z_mean", "log_z_uncert", "ess", "information"):
         assert np.isfinite(idata.attrs[name])

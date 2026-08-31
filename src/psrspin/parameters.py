@@ -2,7 +2,7 @@
 
 The canonical runtime does not rename parameters or hide transformations in a
 sampler-specific vector.  :class:`ParameterRegistry` instead preserves the
-likelihood's ordered public names, assigns each name to one model component,
+hybrid model's ordered public names, assigns each name to one model component,
 and records either one proper scalar prior or one fixed value.  The resulting
 registry constructs the same NumPyro model for NUTS and local jaxns.
 """
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 import jax.numpy as jnp
 
 if TYPE_CHECKING:
-    from psrspin.likelihood import HybridLikelihood
+    from psrspin.hybrid import HybridModel
 
 PriorKind = Literal["uniform", "log_uniform", "fixed"]
 
@@ -143,11 +143,11 @@ class ParameterDomain:
 
 @dataclass(frozen=True)
 class ParameterEntry:
-    """Bind one parameter declaration to its unique likelihood collaborator.
+    """Bind one parameter declaration to its unique hybrid-model collaborator.
 
     ``owner`` identifies the physical state model, measurement-noise adapter,
     or marginalized linear model that consumes the value.  Canonical entries
-    are produced by :meth:`ParameterRegistry.from_likelihood`.
+    are produced by :meth:`ParameterRegistry.from_hybrid_model`.
 
     Examples
     --------
@@ -159,7 +159,7 @@ class ParameterEntry:
     """
 
     name: str
-    owner: Literal["physical", "measurement", "linear_model"]
+    owner: Literal["physical", "measurement", "linear_design"]
     specification: ParameterSpec
 
 
@@ -167,8 +167,8 @@ class ParameterEntry:
 class ParameterRegistry:
     """Store the ordered public parameter partition shared by all backends.
 
-    Entry order follows :attr:`HybridLikelihood.parameter_names`; it is not
-    alphabetized by the registry.  Use :meth:`from_likelihood` for canonical
+    Entry order follows :attr:`HybridModel.parameter_names`; it is not
+    alphabetized by the registry.  Use :meth:`from_hybrid_model` for canonical
     construction so that exact-name, fixed-parameter, and model-domain checks
     are applied.
 
@@ -185,29 +185,29 @@ class ParameterRegistry:
     entries: tuple[ParameterEntry, ...]
 
     @classmethod
-    def from_likelihood(
+    def from_hybrid_model(
         cls,
-        likelihood: HybridLikelihood,
+        hybrid_model: HybridModel,
         specifications: Mapping[str, ParameterSpec],
     ) -> ParameterRegistry:
-        """Build the exact registry declared by a hybrid likelihood.
+        """Build the exact registry declared by a hybrid model.
 
-        The specification keys must equal the likelihood keys exactly.  Every
+        The specification keys must equal the hybrid-model keys exactly.  Every
         parameter named by ``required_fixed_parameter_names`` must be fixed,
         and each prior support must satisfy any declared
-        :class:`ParameterDomain`.  Returned entries preserve the likelihood's
+        :class:`ParameterDomain`.  Returned entries preserve the hybrid model's
         public order and component ownership.
 
         Examples
         --------
         A lightweight stand-in declares the complete parameter contract supplied
-        by :class:`HybridLikelihood`:
+        by :class:`HybridModel`:
 
         >>> from types import SimpleNamespace
-        >>> likelihood = SimpleNamespace(
+        >>> hybrid_model = SimpleNamespace(
         ...     physical_parameter_names=("tau",),
         ...     measurement_parameter_names=("efac",),
-        ...     linear_model_parameter_names=(),
+        ...     linear_design_parameter_names=(),
         ...     parameter_names=("tau", "efac"),
         ...     required_fixed_parameter_names=(),
         ...     parameter_domains={
@@ -218,29 +218,27 @@ class ParameterRegistry:
         ...     "tau": ParameterSpec("log_uniform", low=1.0, high=100.0),
         ...     "efac": ParameterSpec("fixed", value=1.0),
         ... }
-        >>> registry = ParameterRegistry.from_likelihood(
-        ...     likelihood, specifications
+        >>> registry = ParameterRegistry.from_hybrid_model(
+        ...     hybrid_model, specifications
         ... )
         >>> registry.owner_by_name
         {'tau': 'physical', 'efac': 'measurement'}
         """
         groups = (
-            ("physical", likelihood.physical_parameter_names),
-            ("measurement", likelihood.measurement_parameter_names),
-            ("linear_model", likelihood.linear_model_parameter_names),
+            ("physical", hybrid_model.physical_parameter_names),
+            ("measurement", hybrid_model.measurement_parameter_names),
+            ("linear_design", hybrid_model.linear_design_parameter_names),
         )
         owners = {name: owner for owner, names in groups for name in names}
-        likelihood_names = likelihood.parameter_names
-        expected = set(likelihood_names)
-        actual = set(specifications)
-        if actual != expected:
+        hybrid_model_names = hybrid_model.parameter_names
+        if (actual := set(specifications)) != (expected := set(hybrid_model_names)):
             raise ValueError(
-                "parameter specifications must match the likelihood exactly: "
+                "parameter specifications must match the hybrid model exactly: "
                 f"missing={sorted(expected - actual)}, "
                 f"unknown={sorted(actual - expected)}"
             )
 
-        required_fixed = likelihood.required_fixed_parameter_names
+        required_fixed = hybrid_model.required_fixed_parameter_names
         sampled_required_fixed = [
             name for name in required_fixed if specifications[name].kind != "fixed"
         ]
@@ -250,11 +248,11 @@ class ParameterRegistry:
                 f"{sampled_required_fixed} must be fixed"
             )
 
-        domains: dict[str, ParameterDomain] = likelihood.parameter_domains
+        domains: dict[str, ParameterDomain] = hybrid_model.parameter_domains
         unknown_domains = set(domains) - expected
         if unknown_domains:
             raise ValueError(
-                f"likelihood declares domains for unknown parameters: {sorted(unknown_domains)}"
+                f"hybrid model declares domains for unknown parameters: {sorted(unknown_domains)}"
             )
         for name, domain in domains.items():
             domain.validate(name, specifications[name])
@@ -262,13 +260,13 @@ class ParameterRegistry:
         return cls(
             tuple(
                 ParameterEntry(name, owners[name], specifications[name])
-                for name in likelihood_names
+                for name in hybrid_model_names
             )
         )
 
     @property
     def parameter_names(self) -> tuple[str, ...]:
-        """Return all public likelihood names in canonical evaluation order."""
+        """Return all public hybrid-model names in canonical evaluation order."""
         return tuple(entry.name for entry in self.entries)
 
     @property
@@ -292,7 +290,7 @@ class ParameterRegistry:
         """Map each public parameter name to its consuming model component."""
         return {entry.name: entry.owner for entry in self.entries}
 
-    def make_numpyro_model(self, likelihood: HybridLikelihood):
+    def make_numpyro_model(self, hybrid_model: HybridModel):
         """Return the one NumPyro model consumed by NUTS and local jaxns.
 
         Each sampled entry becomes a NumPyro sample site named by its exact
@@ -309,7 +307,7 @@ class ParameterRegistry:
 
         .. code-block:: python
 
-            model = registry.make_numpyro_model(likelihood)
+            model = registry.make_numpyro_model(hybrid_model)
             trace = handlers.trace(handlers.seed(model, 0)).get_trace()
             sorted(
                 name for name, site in trace.items() if site["type"] == "sample"
@@ -317,10 +315,10 @@ class ParameterRegistry:
             # ['log_likelihood', 'tau']
 
         ``lag`` is nevertheless present in the mapping passed to
-        ``likelihood``; it is not itself a NumPyro sample site.
+        ``hybrid_model``; it is not itself a NumPyro sample site.
         """
-        if likelihood.parameter_names != self.parameter_names:
-            raise ValueError("registry and likelihood parameter orders differ")
+        if hybrid_model.parameter_names != self.parameter_names:
+            raise ValueError("registry and hybrid-model parameter orders differ")
 
         import numpyro
         import numpyro.distributions as dist
@@ -344,7 +342,7 @@ class ParameterRegistry:
 
             numpyro.factor(
                 "log_likelihood",
-                jnp.asarray(likelihood(parameters), dtype=jnp.float64),
+                jnp.asarray(hybrid_model.log_likelihood(parameters), dtype=jnp.float64),
             )
 
         model._psrspin_sampled_param_names = sampled_names

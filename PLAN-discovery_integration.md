@@ -1,5 +1,10 @@
 # Single-pulsar `psrspin`–Discovery integration
 
+> **Historical plan.** The `HybridLikelihood` boundary described below was
+> superseded on 2026-09-01 by `psrspin.hybrid.HybridModel`, which owns likelihood
+> evaluation and residual simulation. The original plan is retained here as
+> implementation history.
+
 ## Summary
 
 Retain only the project-specific physics and numerics in `psrspin`: the physical two-component model, Kalman innovation whitening, a physical 1C null model, simulation, and an independent dense covariance oracle. Delegate conventional timing, white-noise definitions, ECORR masks, Fourier design matrices, PSDs, and coefficient-space GP algebra to PINT and Discovery.
@@ -31,7 +36,7 @@ PINT residual/design data
 
 Introduce three public contracts:
 
-- `TimingDataset`: validated, repository-owned residuals in seconds in one canonical array order; native input `site_toa_mjd` before PINT clock/`TIME` corrections; unaveraged `ssb_toa_s` after PINT's standard pre-binary delays (including configured dispersion terms) for timing/GP design-matrix rows; full-delay `state_time_s` for pulse-emission/physical evolution; nominal uncertainties, frequencies, backend flags, PINT design matrix with labels and units, and one scalar fixed-`F0` reference spin frequency. Observational runs construct it from `.par/.tim`; synthetic work constructs it directly and supplies it to `assemble_runtime`.
+- `PreparedTimingData`: construction-validated, repository-owned residuals in seconds in one canonical array order; unaveraged `ssb_toa_s` after PINT's standard pre-binary delays (including configured dispersion terms) for timing/GP design-matrix rows; full-delay `state_time_s` for pulse-emission/physical evolution; nominal uncertainties, frequencies, backend flags, PINT design matrix with labels and units, and one scalar fixed-`F0` reference spin frequency. Observational runs construct it from `.par/.tim`; synthetic work constructs it directly and supplies it to `assemble_runtime`.
 
 - `ParameterRegistry`: assembled from the selected physical model and Discovery components. Every parameter has exactly one owner and one explicit prior or fixed value; missing and unknown entries are errors.
 
@@ -71,7 +76,7 @@ Introduce three public contracts:
        +U_{{\rm ECORR},i}\Phi_{\rm ECORR}U_{{\rm ECORR},i}^{T}.
      \]
      This replaces the current asymmetric-prone jitter construction while retaining generic padded block updates.
-   - Derive blocks as connected components of the union of Discovery’s global-epoch and backend-specific ECORR-support relations. Use the fixed nominal-uncertainty-weighted mean `state_time_s` for each KF block, retain unaveraged `ssb_toa_s` for timing/GP response rows, preserve native `site_toa_mjd` for provenance, and record each block’s maximum span on both model time axes.
+   - Derive blocks as connected components of the union of Discovery’s global-epoch and backend-specific ECORR-support relations. Use the fixed nominal-uncertainty-weighted mean `state_time_s` for each KF block, retain unaveraged `ssb_toa_s` for timing/GP response rows, and record each block’s maximum span on both model time axes.
    - Support scalar TOA residuals only in v1. Archive direct wideband `pp_dm/pp_dme`, local DM RW/OU states, and phase-plus-DM observation rows.
 
 3. **Integrate Discovery without a fork**

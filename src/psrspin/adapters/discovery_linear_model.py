@@ -1,11 +1,11 @@
 """Build marginalized retained-timing and Fourier-GP terms through Discovery.
 
-The PINT boundary supplies retained timing-design columns through
-:class:`~psrspin.timing_dataset.TimingDataset`, while psrspin configuration
-supplies their proper coefficient covariance.  Pinned Discovery supplies the
-DM, chromatic, and optional achromatic-robustness Fourier terms and performs the
-compound Woodbury marginalization after Kalman innovation whitening.  The
-physical state-space model remains outside this boundary.
+The prepared timing boundary supplies separate Fourier-pulsar and labeled
+timing-design views, while psrspin configuration supplies the proper
+coefficient covariance for retained PINT timing columns.  Pinned Discovery
+supplies the DM, chromatic, and optional achromatic-robustness Fourier terms and
+performs the compound Woodbury marginalization after Kalman innovation
+whitening.  The physical state-space model remains outside this boundary.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.timing_dataset import TimingDataset
+from psrspin.statespace._shapes import VectorD
 
 
 @dataclass(frozen=True, eq=False)
@@ -30,7 +30,7 @@ class TimingPrior:
     proper Gaussian prior already validated by
     :class:`~psrspin.config.TimingPriorConfig` and converted to a NumPy array by
     the runtime assembler.  :func:`build_discovery_linear_model` checks only that
-    these coordinates match the retained dataset columns.  Constructing this
+    these coordinates match the retained timing-design view.  Constructing this
     data container alone performs no validation.
 
     Examples
@@ -61,7 +61,7 @@ class DiscoveryLinearModel:
     coordinates; only the retained timing coefficients remain in the original
     labeled PINT coordinates.  For a latent coefficient vector ``a``, ``T a`` is
     a row-aligned residual in seconds and ``T Phi T.T`` is a covariance in
-    seconds squared.  ``n_latent_coefficients`` therefore counts two coefficients
+    seconds squared.  ``n_design_coeffs`` therefore counts two coefficients
     per requested Fourier frequency plus one per retained timing column.
 
     Instances are normally produced by :func:`build_discovery_linear_model`.
@@ -73,7 +73,11 @@ class DiscoveryLinearModel:
     -----------------
     .. code-block:: python
 
-        linear_model = build_discovery_linear_model(dataset, ...)
+        linear_model = build_discovery_linear_model(
+            timing_design_view,
+            fourier_psr_view,
+            ...,
+        )
         design_matrix = linear_model.evaluate_design_matrix(parameters)  # (N, K)
         Phi = linear_model.evaluate_coefficient_covariance(parameters)  # (K, K)
     """
@@ -89,7 +93,7 @@ class DiscoveryLinearModel:
     _design_matrix: Any = field(repr=False, compare=False)
 
     @property
-    def n_latent_coefficients(self) -> int:
+    def n_design_coeffs(self) -> int:
         """Return the complete Fourier-plus-timing coefficient dimension."""
         return 2 * (
             self.n_dm_fourier_modes
@@ -125,7 +129,7 @@ class DiscoveryLinearModel:
         }
 
     def evaluate_design_matrix(self, parameters: Mapping[str, Any]):
-        """Evaluate the combined ``N x K`` design matrix in dataset row order.
+        """Evaluate the combined ``N x K`` design matrix in prepared row order.
 
         ``parameters`` is forwarded when Discovery constructs a
         parameter-dependent design callable, currently for a free chromatic
@@ -142,8 +146,8 @@ class DiscoveryLinearModel:
                 {"J1234+5678_chromaticGP_alpha": 4.0, ...}
             )
             assert design_matrix.shape == (
-                dataset.n_rows,
-                model.n_latent_coefficients,
+                model.n_rows,
+                model.n_design_coeffs,
             )
         """
         design_matrix = (
@@ -152,7 +156,7 @@ class DiscoveryLinearModel:
             else self._design_matrix
         )
         design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
-        expected_shape = (self.n_rows, self.n_latent_coefficients)
+        expected_shape = (self.n_rows, self.n_design_coeffs)
         if design_matrix.shape != expected_shape:
             raise ValueError(f"combined design matrix must have shape {expected_shape}")
         return design_matrix
@@ -171,17 +175,17 @@ class DiscoveryLinearModel:
 
             Phi = model.evaluate_coefficient_covariance(parameters)
             assert Phi.shape == (
-                model.n_latent_coefficients,
-                model.n_latent_coefficients,
+                model.n_design_coeffs,
+                model.n_design_coeffs,
             )
         """
-        if self.n_latent_coefficients == 0:
+        if self.n_design_coeffs == 0:
             return jnp.empty((0, 0), dtype=jnp.float64)
         covariance = jnp.asarray(
             self.coefficient_prior.getN(parameters), dtype=jnp.float64
         )
         covariance = jnp.diag(covariance) if covariance.ndim == 1 else covariance
-        expected_shape = (self.n_latent_coefficients, self.n_latent_coefficients)
+        expected_shape = (self.n_design_coeffs, self.n_design_coeffs)
         if covariance.shape != expected_shape:
             raise ValueError(
                 f"combined coefficient covariance must have shape {expected_shape}"
@@ -203,7 +207,7 @@ class DiscoveryLinearModel:
         This method returns ``None`` when ``K == 0``.  Otherwise it returns only
         Discovery's coefficient-marginalized Woodbury contribution.  The
         physical state-space log determinant and Gaussian normalization are
-        added downstream by :class:`~psrspin.likelihood.HybridLikelihood`.
+        added downstream by :class:`~psrspin.hybrid.HybridModel`.
 
         Schematic example
         -----------------
@@ -222,7 +226,7 @@ class DiscoveryLinearModel:
                 }
             )
         """
-        if self.n_latent_coefficients == 0:
+        if self.n_design_coeffs == 0:
             return None
 
         from discovery.matrix import NoiseMatrix1D_novar, WoodburyKernel_varFP
@@ -245,9 +249,23 @@ class DiscoveryLinearModel:
         )
         return kernel.make_kernelproduct_vary(whitened_residual)
 
+    def simulate_design_coeffs(
+        self, parameters: Mapping[str, Any], *, rng: np.random.Generator
+    ) -> VectorD:
+        if self.n_design_coeffs == 0:
+            return jnp.empty(0, dtype=jnp.float64)
+        coefficient_covariance = self.evaluate_coefficient_covariance(parameters)
+        design_coeffs = rng.multivariate_normal(
+            mean=np.zeros(self.n_design_coeffs, dtype=np.float64),
+            cov=coefficient_covariance,
+            check_valid="raise",
+        )
+        return design_coeffs
+
 
 def build_discovery_linear_model(
-    dataset: TimingDataset,
+    timing_design_view: SimpleNamespace,
+    fourier_psr_view: SimpleNamespace,
     *,
     n_dm_fourier_modes: int,
     n_chromatic_fourier_modes: int,
@@ -263,7 +281,7 @@ def build_discovery_linear_model(
     ``timing_prior``.  The physical phase, spin, and spin-down columns removed
     by the PINT adapter are consequently not marginalized here.
 
-    ``timing_prior`` is required exactly when the dataset retains timing design
+    ``timing_prior`` is required exactly when the timing-design view contains
     columns, and its labels and units must match them exactly.  Its covariance
     has already been validated by :class:`~psrspin.config.TimingPriorConfig`.
     The Fourier counts are likewise trusted nonnegative integers from validated
@@ -275,12 +293,13 @@ def build_discovery_linear_model(
     .. code-block:: python
 
         prior = TimingPrior(
-            labels=dataset.timing_design_labels,
-            units=dataset.timing_design_units,
+            labels=timing_design_view.labels,
+            units=timing_design_view.units,
             covariance=timing_covariance,
         )
         model = build_discovery_linear_model(
-            dataset,
+            timing_design_view,
+            fourier_psr_view,
             n_dm_fourier_modes=30,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
@@ -290,10 +309,15 @@ def build_discovery_linear_model(
     """
     from discovery import matrix, signals
 
-    timing_design_matrix = dataset.timing_design_matrix
-    timing_labels = dataset.timing_design_labels
-    timing_units = dataset.timing_design_units
+    timing_design_matrix = timing_design_view.matrix
+    timing_labels = timing_design_view.labels
+    timing_units = timing_design_view.units
+    n_rows = timing_design_matrix.shape[0]
     n_timing_coefficients = timing_design_matrix.shape[1]
+    if fourier_psr_view.toas.size != n_rows:
+        raise ValueError(
+            "Discovery Fourier view must have the same number of rows as the timing-design view"
+        )
     if n_timing_coefficients:
         if timing_prior is None:
             raise ValueError("timing_prior is required for retained timing columns")
@@ -320,7 +344,7 @@ def build_discovery_linear_model(
     ):
         return DiscoveryLinearModel(
             parameter_names=(),
-            n_rows=dataset.n_rows,
+            n_rows=n_rows,
             n_dm_fourier_modes=0,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
@@ -332,12 +356,6 @@ def build_discovery_linear_model(
             ),
         )
 
-    psr_proxy = SimpleNamespace(
-        name=dataset.pulsar_name,
-        toas=dataset.ssb_toa_s,
-        freqs=dataset.frequency_mhz,
-        pos=dataset.sky_position_icrs,
-    )
     gaussian_terms = []
     for _n_modes, fourier_design_factory, name in (
         (n_dm_fourier_modes, signals.fourierbasis_dm, "dmGP"),
@@ -351,7 +369,7 @@ def build_discovery_linear_model(
         if _n_modes:
             gaussian_terms.append(
                 signals.makegp_fourier(
-                    psr_proxy,
+                    fourier_psr_view,
                     signals.powerlaw,
                     _n_modes,
                     fourierbasis=fourier_design_factory,
@@ -381,7 +399,7 @@ def build_discovery_linear_model(
     )
     return DiscoveryLinearModel(
         parameter_names=parameter_names,
-        n_rows=dataset.n_rows,
+        n_rows=n_rows,
         n_dm_fourier_modes=n_dm_fourier_modes,
         n_chromatic_fourier_modes=n_chromatic_fourier_modes,
         n_achromatic_robustness_fourier_modes=n_achromatic_robustness_fourier_modes,

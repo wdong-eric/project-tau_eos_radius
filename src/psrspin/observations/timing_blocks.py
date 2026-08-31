@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import InitVar, dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
@@ -15,7 +16,7 @@ from psrspin.adapters.discovery_measurement import (
     build_discovery_measurement_adapter,
 )
 from psrspin.parameters import ParameterDomain
-from psrspin.timing_dataset import TimingDataset
+from psrspin.statespace._shapes import VectorSByEpoch
 
 PADDED_VARIANCE_S2 = 1.0
 
@@ -68,7 +69,7 @@ def _union_rows(parent: np.ndarray, rows: np.ndarray) -> None:
     """
     if rows.size < 2:
         return
-    roots = []
+    roots: list[int] = []
     for row in rows:
         root = int(row)
         while parent[root] != root:
@@ -150,9 +151,7 @@ class TimingMeasurementBlockLayout:
     )
     _obs_dim_by_epoch: np.ndarray = field(init=False, repr=False, compare=False)
 
-    def __post_init__(
-        self, residual_s: np.ndarray, omega_ref_rad_s: float
-    ) -> None:
+    def __post_init__(self, residual_s: np.ndarray, omega_ref_rad_s: float) -> None:
         """Precompute fixed-width gathers, masks, and phase responses.
 
         Examples
@@ -399,9 +398,7 @@ class TimingMeasurementBlockLayout:
                 raise ValueError(
                     "A measurement block differs from its compact ECORR oracle"
                 )
-            expected_padded = PADDED_VARIANCE_S2 * np.eye(
-                max_rows, dtype=np.float64
-            )
+            expected_padded = PADDED_VARIANCE_S2 * np.eye(max_rows, dtype=np.float64)
             expected_padded[:size, :size] = expected
             if not np.array_equal(padded_R[block], expected_padded):
                 raise ValueError(
@@ -424,9 +421,7 @@ class TimingObservationModel:
     lower-level stages used by dense-oracle and grouping diagnostics.
     """
 
-    _measurement_adapter: DiscoveryMeasurementAdapter = field(
-        repr=False, compare=False
-    )
+    _measurement_adapter: DiscoveryMeasurementAdapter = field(repr=False, compare=False)
     _block_layout: TimingMeasurementBlockLayout = field(repr=False, compare=False)
 
     @property
@@ -478,9 +473,36 @@ class TimingObservationModel:
         """Pack row-aligned responses into this model's padded block geometry."""
         return self._block_layout.pad_row_responses(flat_responses)
 
+    def simulate_physical_residuals_and_measurement_noises(
+        self,
+        measurement_params: Mapping[str, Any],
+        *,
+        physical_states: VectorSByEpoch,
+        rng: np.random.Generator,
+    ):
+        measurement_blocks = self.evaluate(
+            measurement_params, n_states=physical_states.shape[-1]
+        )
+        rows_by_block = self.row_indices_by_block
+        H = np.asarray(measurement_blocks.H_padded, dtype=np.float64)
+
+        measurement_noises = np.empty(self.n_rows, dtype=np.float64)
+        physical_residuals = np.empty(self.n_rows, dtype=np.float64)
+        for block, rows in enumerate(rows_by_block):
+            size = rows.size
+            physical_residuals[rows] = H[block, :size] @ physical_states[block]
+            measurement_noises[rows] = rng.multivariate_normal(
+                mean=np.zeros(size, dtype=np.float64),
+                cov=np.asarray(
+                    measurement_blocks.R_padded[block, :size, :size], dtype=np.float64
+                ),
+                check_valid="raise",
+            )
+        return physical_residuals, measurement_noises
+
 
 def build_timing_measurement_block_layout(
-    dataset: TimingDataset,
+    timing_observation_view: SimpleNamespace,
     measurement_adapter: DiscoveryMeasurementAdapter,
 ) -> TimingMeasurementBlockLayout:
     r"""Build physical blocks from Discovery global epochs and ECORR supports.
@@ -516,14 +538,17 @@ def build_timing_measurement_block_layout(
     """
     from discovery import signals
 
-    residual = dataset.residual_s
-    state_time = dataset.state_time_s
-    ssb_time = dataset.ssb_toa_s
-    uncertainty = dataset.nominal_uncertainty_s
-    omega = dataset.omega_ref_rad_s
-    n_rows = dataset.n_rows
+    residual = timing_observation_view.residual_s
+    state_time = timing_observation_view.state_time_s
+    ssb_time = timing_observation_view.ssb_toa_s
+    uncertainty = timing_observation_view.nominal_uncertainty_s
+    omega = timing_observation_view.omega_ref_rad_s
+
+    n_rows = timing_observation_view.residual_s.size
     if n_rows != measurement_adapter.n_rows:
-        raise ValueError("TimingDataset and Discovery adapter row counts differ")
+        raise ValueError(
+            "Timing-observation view and Discovery adapter row counts differ"
+        )
     discovery_toas = measurement_adapter.discovery_quantization_toa_s
     ecorr_supports = measurement_adapter.ecorr_support_rows
 
@@ -605,13 +630,20 @@ def build_timing_measurement_block_layout(
     )
 
 
-def build_timing_observation_model(dataset: TimingDataset) -> TimingObservationModel:
+def build_timing_observation_model(
+    timing_observation_view: SimpleNamespace,
+    measurement_psr_view: SimpleNamespace,
+) -> TimingObservationModel:
     """Build the canonical Discovery measurement and timing-block composition.
 
     Parameters
     ----------
-    dataset
-        Canonical row-aligned timing data.
+    timing_observation_view : SimpleNamespace
+        Row-aligned timing-observation view from
+        :meth:`~psrspin.timing_dataset.PreparedTimingData.to_timing_observation_view`.
+    measurement_psr_view : SimpleNamespace
+        Row-aligned Discovery measurement view from
+        :meth:`~psrspin.timing_dataset.PreparedTimingData.to_discovery_measurement_view`.
 
     Returns
     -------
@@ -619,8 +651,10 @@ def build_timing_observation_model(dataset: TimingDataset) -> TimingObservationM
         One observation collaborator owning measurement parameters, grouping,
         covariance assembly, and response padding.
     """
-    measurement_adapter = build_discovery_measurement_adapter(dataset)
-    block_layout = build_timing_measurement_block_layout(dataset, measurement_adapter)
+    measurement_adapter = build_discovery_measurement_adapter(measurement_psr_view)
+    block_layout = build_timing_measurement_block_layout(
+        timing_observation_view, measurement_adapter
+    )
     return TimingObservationModel(
         _measurement_adapter=measurement_adapter,
         _block_layout=block_layout,

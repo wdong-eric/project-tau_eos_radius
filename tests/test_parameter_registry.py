@@ -5,14 +5,14 @@ import pytest
 from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
 
 
-class _Likelihood:
+class _HybridModel:
     physical_parameter_names = ("tau", "lag")
     measurement_parameter_names = ("efac",)
-    linear_model_parameter_names = ("log10_A",)
+    linear_design_parameter_names = ("log10_A",)
     parameter_names = (
         *physical_parameter_names,
         *measurement_parameter_names,
-        *linear_model_parameter_names,
+        *linear_design_parameter_names,
     )
     required_fixed_parameter_names = ()
     parameter_domains = {
@@ -20,7 +20,7 @@ class _Likelihood:
         "efac": ParameterDomain(low=0.0, low_inclusive=False),
     }
 
-    def __call__(self, parameters):
+    def log_likelihood(self, parameters):
         return -0.5 * sum(jnp.asarray(value) ** 2 for value in parameters.values())
 
 
@@ -33,8 +33,8 @@ def _specifications():
     }
 
 
-def test_registry_preserves_exact_likelihood_ownership_and_prior_order():
-    registry = ParameterRegistry.from_likelihood(_Likelihood(), _specifications())
+def test_registry_preserves_exact_hybrid_model_ownership_and_prior_order():
+    registry = ParameterRegistry.from_hybrid_model(_HybridModel(), _specifications())
 
     assert registry.parameter_names == ("tau", "lag", "efac", "log10_A")
     assert registry.sampled_names == ("tau", "lag", "log10_A")
@@ -43,7 +43,7 @@ def test_registry_preserves_exact_likelihood_ownership_and_prior_order():
         "tau": "physical",
         "lag": "physical",
         "efac": "measurement",
-        "log10_A": "linear_model",
+        "log10_A": "linear_design",
     }
 
 
@@ -51,11 +51,11 @@ def test_registry_rejects_missing_and_unknown_specifications():
     missing = _specifications()
     missing.pop("tau")
     with pytest.raises(ValueError, match="missing=.*tau"):
-        ParameterRegistry.from_likelihood(_Likelihood(), missing)
+        ParameterRegistry.from_hybrid_model(_HybridModel(), missing)
 
     with pytest.raises(ValueError, match="unknown=.*extra"):
-        ParameterRegistry.from_likelihood(
-            _Likelihood(),
+        ParameterRegistry.from_hybrid_model(
+            _HybridModel(),
             {**_specifications(), "extra": ParameterSpec("fixed", value=0.0)},
         )
 
@@ -73,31 +73,31 @@ def test_registry_rejects_priors_outside_model_domains():
     specifications = _specifications()
     specifications["tau"] = ParameterSpec("uniform", low=0.0, high=10.0)
     with pytest.raises(ValueError, match=r"tau.*> 0.0"):
-        ParameterRegistry.from_likelihood(_Likelihood(), specifications)
+        ParameterRegistry.from_hybrid_model(_HybridModel(), specifications)
 
     specifications = _specifications()
     specifications["efac"] = ParameterSpec("fixed", value=0.0)
     with pytest.raises(ValueError, match=r"efac.*> 0.0"):
-        ParameterRegistry.from_likelihood(_Likelihood(), specifications)
+        ParameterRegistry.from_hybrid_model(_HybridModel(), specifications)
 
 
 def test_registry_requires_declared_unidentifiable_parameters_to_be_fixed():
-    likelihood = _Likelihood()
-    likelihood.required_fixed_parameter_names = ("lag",)
+    hybrid_model = _HybridModel()
+    hybrid_model.required_fixed_parameter_names = ("lag",)
 
     with pytest.raises(ValueError, match=r"unidentifiable.*lag.*fixed"):
-        ParameterRegistry.from_likelihood(likelihood, _specifications())
+        ParameterRegistry.from_hybrid_model(hybrid_model, _specifications())
 
     specifications = _specifications()
     specifications["lag"] = ParameterSpec("fixed", value=0.03)
-    registry = ParameterRegistry.from_likelihood(likelihood, specifications)
+    registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     assert registry.fixed_values["lag"] == pytest.approx(0.03)
 
 
 def test_registry_numpyro_model_injects_fixed_values_without_duplicate_theta():
     handlers = pytest.importorskip("numpyro.handlers")
-    registry = ParameterRegistry.from_likelihood(_Likelihood(), _specifications())
-    model = registry.make_numpyro_model(_Likelihood())
+    registry = ParameterRegistry.from_hybrid_model(_HybridModel(), _specifications())
+    model = registry.make_numpyro_model(_HybridModel())
     trace = handlers.trace(
         handlers.seed(
             handlers.substitute(

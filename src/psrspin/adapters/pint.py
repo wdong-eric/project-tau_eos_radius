@@ -2,7 +2,7 @@
 
 PINT and the PINT-specific Astropy machinery are imported lazily inside the
 loader and its private helper functions.  The resulting
-:class:`~psrspin.timing_dataset.TimingDataset` contains only NumPy arrays and
+:class:`~psrspin.timing_dataset.PreparedTimingData` contains only NumPy arrays and
 strings, so likelihood and sampler code neither imports nor calls PINT.
 
 This boundary evaluates the supplied timing model once; it does not fit the
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
 _BIPM_RE = re.compile(r"^BIPM\d{4}$")
@@ -53,7 +53,7 @@ def _validate_scalar_narrowband_toas(toas, *, backend_flag: str) -> list[str]:
     coverage, and missing backend flags. All-or-none pulse-number coverage is
     accepted, but pulse numbers are not returned by this boundary. Backend
     identifiers are preserved exactly; their scalar scientific contract is
-    checked once by the completed :class:`TimingDataset`.
+    checked once by the completed :class:`PreparedTimingData`.
 
     Schematic example
     -----------------
@@ -181,58 +181,6 @@ def _require_preprocessing_precision(*, allow_reduced_precision: bool) -> None:
         )
 
 
-def _native_site_times(toas) -> tuple[np.ndarray, np.ndarray]:
-    """Recover input site timestamps without mutating the PINT ``TOAs`` object.
-
-    PINT's table stores corrected timestamps and records the combined clock and
-    ``TIME`` correction in each row's ``clkcorr`` flag.  This helper subtracts
-    that correction with Astropy ``TimeDelta`` arithmetic, preserving the local
-    ``longdouble`` MJD precision.  A missing ``clkcorr`` key is interpreted as
-    zero; an explicit ``None``, a nonnumeric value, or a nonfinite value is
-    rejected.
-
-    Returns
-    -------
-    native_mjd, site_time_scale
-        Row-aligned input timestamps and their original time-scale names.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        native_mjd, scales = _native_site_times(toas)
-        assert native_mjd.shape == scales.shape
-        # ``toas.table['mjd']`` itself is unchanged.
-    """
-    from astropy.time import TimeDelta
-    from pint.pulsar_mjd import time_to_longdouble
-
-    site_time_scale = np.asarray([time.scale for time in toas.table["mjd"]])
-    correction_s = np.empty(len(toas), dtype=np.longdouble)
-    for row, flags in enumerate(toas.table["flags"]):
-        value = flags.get("clkcorr", "0")
-        if value is None:
-            raise ValueError(f"PINT clkcorr metadata is missing on row {row}")
-        try:
-            correction_s[row] = np.longdouble(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"PINT clkcorr metadata is nonnumeric on row {row}"
-            ) from exc
-    if not np.all(np.isfinite(correction_s)):
-        raise ValueError("PINT clkcorr metadata must be finite")
-    native_mjd = np.asarray(
-        [
-            time_to_longdouble(corrected_time - TimeDelta(correction, format="sec"))
-            for corrected_time, correction in zip(
-                toas.table["mjd"], correction_s, strict=True
-            )
-        ],
-        dtype=np.longdouble,
-    )
-    return native_mjd, site_time_scale
-
-
 def load_pint_timing_dataset(
     parfile: str | Path,
     timfile: str | Path,
@@ -243,7 +191,7 @@ def load_pint_timing_dataset(
     planets: bool,
     backend_flag: str,
     allow_reduced_precision: bool = False,
-) -> TimingDataset:
+) -> PreparedTimingData:
     """Evaluate a PINT model once and return row-aligned NumPy products.
 
     The loader parses the ``.par`` and ``.tim`` inputs with explicit clock,
@@ -258,13 +206,11 @@ def load_pint_timing_dataset(
     unfrozen columns retain PINT's labels, units, numerical sign, and mutual
     coordinate system for later proper-prior marginalization.
 
-    Three clocks are kept distinct:
-
-    - ``site_toa_mjd`` recovers the input timestamp before PINT clock/``TIME``
-      corrections;
-    - ``ssb_toa_s`` uses PINT's barycentric TOA before binary delays; and
-    - ``state_time_s`` subtracts the full timing-model delay and sets the
-      physical propagation epoch.
+    Two relative clocks are kept distinct: ``ssb_toa_s`` uses PINT's
+    barycentric TOA before binary delays, while ``state_time_s`` subtracts the
+    full timing-model delay and sets the physical propagation epoch.  Both are
+    measured from the same internal long-double preprocessing origin, which is
+    not stored in the returned data.
 
     A single stable sort by ``state_time_s`` is applied to every row product.
 
@@ -372,8 +318,6 @@ def load_pint_timing_dataset(
     )
     retained_design = np.asarray(design[:, keep], dtype=np.float64)
 
-    site_toa_mjd, site_time_scale = _native_site_times(toas)
-
     tdb_mjd = np.asarray(toas.table["tdbld"], dtype=np.longdouble)
     full_delay_day = np.asarray(model.delay(toas).to_value(u.day), dtype=np.longdouble)
     state_mjd = tdb_mjd - full_delay_day
@@ -382,13 +326,13 @@ def load_pint_timing_dataset(
     )
     # Apply one stable physical-time permutation to every row product exactly once.
     order = np.argsort(state_mjd, kind="stable")
-    time_origin_mjd_tdb = np.longdouble(state_mjd[order[0]])
+    origin_mjd_tdb = np.longdouble(state_mjd[order[0]])
     seconds_per_day = np.longdouble(86400.0)
     state_time_s = np.asarray(
-        (state_mjd - time_origin_mjd_tdb) * seconds_per_day, dtype=np.float64
+        (state_mjd - origin_mjd_tdb) * seconds_per_day, dtype=np.float64
     )
     ssb_toa_s = np.asarray(
-        (ssb_mjd - time_origin_mjd_tdb) * seconds_per_day, dtype=np.float64
+        (ssb_mjd - origin_mjd_tdb) * seconds_per_day, dtype=np.float64
     )
 
     f0_hz = float(model.F0.quantity.to_value(u.Hz))
@@ -410,14 +354,11 @@ def load_pint_timing_dataset(
     if bool(toas.planets) != planets:
         raise ValueError("PINT resolved planets differently from the request")
 
-    timing_dataset = TimingDataset(
+    timing_dataset = PreparedTimingData(
         pulsar_name=model.PSR.value,
         residual_s=residual_s[order],
-        site_toa_mjd=site_toa_mjd[order],
-        site_time_scale=site_time_scale[order],
         ssb_toa_s=ssb_toa_s[order],
         state_time_s=state_time_s[order],
-        time_origin_mjd_tdb=time_origin_mjd_tdb,
         nominal_uncertainty_s=nominal_uncertainty_s[order],
         frequency_mhz=frequency_mhz[order],
         backend_flags=np.asarray(backend_values)[order],
@@ -427,7 +368,6 @@ def load_pint_timing_dataset(
         timing_design_labels=retained_labels,
         timing_design_units=retained_units,
     )
-    timing_dataset.validate()
 
     return timing_dataset
 

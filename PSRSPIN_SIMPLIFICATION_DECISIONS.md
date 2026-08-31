@@ -5,6 +5,20 @@ items remain here as implementation history rather than being deleted.
 
 ## Completed
 
+### Hybrid-model consolidation
+
+**Status:** Completed on 2026-09-01; supersedes the earlier standalone
+`HybridLikelihood` and simulator boundaries recorded below.
+
+- Use `HybridModel` as the assembled physical, measurement, and linear-design
+  owner for both normalized likelihood evaluation and residual simulation.
+- Construct `ParameterRegistry` with `from_hybrid_model()` and evaluate the
+  NumPyro factor through `HybridModel.log_likelihood()`.
+- Use `SimulationResult.simulated_physical_states` in memory and in schema-v2
+  injection artifacts. Historical schema-v1 artifacts remain untouched.
+- Remove the superseded `psrspin.likelihood` and `psrspin.simulation` modules
+  after migrating all active callers and tests.
+
 ### Validation ownership
 
 **Status:** Completed on 2026-08-18.

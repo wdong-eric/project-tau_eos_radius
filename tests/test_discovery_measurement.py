@@ -16,10 +16,10 @@ from psrspin.reference import (
     validate_discovery_measurement_covariance,
 )
 from psrspin.statespace import KalmanFilterStandard, PreparedKFInputs
-from psrspin.timing_dataset import TimingDataset
+from psrspin.timing_dataset import PreparedTimingData
 
 
-def _dataset(**overrides) -> TimingDataset:
+def _dataset(**overrides) -> PreparedTimingData:
     values = {
         "pulsar_name": "J1234+5678",
         "residual_s": np.array([1.0, -2.0, 3.0, -4.0, 5.0]) * 1.0e-6,
@@ -33,16 +33,8 @@ def _dataset(**overrides) -> TimingDataset:
     }
     values.update(overrides)
     n_rows = np.asarray(values["residual_s"]).size
-    values.setdefault(
-        "site_toa_mjd",
-        np.longdouble("60000")
-        + np.asarray(values["ssb_toa_s"], dtype=np.longdouble)
-        / np.longdouble("86400"),
-    )
-    return TimingDataset(
+    return PreparedTimingData(
         **values,
-        site_time_scale=np.repeat("tdb", n_rows),
-        time_origin_mjd_tdb=np.longdouble("60000"),
         timing_design_matrix=np.empty((n_rows, 0)),
         timing_design_labels=(),
         timing_design_units=(),
@@ -83,7 +75,9 @@ def test_adapter_calls_pinned_discovery_factories_with_explicit_conventions(
 
     monkeypatch.setattr(signals, "makenoise_measurement", capture_measurement)
     monkeypatch.setattr(signals, "makegp_ecorr", capture_ecorr)
-    adapter = build_discovery_measurement_adapter(_dataset())
+    adapter = build_discovery_measurement_adapter(
+        _dataset().to_discovery_measurement_view()
+    )
 
     assert calls["measurement"] == {
         "noisedict": {},
@@ -114,7 +108,9 @@ def test_adapter_calls_pinned_discovery_factories_with_explicit_conventions(
 
 def test_discovery_measurement_matches_factory_formula_and_covers_singletons():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
     result = adapter.evaluate(_parameters(adapter))
     validate_discovery_measurement_covariance(adapter, result)
     flat_covariance = materialize_flat_covariance_oracle(adapter, result)
@@ -147,10 +143,14 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons():
         result.ecorr_coefficient_variance_s2,
         [10.0**-13, 10.0**-13, 10.0**-11, 10.0**-11],
     )
-    expected_flat = np.diag(expected_diagonal) + (
-        support_matrix_oracle
-        * np.asarray(result.ecorr_coefficient_variance_s2)[None, :]
-    ) @ support_matrix_oracle.T
+    expected_flat = (
+        np.diag(expected_diagonal)
+        + (
+            support_matrix_oracle
+            * np.asarray(result.ecorr_coefficient_variance_s2)[None, :]
+        )
+        @ support_matrix_oracle.T
+    )
     np.testing.assert_allclose(flat_covariance, expected_flat)
     # Discovery's enterprise=False convention gives even singleton epochs an
     # ECORR coefficient, so rows 2, 3, and 4 receive its variance on-diagonal.
@@ -165,7 +165,9 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons():
 
 def test_proxy_uses_positive_precision_preserving_ssb_translation():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
     expected_translation = 2.0 - np.min(dataset.ssb_toa_s)
     assert np.all(adapter.discovery_quantization_toa_s > 1.0)
     np.testing.assert_array_equal(
@@ -186,13 +188,17 @@ def test_positive_translation_preserves_one_second_quantization_boundary():
         state_time_s=ssb_time,
         backend_flags=np.array(["A", "A", "B", "A", "B"]),
     )
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
 
     translated_bins = signals.quantize(adapter.discovery_quantization_toa_s)
     absolute_bins = signals.quantize(60000.0 * 86400.0 + ssb_time)
     assert translated_bins[1] != translated_bins[0]
     assert absolute_bins[1] == absolute_bins[0]
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     assert layout.row_indices_by_block[0].tolist() == [0]
     assert layout.row_indices_by_block[1].tolist() == [1]
 
@@ -201,10 +207,11 @@ def test_adapter_rejects_invalid_translated_discovery_clock():
     largest = np.finfo(np.float64).max
     dataset = _dataset(ssb_toa_s=np.array([-largest, 0.0, 1.0, 2.0, largest]))
 
-    with np.errstate(over="ignore"), pytest.raises(
-        ValueError, match="finite and more than one second"
+    with (
+        np.errstate(over="ignore"),
+        pytest.raises(ValueError, match="finite and more than one second"),
     ):
-        build_discovery_measurement_adapter(dataset)
+        build_discovery_measurement_adapter(dataset.to_discovery_measurement_view())
 
 
 @pytest.mark.parametrize(
@@ -242,7 +249,7 @@ def test_adapter_checks_discovery_ecorr_support_semantics(
 
     monkeypatch.setattr(signals, "makegp_ecorr", malformed_makegp_ecorr)
     with pytest.raises(ValueError, match=message):
-        build_discovery_measurement_adapter(_dataset())
+        build_discovery_measurement_adapter(_dataset().to_discovery_measurement_view())
 
 
 @pytest.mark.parametrize(
@@ -253,7 +260,9 @@ def test_adapter_checks_discovery_ecorr_support_semantics(
     ],
 )
 def test_adapter_checks_discovery_evaluation_shapes(monkeypatch, term, message):
-    adapter = build_discovery_measurement_adapter(_dataset())
+    adapter = build_discovery_measurement_adapter(
+        _dataset().to_discovery_measurement_view()
+    )
     if term == "diagonal":
         monkeypatch.setattr(adapter._measurement_noise, "getN", lambda _: jnp.ones(4))
     else:
@@ -265,8 +274,12 @@ def test_adapter_checks_discovery_evaluation_shapes(monkeypatch, term, message):
 
 def test_mixed_backend_rows_share_physical_block_and_use_weighted_state_time():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
 
     assert [rows.tolist() for rows in layout.row_indices_by_block] == [
         [0, 1, 2],
@@ -277,9 +290,7 @@ def test_mixed_backend_rows_share_physical_block_and_use_weighted_state_time():
     expected_time = np.sum(weights * dataset.state_time_s[:3]) / np.sum(weights)
     np.testing.assert_allclose(layout.state_time_s, [expected_time, 1.4, 3.0])
     np.testing.assert_allclose(layout.max_state_time_span_s, [0.3, 0.0, 0.0])
-    np.testing.assert_allclose(
-        layout.max_unaveraged_ssb_span_s, [0.3, 0.0, 0.0]
-    )
+    np.testing.assert_allclose(layout.max_unaveraged_ssb_span_s, [0.3, 0.0, 0.0])
     assert "residual_s_by_block" not in vars(layout)
     assert "omega_ref_rad_s_by_block" not in vars(layout)
     local_supports = [
@@ -309,8 +320,12 @@ def test_ecorr_support_transitively_bridges_global_discovery_epochs():
         backend_flags=np.array(["B", "A", "A", "B"]),
         omega_ref_rad_s=100.0,
     )
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
 
     # The global epoch {0, 1} overlaps backend A's ECORR support {1, 2},
     # producing one transitive physical block {0, 1, 2}.
@@ -339,10 +354,14 @@ def test_equal_weighted_state_times_are_rejected():
         backend_flags=np.repeat("A", 3),
         omega_ref_rad_s=100.0,
     )
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
 
     with pytest.raises(ValueError, match="strictly increasing"):
-        build_timing_measurement_block_layout(dataset, adapter)
+        build_timing_measurement_block_layout(
+            dataset.to_timing_observation_view(), adapter
+        )
 
 
 def test_weighted_state_time_and_span_diagnostics_use_their_declared_clocks():
@@ -355,8 +374,12 @@ def test_weighted_state_time_and_span_diagnostics_use_their_declared_clocks():
         backend_flags=np.repeat("A", 3),
         omega_ref_rad_s=100.0,
     )
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
 
     np.testing.assert_allclose(layout.state_time_s, [0.2, 3.0])
     np.testing.assert_allclose(layout.max_state_time_span_s, [0.4, 0.0])
@@ -368,7 +391,6 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
     ssb_time = np.arange(n_rows, dtype=np.float64) * 2.1
     dataset = _dataset(
         residual_s=np.zeros(n_rows),
-        site_toa_mjd=60000.0 + np.arange(n_rows) / 86400.0,
         ssb_toa_s=ssb_time,
         state_time_s=ssb_time,
         nominal_uncertainty_s=np.full(n_rows, 1.0e-6),
@@ -376,18 +398,25 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
         backend_flags=np.repeat("A", n_rows),
         omega_ref_rad_s=100.0,
     )
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
 
     # Discovery's pinned factory transiently creates U during preprocessing,
     # but the retained adapter/layout contain only one support index per row.
     assert len(adapter.ecorr_support_rows) == n_rows
     assert sum(support.size for support in adapter.ecorr_support_rows) == n_rows
-    assert sum(
-        support.size
-        for supports in layout.ecorr_local_supports_by_block
-        for support in supports
-    ) == n_rows
+    assert (
+        sum(
+            support.size
+            for supports in layout.ecorr_local_supports_by_block
+            for support in supports
+        )
+        == n_rows
+    )
     assert not any(
         isinstance(value, np.ndarray) and value.ndim == 2
         for value in vars(adapter).values()
@@ -396,19 +425,21 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
 
 def test_blocks_equal_flat_oracle_and_padding_is_inert():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
     result = adapter.evaluate(_parameters(adapter))
     validate_discovery_measurement_covariance(adapter, result)
     flat_covariance = materialize_flat_covariance_oracle(adapter, result)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     measurement_blocks = layout.evaluate(result, n_states=3)
     layout.validate_evaluation(measurement_blocks, result)
 
     for block, rows in enumerate(layout.row_indices_by_block):
         size = rows.size
-        covariance = np.asarray(measurement_blocks.R_padded)[
-            block, :size, :size
-        ]
+        covariance = np.asarray(measurement_blocks.R_padded)[block, :size, :size]
         np.testing.assert_array_equal(
             covariance, np.asarray(flat_covariance)[np.ix_(rows, rows)]
         )
@@ -430,9 +461,13 @@ def test_blocks_equal_flat_oracle_and_padding_is_inert():
 
 def test_layout_validation_rejects_padding_to_padding_covariance():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
     result = adapter.evaluate(_parameters(adapter))
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     measurement_blocks = layout.evaluate(result, n_states=3)
     corrupted_R = np.asarray(measurement_blocks.R_padded).copy()
     corrupted_R[1, 1, 2] = 0.2
@@ -446,9 +481,13 @@ def test_layout_validation_rejects_padding_to_padding_covariance():
 
 def test_layout_validation_rejects_truncated_block_outputs():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
     result = adapter.evaluate(_parameters(adapter))
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     measurement_blocks = layout.evaluate(result, n_states=3)
     truncated = replace(
         measurement_blocks,
@@ -465,17 +504,23 @@ def test_layout_validation_rejects_truncated_block_outputs():
 def test_dataset_and_adapter_row_counts_must_match_at_layout_construction():
     dataset = _dataset()
     adapter = replace(
-        build_discovery_measurement_adapter(dataset),
+        build_discovery_measurement_adapter(dataset.to_discovery_measurement_view()),
         discovery_quantization_toa_s=np.arange(dataset.n_rows - 1),
     )
     with pytest.raises(ValueError, match="row counts differ"):
-        build_timing_measurement_block_layout(dataset, adapter)
+        build_timing_measurement_block_layout(
+            dataset.to_timing_observation_view(), adapter
+        )
 
 
 def test_sampled_measurement_parameters_remain_jax_differentiable():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     fixed = _parameters(adapter)
 
     def summed_covariance(efac):
@@ -495,8 +540,12 @@ def test_sampled_measurement_parameters_remain_jax_differentiable():
 
 def test_full_standard_kf_likelihood_is_jitted_and_differentiable():
     dataset = _dataset()
-    adapter = build_discovery_measurement_adapter(dataset)
-    layout = build_timing_measurement_block_layout(dataset, adapter)
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
     fixed = _parameters(adapter)
     n_blocks = len(layout.row_indices_by_block)
     n_states = 3
