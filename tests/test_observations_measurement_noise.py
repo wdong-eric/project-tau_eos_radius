@@ -5,7 +5,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
+from psrspin.observations import PreparedTimingData
+from psrspin.observations.measurement_noise import (
+    build_discovery_measurement_adapter,
+)
 from psrspin.observations.timing_blocks import (
     PADDED_VARIANCE_S2,
     build_timing_measurement_block_layout,
@@ -16,7 +19,6 @@ from psrspin.reference import (
     validate_discovery_measurement_covariance,
 )
 from psrspin.statespace import KalmanFilterStandard, PreparedKFInputs
-from psrspin.timing_dataset import PreparedTimingData
 
 
 def _dataset(**overrides) -> PreparedTimingData:

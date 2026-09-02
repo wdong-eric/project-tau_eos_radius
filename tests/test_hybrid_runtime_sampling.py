@@ -6,22 +6,21 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.adapters.discovery_linear_model import (
-    build_discovery_linear_model,
-)
 from psrspin.hybrid import HybridModel
-from psrspin.observations import build_timing_observation_model
-from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
-from psrspin.runtime import _run_nuts
-from psrspin.sampling import (
+from psrspin.inference import (
     load_nested_results,
     run_numpyro_model_nested,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
-from psrspin.sampling.nested import load_nested_checkpoint
+from psrspin.inference.nested import load_nested_checkpoint
+from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations.design import (
+    build_discovery_linear_model,
+)
+from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
+from psrspin.runtime import _run_nuts
 from psrspin.statespace import TwoComponentTimingModel
-from psrspin.timing_dataset import PreparedTimingData
 
 pytestmark = pytest.mark.sampler_slow
 

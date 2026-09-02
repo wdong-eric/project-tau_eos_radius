@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.sampling import run_numpyro_model_nuts
+from psrspin.inference import run_numpyro_model_nuts
 
 
 def test_run_numpyro_model_nuts_smoke():

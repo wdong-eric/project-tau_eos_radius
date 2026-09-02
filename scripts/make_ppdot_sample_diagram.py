@@ -86,7 +86,7 @@ def read_bilby_log_evidence(path: Path) -> float:
 def read_nested_log_evidence(path: Path) -> float:
     if not path.exists():
         raise FileNotFoundError(f"Missing nested results file: {path}")
-    from psrspin.sampling.nested import load_nested_results
+    from psrspin.inference.nested import load_nested_results
 
     results = load_nested_results(str(path))
     return float(results.log_Z_mean)

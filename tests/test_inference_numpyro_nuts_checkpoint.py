@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from psrspin.sampling import nuts as nuts_mod
-from psrspin.sampling import run_numpyro_model_nuts
+from psrspin.inference import nuts as nuts_mod
+from psrspin.inference import run_numpyro_model_nuts
 
 
 def test_save_nuts_checkpoint_preserves_existing_file_on_failed_pickle(

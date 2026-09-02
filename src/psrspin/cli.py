@@ -87,7 +87,8 @@ def _plot_corner(
     """Plot posterior samples from a completed run.
 
     Imports are deferred so that parser/help use does not import the plotting stack.
-    The immediate call loads the persisted posterior samples and delegates plotting to :func:`~psrspin.diagnostics.make_cornerplot`.
+    The immediate call loads the persisted posterior samples and delegates
+    plotting to :func:`~psrspin.inference.plots.make_cornerplot`.
 
     Examples
     --------
@@ -103,7 +104,7 @@ def _plot_corner(
     import matplotlib.pyplot as plt
 
     from psrspin.config import load_run_config
-    from psrspin.diagnostics import PHYSICAL_LATEX_LABELS, make_cornerplot
+    from psrspin.inference.plots import PHYSICAL_LATEX_LABELS, make_cornerplot
 
     output_path = save_to.expanduser().resolve() if save_to is not None else None
     run_dir = run_directory.expanduser().resolve()

@@ -4,7 +4,7 @@ import arviz as az
 import matplotlib.pyplot as plt
 import numpy as np
 
-from psrspin.diagnostics import make_cornerplot
+from psrspin.inference.plots import make_cornerplot
 
 
 def test_make_cornerplot_smoke(tmp_path):

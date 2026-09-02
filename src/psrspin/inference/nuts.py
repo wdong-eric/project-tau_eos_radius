@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin._io import atomic_destination
+from psrspin.io import atomic_destination
 
 
 class NUTSCheckpointMetadata(NamedTuple):

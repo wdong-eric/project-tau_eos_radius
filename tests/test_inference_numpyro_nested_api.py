@@ -7,9 +7,9 @@ import numpyro
 import numpyro.distributions as dist
 import pytest
 
-from psrspin.sampling import nested as nested_mod
-from psrspin.sampling import run_numpyro_model_nested
-from psrspin.sampling.nested import (
+from psrspin.inference import nested as nested_mod
+from psrspin.inference import run_numpyro_model_nested
+from psrspin.inference.nested import (
     draw_from_nested_results,
     load_nested_checkpoint,
     load_nested_results,

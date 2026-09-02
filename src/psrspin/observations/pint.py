@@ -2,7 +2,7 @@
 
 PINT and the PINT-specific Astropy machinery are imported lazily inside the
 loader and its private helper functions.  The resulting
-:class:`~psrspin.timing_dataset.PreparedTimingData` contains only NumPy arrays and
+:class:`~psrspin.observations.PreparedTimingData` contains only NumPy arrays and
 strings, so likelihood and sampler code neither imports nor calls PINT.
 
 This boundary evaluates the supplied timing model once; it does not fit the
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from psrspin.timing_dataset import PreparedTimingData
+from psrspin.observations.data import PreparedTimingData
 
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
 _BIPM_RE = re.compile(r"^BIPM\d{4}$")

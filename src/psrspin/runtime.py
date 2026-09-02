@@ -1,7 +1,7 @@
 """Assemble and execute the canonical single-pulsar inference runtime.
 
 Assembly accepts one repository-owned
-:class:`~psrspin.timing_dataset.PreparedTimingData`, connects pinned Discovery
+:class:`~psrspin.observations.PreparedTimingData`, connects pinned Discovery
 measurement and linear-model components to one physical state-space model, and
 creates the shared NumPyro model.  Execution is kept separate:
 :func:`run_configured_runtime` checks the pinned Discovery revision, dispatches
@@ -21,23 +21,25 @@ from pathlib import Path
 import arviz as az
 import numpy as np
 
-from psrspin._io import atomic_destination
-from psrspin.adapters.discovery_linear_model import (
-    TimingPrior,
-    build_discovery_linear_model,
-)
-from psrspin.adapters.pint import load_pint_timing_dataset
 from psrspin.config import RunConfig, resolved_config_toml
 from psrspin.hybrid import HybridModel
-from psrspin.observations import build_timing_observation_model
-from psrspin.parameters import ParameterRegistry
-from psrspin.sampling import (
+from psrspin.inference import (
     run_numpyro_model_nested,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
+from psrspin.io import atomic_destination
+from psrspin.observations import (
+    PreparedTimingData,
+    build_timing_observation_model,
+    load_pint_timing_dataset,
+)
+from psrspin.observations.design import (
+    TimingPrior,
+    build_discovery_linear_model,
+)
+from psrspin.parameters import ParameterRegistry
 from psrspin.statespace import OneComponentTimingModel, TwoComponentTimingModel
-from psrspin.timing_dataset import PreparedTimingData
 
 _DISCOVERY_REVISION = "e981c0c607f6d8563e8801f3ccf83cb14e557d12"
 _JAXNS_DLOGZ_TERMINATION_BIT = 4

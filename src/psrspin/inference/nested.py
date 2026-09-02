@@ -1,7 +1,6 @@
-import math
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, NamedTuple
 
 import arviz as az
 import jax
@@ -12,7 +11,7 @@ from numpyro.handlers import reparam, seed, trace
 from numpyro.infer import Predictive
 from numpyro.infer.util import _guess_max_plate_nesting, _validate_model, log_density
 
-from psrspin._io import atomic_destination
+from psrspin.io import atomic_destination
 
 try:
     from jaxns import Model, Prior

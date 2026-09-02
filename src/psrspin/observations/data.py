@@ -114,7 +114,7 @@ class PreparedTimingData:
     def to_discovery_fourier_view(self) -> SimpleNamespace:
         """Return a view of the timing dataset as a simple namespace with only fields
         needed for constructing the discovery Fourier design matrix, as part of the
-        :class:`~psrspin.adapters.discovery_linear_model.DiscoveryLinearModel` build.
+        :class:`~psrspin.observations.design.DiscoveryLinearModel` build.
 
         :return: A simple namespace with the following attributes:
             - name: The name of the pulsar.
@@ -134,7 +134,10 @@ class PreparedTimingData:
         )
 
     def to_discovery_det_timing_design_view(self) -> SimpleNamespace:
-        """Return a view of the timing dataset as a simple namespace with only fields needed for constructing the deterministic timing design matrix, as part of the :class:`~psrspin.adapters.discovery_linear_model.DiscoveryLinearModel` build.
+        """Return a view used to construct the deterministic timing design matrix.
+
+        This view supplies the fields required by the
+        :class:`~psrspin.observations.design.DiscoveryLinearModel` build.
 
         :return: A simple namespace with the following attributes:
             - matrix: The timing design matrix.

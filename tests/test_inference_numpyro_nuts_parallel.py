@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from psrspin.sampling import (
+from psrspin.inference import (
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )

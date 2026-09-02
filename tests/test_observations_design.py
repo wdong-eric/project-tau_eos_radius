@@ -6,13 +6,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.adapters.discovery_linear_model import (
+from psrspin.observations import PreparedTimingData
+from psrspin.observations.design import (
     TimingPrior,
     build_discovery_linear_model,
 )
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
+from psrspin.observations.measurement_noise import (
+    build_discovery_measurement_adapter,
+)
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
-from psrspin.timing_dataset import PreparedTimingData
 
 
 def _dataset(*, retain_timing: bool = True) -> PreparedTimingData:

@@ -7,7 +7,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.adapters.discovery_measurement import (
+from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementAdapter,
     DiscoveryMeasurementEvaluation,
 )

@@ -96,7 +96,7 @@ class DiscoveryMeasurementAdapter:
 
     The parameter names and ECORR row supports are established once from the
     canonical Discovery measurement view returned by
-    :meth:`~psrspin.timing_dataset.PreparedTimingData.to_discovery_measurement_view`.
+    :meth:`~psrspin.observations.PreparedTimingData.to_discovery_measurement_view`.
     Repeated evaluations vary only the diagonal and ECORR coefficient
     variances. The compact supports retain Discovery's positional row order
     without storing its dense ``N x n_epoch`` ECORR basis in the production

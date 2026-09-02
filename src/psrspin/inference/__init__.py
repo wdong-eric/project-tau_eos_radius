@@ -1,3 +1,5 @@
+"""NumPyro inference backends and posterior visualization for psrspin."""
+
 from .nested import (
     draw_from_nested_results,
     load_nested_results,

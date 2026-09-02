@@ -2,7 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.adapters.discovery_measurement import (
+from psrspin.observations import PreparedTimingData
+from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementEvaluation,
     build_discovery_measurement_adapter,
 )
@@ -14,7 +15,6 @@ from psrspin.reference import (
     materialize_flat_covariance_oracle,
     validate_discovery_measurement_covariance,
 )
-from psrspin.timing_dataset import PreparedTimingData
 
 
 def _dataset(times_s, backend_flags) -> PreparedTimingData:

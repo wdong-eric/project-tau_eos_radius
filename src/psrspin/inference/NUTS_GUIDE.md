@@ -1,7 +1,7 @@
 # NUTS Integration Guide
 
 ## What is available
-- `run_numpyro_model_nuts(...)` in `psrspin.sampling.nuts`
+- `run_numpyro_model_nuts(...)` in `psrspin.inference.nuts`
 - All NUTS runners return ArviZ `InferenceData` with:
   - `posterior` samples from NumPyro sample sites,
   - `sample_stats.lp`,

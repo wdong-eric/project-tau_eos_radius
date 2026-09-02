@@ -34,7 +34,7 @@ CONFIG.toml + PreparedTimingData
 
 ## Public contracts
 
-- `psrspin.timing_dataset.PreparedTimingData`: repository-owned timing products
+- `psrspin.observations.PreparedTimingData`: repository-owned timing products
   with ordered arrays, explicit SSB and pulse-emission clocks, units, and one
   scalar reference spin frequency. Construction validates the scientific
   contract at the prepared-data boundary.
@@ -109,7 +109,7 @@ their schema-v3 sampler-compatibility checks; the checkpoint metadata contains
 no separate run identity. Nested evidence is marked complete only when jaxns
 reports the requested `dlogZ` termination criterion.
 
-## State-space ownership
+## Package ownership
 
 - `psrspin.statespace.models`: JAX/x64 physical 2C/1C dynamics and initial
   conditions.
@@ -117,10 +117,11 @@ reports the requested `dlogZ` termination criterion.
   whitening.
 - `psrspin.statespace`: the stable facade for the complete state-space
   formulation, including its physical models and filtering operations.
-- `psrspin.observations`: the public timing-observation facade combining
-  Discovery measurement noise with timing-block geometry.
-- `psrspin.adapters`: the isolated PINT and pinned-Discovery boundaries.
-- `psrspin.sampling`: backend execution only; priors come from the registry.
+- `psrspin.observations`: canonical timing data, one-shot PINT preprocessing,
+  pinned-Discovery measurement noise and marginalized design construction, and
+  timing-block observation geometry.
+- `psrspin.inference`: NUTS and nested-sampling execution plus posterior
+  plotting; priors come from the registry.
 - `psrspin.hybrid`: the assembled model, normalized likelihood, and
   residual-space injection; it is not a native-TOA writer.
 - `psrspin.reference`: independent NumPy/SciPy three-/four-state Van Loan and

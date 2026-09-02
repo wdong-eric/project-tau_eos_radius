@@ -5,17 +5,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.adapters.discovery_linear_model import (
+from psrspin.hybrid import HybridModel
+from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations.design import (
     TimingPrior,
     build_discovery_linear_model,
 )
-from psrspin.adapters.discovery_measurement import build_discovery_measurement_adapter
-from psrspin.hybrid import HybridModel
-from psrspin.observations import build_timing_observation_model
+from psrspin.observations.measurement_noise import (
+    build_discovery_measurement_adapter,
+)
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
 from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
-from psrspin.timing_dataset import PreparedTimingData
 
 
 def _dataset() -> PreparedTimingData:
@@ -221,9 +222,7 @@ def test_hybrid_is_jittable_and_has_one_primal_scan(hybrid_case):
     jaxpr = jax.make_jaxpr(hybrid_model.log_likelihood)(parameters).jaxpr
     assert sum(equation.primitive.name == "scan" for equation in jaxpr.eqns) == 1
     assert hybrid_model._Z_KEY not in hybrid_model.parameter_names
-    assert (
-        hybrid_model._WHITENED_DESIGN_MATRIX_KEY not in hybrid_model.parameter_names
-    )
+    assert hybrid_model._WHITENED_DESIGN_MATRIX_KEY not in hybrid_model.parameter_names
 
 
 def test_flat_responses_are_padded_with_one_gather(hybrid_case):

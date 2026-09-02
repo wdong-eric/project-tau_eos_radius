@@ -1,13 +1,12 @@
 import numpy as np
 
-from psrspin.adapters.discovery_linear_model import (
+from psrspin.hybrid import HybridModel
+from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations.design import (
     TimingPrior,
     build_discovery_linear_model,
 )
-from psrspin.hybrid import HybridModel
-from psrspin.observations import build_timing_observation_model
 from psrspin.statespace import TwoComponentTimingModel
-from psrspin.timing_dataset import PreparedTimingData
 
 
 def _dataset() -> PreparedTimingData:
@@ -95,9 +94,7 @@ def test_canonical_simulator_uses_hybrid_components_and_positional_row_order():
             simulation.simulated_physical_states[block], expected
         )
 
-    for block, rows in enumerate(
-        hybrid_model.measurement_model.row_indices_by_block
-    ):
+    for block, rows in enumerate(hybrid_model.measurement_model.row_indices_by_block):
         size = rows.size
         np.testing.assert_allclose(
             simulation.physical_residual_s[rows],

@@ -2,14 +2,13 @@ import arviz as az
 import numpy as np
 import pytest
 
-from psrspin.adapters.discovery_linear_model import build_discovery_linear_model
 from psrspin.hybrid import HybridModel
-from psrspin.observations import build_timing_observation_model
+from psrspin.inference import run_numpyro_model_nuts, summarize_nuts_diagnostics
+from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations.design import build_discovery_linear_model
 from psrspin.parameters import ParameterRegistry, ParameterSpec
 from psrspin.reference import materialize_state_space_observation_moments
-from psrspin.sampling import run_numpyro_model_nuts, summarize_nuts_diagnostics
 from psrspin.statespace import TwoComponentTimingModel
-from psrspin.timing_dataset import PreparedTimingData
 
 TAU_TRUTH_S = 2.0e4
 NORMALIZED_TIMES = np.array(
