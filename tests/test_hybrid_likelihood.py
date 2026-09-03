@@ -124,7 +124,15 @@ def _dense_value(hybrid_model, linear_model, parameters):
         name: parameters[name] for name in linear_model.parameter_names
     }
     covariance = linear_model.evaluate_coefficient_covariance(linear_model_parameters)
-    return dense_hybrid_loglike(kf_inputs, design_matrix, covariance)
+    flat_design_matrix = hybrid_model.measurement_model.map_state_responses_to_design(
+        hybrid_model.physical_model.flat_state_responses
+    )
+    return dense_hybrid_loglike(
+        kf_inputs,
+        design_matrix,
+        covariance,
+        flat_design_matrix=flat_design_matrix,
+    )
 
 
 def test_observation_facade_matches_low_level_composition():
@@ -163,8 +171,26 @@ def test_observation_facade_matches_low_level_composition():
     )
 
 
-def test_hybrid_matches_dense_oracle_and_gradients(hybrid_case):
+@pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
+def test_hybrid_matches_dense_oracle_and_gradients(
+    hybrid_case, marginalize_phase_spin_spindown
+):
     hybrid_model, linear_model, observation_model, parameters = hybrid_case
+    if marginalize_phase_spin_spindown:
+        hybrid_model = HybridModel(
+            TwoComponentTimingModel(
+                observation_model.state_time_s,
+                marginalize_phase_spin_spindown=True,
+            ),
+            observation_model,
+            linear_model,
+        )
+        parameters = {
+            name: value
+            for name, value in parameters.items()
+            if name not in hybrid_model.physical_model.flat_parameter_names
+        }
+
     kf_inputs, design_matrix = hybrid_model.prepare(parameters)
     linear_model_parameters = {
         name: parameters[name] for name in linear_model.parameter_names

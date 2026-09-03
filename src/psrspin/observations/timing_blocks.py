@@ -10,13 +10,17 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.adapters.discovery_measurement import (
+from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementAdapter,
     DiscoveryMeasurementEvaluation,
     build_discovery_measurement_adapter,
 )
 from psrspin.parameters import ParameterDomain
-from psrspin.statespace._shapes import VectorSByEpoch
+from psrspin.statespace._shapes import (
+    MatrixMxDByEpoch,
+    MatrixSxDByEpoch,
+    VectorSByEpoch,
+)
 
 PADDED_VARIANCE_S2 = 1.0
 
@@ -253,6 +257,22 @@ class TimingMeasurementBlockLayout:
             * jnp.asarray(self._padded_row_mask)[..., None]
         )
 
+    def map_state_responses_to_design(
+        self, state_responses: MatrixSxDByEpoch
+    ) -> MatrixMxDByEpoch:
+        # Each observation row responds only to the phase state, so
+        # H_i = h_i (1, 0, ...) and therefore H_i S_i = h_i S_i[0, :].
+        # The inserted singleton dimensions broadcast this product over every
+        # row and response column.
+        # Here h_i is -1 / omega_ref for realized rows and zero for padding.
+        # shapes: (blocks, rows, 1) * (blocks, 1, columns) -> (blocks, rows, columns)
+        state_responses = jnp.asarray(state_responses, dtype=jnp.float64)
+        M_phase_spin_spindown = (
+            jnp.asarray(self._padded_phase_response_s_rad)[..., None]
+            * state_responses[:, None, 0, :]
+        )
+        return M_phase_spin_spindown
+
     def evaluate(
         self,
         measurement_evaluation: DiscoveryMeasurementEvaluation,
@@ -473,6 +493,11 @@ class TimingObservationModel:
         """Pack row-aligned responses into this model's padded block geometry."""
         return self._block_layout.pad_row_responses(flat_responses)
 
+    def map_state_responses_to_design(
+        self, state_responses: MatrixSxDByEpoch
+    ) -> MatrixMxDByEpoch:
+        return self._block_layout.map_state_responses_to_design(state_responses)
+
     def simulate_physical_residuals_and_measurement_noises(
         self,
         measurement_params: Mapping[str, Any],
@@ -640,10 +665,10 @@ def build_timing_observation_model(
     ----------
     timing_observation_view : SimpleNamespace
         Row-aligned timing-observation view from
-        :meth:`~psrspin.timing_dataset.PreparedTimingData.to_timing_observation_view`.
+        :meth:`~psrspin.observations.PreparedTimingData.to_timing_observation_view`.
     measurement_psr_view : SimpleNamespace
         Row-aligned Discovery measurement view from
-        :meth:`~psrspin.timing_dataset.PreparedTimingData.to_discovery_measurement_view`.
+        :meth:`~psrspin.observations.PreparedTimingData.to_discovery_measurement_view`.
 
     Returns
     -------

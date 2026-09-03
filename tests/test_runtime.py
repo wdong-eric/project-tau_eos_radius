@@ -106,6 +106,74 @@ def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     }
 
 
+def test_runtime_assembles_marginalized_physical_modes(runtime):
+    parameters = dict(runtime.config.parameters)
+    marginalized_names = {
+        "delta_phic_0",
+        "delta_omgc_0",
+        "delta_omgc_dot",
+        "delta_lag_0",
+    }
+    for name in marginalized_names:
+        parameters.pop(name)
+    config = _config(
+        input=None,
+        physical={
+            "kind": "two_component",
+            "initial_delta_lag": "stationary_marginalized",
+            "phase_spin_spindown": "improper_flat_marginalized",
+        },
+        parameters=parameters,
+    )
+
+    assembled = assemble_runtime(config, runtime.dataset)
+    physical_model = assembled.hybrid_model.physical_model
+
+    assert physical_model.marginalize_initial_delta_lag
+    assert physical_model.marginalize_phase_spin_spindown
+    assert marginalized_names.isdisjoint(assembled.hybrid_model.parameter_names)
+    assert marginalized_names.isdisjoint(assembled.registry.parameter_names)
+    assert assembled.registry.parameter_names == assembled.hybrid_model.parameter_names
+
+
+def test_runtime_assembles_one_component_flat_marginalization(runtime):
+    parameters = dict(runtime.config.parameters)
+    for name in (
+        "tau",
+        "lag",
+        "ratio",
+        "Q_xitot",
+        "p_xic",
+        "delta_phic_0",
+        "delta_omgc_0",
+        "delta_omgc_dot",
+        "delta_lag_0",
+    ):
+        parameters.pop(name)
+    parameters["Qc"] = _parameter(value=1.0e-26)
+    config = _config(
+        input=None,
+        physical={
+            "kind": "one_component",
+            "phase_spin_spindown": "improper_flat_marginalized",
+        },
+        parameters=parameters,
+    )
+
+    assembled = assemble_runtime(config, runtime.dataset)
+    physical_model = assembled.hybrid_model.physical_model
+
+    assert physical_model.N_STATES == 2
+    assert physical_model.marginalize_phase_spin_spindown
+    assert physical_model.flat_parameter_names == (
+        "delta_phic_0",
+        "delta_omgc_0",
+        "delta_omgc_dot",
+    )
+    assert assembled.hybrid_model.physical_parameter_names == ("Qc",)
+    assert assembled.registry.parameter_names == assembled.hybrid_model.parameter_names
+
+
 def test_runtime_components_are_shallow_frozen_identity_objects(runtime):
     assert tuple(field.name for field in fields(runtime)) == (
         "config",

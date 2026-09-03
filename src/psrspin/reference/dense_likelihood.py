@@ -196,9 +196,13 @@ def materialize_state_space_observation_moments(
 
 
 def dense_hybrid_loglike(
-    kf_inputs: PreparedKFInputs, design_matrix: Any, coefficient_covariance: Any
+    kf_inputs: PreparedKFInputs,
+    design_matrix: Any,
+    coefficient_covariance: Any,
+    *,
+    flat_design_matrix: Any | None = None,
 ):
-    r"""Evaluate the normalized hybrid log likelihood by dense Cholesky.
+    r"""Evaluate the dense hybrid log likelihood by dense Cholesky.
 
     This reference route forms the realized-row covariance
 
@@ -208,9 +212,30 @@ def dense_hybrid_loglike(
 
     where ``C_SS`` is produced by
     :func:`materialize_state_space_observation_moments`, ``T`` is the realized
-    part of ``design_matrix``, and ``Phi`` is ``coefficient_covariance``. It
-    then evaluates the multivariate Gaussian density of ``y - mean``. Padded
-    rows never enter the dense Cholesky or its normalization.
+    part of ``design_matrix``, and ``Phi`` is ``coefficient_covariance``.
+
+    If ``flat_design_matrix`` supplies a full-column-rank matrix ``M`` with
+    ``q`` columns, this function analytically integrates its coefficients under
+    an improper flat prior. For ``e = y - mean``, define
+
+    .. math::
+
+        A = M^{\mathsf T} C^{-1} M, \qquad
+        b = M^{\mathsf T} C^{-1} e.
+
+    The resulting log likelihood is
+
+    .. math::
+
+        -\frac{1}{2}\left[
+        e^{\mathsf T} C^{-1} e - b^{\mathsf T} A^{-1} b
+        + \log|C| + \log|A| + (n-q)\log(2\pi)
+        \right].
+
+    This value is defined relative to the Lebesgue measure of the declared flat
+    coefficient coordinates; its absolute normalization therefore contains an
+    arbitrary improper-prior constant. Padded rows never enter the dense
+    Cholesky, flat marginalization, or normalization.
 
     This deliberately expensive calculation is a numerical oracle for the
     innovation-whitened production likelihood, not a selectable production
@@ -228,11 +253,17 @@ def dense_hybrid_loglike(
         Gaussian coefficient covariance with shape
         ``(n_design_coeffs, n_design_coeffs)``. An empty ``(0, 0)``
         array selects the pure state-space case.
+    flat_design_matrix
+        Padded responses with shape
+        ``(n_epochs, max_obs_dim, n_flat_coeffs)``. The realized rows must have
+        full column rank. ``None`` selects no improper-flat coefficients.
 
     Returns
     -------
     Any
-        Scalar JAX array containing the normalized log likelihood.
+        Scalar JAX array containing the normalized Gaussian log likelihood when
+        no flat columns are supplied, or the flat-marginalized log likelihood
+        relative to the declared coefficient measure otherwise.
 
     Examples
     --------
@@ -255,6 +286,18 @@ def dense_hybrid_loglike(
     ... )
     >>> round(float(value), 6)
     -1.837877
+
+    Marginalizing a common offset under a unit-density flat prior gives a value
+    defined relative to that offset coordinate:
+
+    >>> flat_value = dense_hybrid_loglike(
+    ...     toy,
+    ...     jnp.empty((2, 1, 0)),
+    ...     jnp.empty((0, 0)),
+    ...     flat_design_matrix=jnp.ones((2, 1, 1)),
+    ... )
+    >>> round(float(flat_value), 6)
+    -1.265512
     """
     design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
     coefficient_covariance = jnp.asarray(coefficient_covariance, dtype=jnp.float64)
@@ -271,22 +314,57 @@ def dense_hybrid_loglike(
             "coefficient_covariance must have shape "
             f"({n_design_coeffs}, {n_design_coeffs})"
         )
+    if flat_design_matrix is None:
+        flat_design_matrix = jnp.empty((*kf_inputs.y.shape, 0), dtype=jnp.float64)
+    else:
+        flat_design_matrix = jnp.asarray(flat_design_matrix, dtype=jnp.float64)
+    if (
+        flat_design_matrix.ndim != 3
+        or flat_design_matrix.shape[:2] != kf_inputs.y.shape
+    ):
+        raise ValueError(
+            "flat_design_matrix must have shape (n_epochs, max_obs_dim, n_flat_coeffs)"
+        )
 
     indices = jnp.asarray(_realized_flat_indices(kf_inputs))
     moments = materialize_state_space_observation_moments(kf_inputs)
     residual = jnp.asarray(kf_inputs.y, dtype=jnp.float64).reshape(-1)[indices]
     residual = residual - moments.mean
     n_padded = design_matrix.shape[0] * design_matrix.shape[1]
-    realized_design_matrix = design_matrix.reshape((n_padded, n_design_coeffs))[
-        indices
-    ]
+    realized_design_matrix = design_matrix.reshape((n_padded, n_design_coeffs))[indices]
     covariance = (
         moments.covariance
         + realized_design_matrix @ coefficient_covariance @ realized_design_matrix.T
     )
 
+    n_flat = flat_design_matrix.shape[-1]
+    realized_flat_design = flat_design_matrix.reshape((n_padded, n_flat))[indices]
+
     chol = jnp.linalg.cholesky(covariance)
-    whitened = jsp.linalg.solve_triangular(chol, residual, lower=True)
     logdet = 2.0 * jnp.sum(jnp.log(jnp.diag(chol)))
-    normalizer = residual.size * jnp.log(2.0 * jnp.pi)
-    return -0.5 * (whitened @ whitened + logdet + normalizer)
+
+    whitened_r = jsp.linalg.solve_triangular(chol, residual, lower=True)
+    if n_flat == 0:
+        quadratic = whitened_r @ whitened_r
+        logdet_flat = 0.0
+    else:
+        whitened_flat_design = jsp.linalg.solve_triangular(
+            chol, realized_flat_design, lower=True
+        )
+        # equilibrate the polynomial columns
+        scales = jnp.linalg.norm(whitened_flat_design, axis=0)
+        whitened_flat_design_scaled = whitened_flat_design / scales
+        scaled_flat_chol = jnp.linalg.cholesky(
+            whitened_flat_design_scaled.T @ whitened_flat_design_scaled
+        )
+        normal_projection = jsp.linalg.solve_triangular(
+            scaled_flat_chol, whitened_flat_design_scaled.T @ whitened_r, lower=True
+        )
+        quadratic = whitened_r @ whitened_r - normal_projection @ normal_projection
+        # Recover log|D^T D| after the column scaling.
+        logdet_flat = 2.0 * jnp.sum(jnp.log(scales)) + 2.0 * jnp.sum(
+            jnp.log(jnp.diag(scaled_flat_chol))
+        )
+    normalizer = (residual.size - n_flat) * jnp.log(2.0 * jnp.pi)
+
+    return -0.5 * (quadratic + logdet + logdet_flat + normalizer)

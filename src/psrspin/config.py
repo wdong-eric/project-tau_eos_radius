@@ -27,6 +27,8 @@ _MAX_SEED = 2**63 - 2
 
 
 class _StrictModel(BaseModel):
+    """Base class for all configuration models, with frozen instances, no NaN/Inf and no extra fields allowed."""
+
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -62,8 +64,42 @@ class MeasurementConfig(_StrictModel):
     ecorr_convention: Literal["enterprise_false_singletons"]
 
 
-class PhysicalConfig(_StrictModel):
-    kind: Literal["two_component", "one_component"]
+class TwoComponentPhysicalConfig(_StrictModel):
+    """If either `initial_delta_lag` or `phase_spin_spindown` is omitted, the default is to declare them as an explicit parameters."""
+
+    kind: Literal["two_component"]
+    initial_delta_lag: Literal["stationary_marginalized", "explicit_parameter"] = (
+        "explicit_parameter"
+    )
+    phase_spin_spindown: Literal[
+        "improper_flat_marginalized", "explicit_parameters"
+    ] = "explicit_parameters"
+
+    @property
+    def marginalize_initial_delta_lag(self) -> bool:
+        return self.initial_delta_lag == "stationary_marginalized"
+
+    @property
+    def marginalize_phase_spin_spindown(self) -> bool:
+        return self.phase_spin_spindown == "improper_flat_marginalized"
+
+
+class OneComponentPhysicalConfig(_StrictModel):
+    """If `phase_spin_spindown` is omitted, the default is to declare them as explicit parameters."""
+
+    kind: Literal["one_component"]
+    phase_spin_spindown: Literal[
+        "improper_flat_marginalized", "explicit_parameters"
+    ] = "explicit_parameters"
+
+    @property
+    def marginalize_phase_spin_spindown(self) -> bool:
+        return self.phase_spin_spindown == "improper_flat_marginalized"
+
+
+PhysicalConfig = Annotated[
+    TwoComponentPhysicalConfig | OneComponentPhysicalConfig, Field(discriminator="kind")
+]
 
 
 class TimingPriorConfig(_StrictModel):
@@ -205,6 +241,32 @@ class RunConfig(_StrictModel):
             raise ValueError(f"invalid public parameter names: {invalid}")
         return value
 
+    @model_validator(mode="after")
+    def validate_physical_parameter_consistency(self):
+        declared = set(self.parameters)
+        required = set()
+        marginalized = set()
+
+        phase_spin_spindown = {"delta_phic_0", "delta_omgc_0", "delta_omgc_dot"}
+        if self.physical.marginalize_phase_spin_spindown:
+            marginalized.update(phase_spin_spindown)
+        else:
+            required.update(phase_spin_spindown)
+
+        if self.physical.kind == "two_component":
+            if self.physical.marginalize_initial_delta_lag:
+                marginalized.add("delta_lag_0")
+            else:
+                required.add("delta_lag_0")
+
+        missing_explicit = required - declared
+        declared_marginalized = marginalized & declared
+        if missing_explicit or declared_marginalized:
+            raise ValueError(
+                f"physical parameter declarations do not match [physical]: missing explicit parameters={sorted(missing_explicit)}, declared marginalized parameters={sorted(declared_marginalized)}"
+            )
+        return self
+
     def parameter_specifications(self) -> dict[str, ParameterSpec]:
         return {
             name: declaration.to_specification()
@@ -252,11 +314,13 @@ __all__ = [
     "LogUniformParameterConfig",
     "MeasurementConfig",
     "NUTSSamplerConfig",
+    "OneComponentPhysicalConfig",
     "OutputConfig",
     "PhysicalConfig",
     "PintInputConfig",
     "RunConfig",
     "TimingPriorConfig",
+    "TwoComponentPhysicalConfig",
     "UniformParameterConfig",
     "load_run_config",
     "resolved_config_toml",

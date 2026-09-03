@@ -461,6 +461,41 @@ def test_blocks_equal_flat_oracle_and_padding_is_inert():
     )
 
 
+def test_state_responses_map_through_phase_observation_with_inert_padding():
+    dataset = _dataset()
+    adapter = build_discovery_measurement_adapter(
+        dataset.to_discovery_measurement_view()
+    )
+    layout = build_timing_measurement_block_layout(
+        dataset.to_timing_observation_view(), adapter
+    )
+    measurement_blocks = layout.evaluate(
+        adapter.evaluate(_parameters(adapter)), n_states=3
+    )
+
+    phase_responses = np.array([[1.0, 10.0], [2.0, 20.0], [3.0, 30.0]])
+    state_responses = np.full((3, 3, 2), 1.0e6)
+    state_responses[:, 0, :] = phase_responses
+
+    design = np.asarray(layout.map_state_responses_to_design(state_responses))
+    expected = np.einsum(
+        "bms,bsd->bmd",
+        np.asarray(measurement_blocks.H_padded),
+        state_responses,
+    )
+
+    np.testing.assert_allclose(design, expected)
+    for block, rows in enumerate(layout.row_indices_by_block):
+        size = rows.size
+        expected_realized = np.broadcast_to(
+            -phase_responses[block] / dataset.omega_ref_rad_s,
+            (size, phase_responses.shape[1]),
+        )
+        np.testing.assert_allclose(design[block, :size], expected_realized)
+        assert np.all(design[block, :size] < 0.0)
+        np.testing.assert_array_equal(design[block, size:], 0.0)
+
+
 def test_layout_validation_rejects_padding_to_padding_covariance():
     dataset = _dataset()
     adapter = build_discovery_measurement_adapter(

@@ -6,10 +6,12 @@ from typing import ClassVar, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
+from typing_extensions import override
 
 from psrspin.parameters import ParameterDomain
 
 from .._shapes import (
+    MatrixSxDByEpoch,
     MatrixSxS,
     MatrixSxSByTransition,
     Scalar,
@@ -31,18 +33,20 @@ class DynamicsElements(NamedTuple):
 
 
 class _TimingModelBase(ABC):
-    PARAMETER_KEYS: frozenset[str]
-    REQUIRED_FIXED_PARAMETER_KEYS: frozenset[str] = frozenset()
-    N_STATES: int
+    PHASE_SPIN_SPINDOWN_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"delta_phic_0", "delta_omgc_0", "delta_omgc_dot"}
+    )
+    N_STATES: ClassVar[int]
 
-    def __init__(self, state_times_s: ScalarByEpoch):
+    def __init__(
+        self,
+        state_times_s: ScalarByEpoch,
+        *,
+        marginalize_phase_spin_spindown: bool = False,
+    ):
         times = np.asarray(state_times_s, dtype=np.float64)
-        if times.ndim != 1 or times.size < 2:
-            raise ValueError(
-                "state_times_s must be a 1D array with at least two epochs"
-            )
-        if not np.all(np.isfinite(times)):
-            raise ValueError("state_times_s must be finite")
+        if times.ndim != 1:
+            raise ValueError("state_times_s must be a 1D array")
         dts = np.diff(times)
         if np.any(dts <= 0.0):
             raise ValueError("state_times_s must be strictly increasing")
@@ -50,21 +54,45 @@ class _TimingModelBase(ABC):
         self.state_times_s: ScalarByEpoch = jnp.asarray(times, dtype=jnp.float64)
         self.dts: ScalarByTransition = jnp.asarray(dts, dtype=jnp.float64)
 
+        self.marginalize_phase_spin_spindown: bool = marginalize_phase_spin_spindown
+        if self.marginalize_phase_spin_spindown:
+            elapsed = self.state_times_s - self.state_times_s[0]
+            self.phase_rows = jnp.stack(
+                [jnp.ones_like(elapsed), elapsed, 0.5 * elapsed**2], axis=-1
+            )
+            self.frequency_rows = jnp.stack(
+                [jnp.zeros_like(elapsed), jnp.ones_like(elapsed), elapsed], axis=-1
+            )
+
+    @property
+    def n_epochs(self) -> int:
+        return self.state_times_s.size
+
+    @property
+    @abstractmethod
+    def parameter_keys(self) -> frozenset[str]:
+        """Return the exact physical parameters consumed in this mode."""
+
+    @property
+    def required_fixed_parameter_keys(self) -> frozenset[str]:
+        """Return structurally unidentifiable explicit parameters."""
+        return frozenset()
+
+    @property
+    def flat_parameter_names(self) -> tuple[str, ...]:
+        """Return parameters marginalized under improper flat prior."""
+        if self.marginalize_phase_spin_spindown:
+            return ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot")
+        return ()
+
     def prepare_dynamics(self, params: Mapping[str, Scalar]) -> DynamicsElements:
         """Return ``F, Q, B, x0, P0`` for one physical parameter point."""
-        F, Q, B, x0, P0 = self._make_dynamics_and_initial_state(params)
-        return DynamicsElements(F, Q, B, x0, P0)
+        return self._make_dynamics_and_initial_state(params)
 
     @abstractmethod
     def _make_dynamics_and_initial_state(
         self, params: Mapping[str, Scalar]
-    ) -> tuple[
-        MatrixSxSByTransition,
-        MatrixSxSByTransition,
-        VectorSByTransition,
-        VectorS,
-        MatrixSxS,
-    ]:
+    ) -> DynamicsElements:
         """Construct transitions, process covariance, drive, and initial state."""
 
     def simulate(
@@ -73,15 +101,14 @@ class _TimingModelBase(ABC):
         """Simulate the physical model for one parameter point."""
         F, Q, B, x0, P0 = self.prepare_dynamics(params)
 
-        n_epochs: int = self.state_times_s.size
-        physical_states = np.empty((n_epochs, self.N_STATES), dtype=np.float64)
+        physical_states = np.empty((self.n_epochs, self.N_STATES), dtype=np.float64)
         if np.array_equal(P0, np.zeros_like(P0)):
             physical_states[0] = x0
         else:
             physical_states[0] = rng.multivariate_normal(
                 mean=x0, cov=P0, check_valid="raise"
             )
-        for block in range(1, n_epochs):
+        for block in range(1, self.n_epochs):
             process_noise = rng.multivariate_normal(
                 mean=np.zeros(self.N_STATES, dtype=np.float64),
                 cov=Q[block - 1],
@@ -96,8 +123,8 @@ class _TimingModelBase(ABC):
 class TwoComponentTimingModel(_TimingModelBase):
     """Reduced physical model with state ``(delta_phi_c, delta_omega_c, delta_omega_s)``."""
 
-    N_STATES = 3
-    PARAMETER_KEYS = frozenset(
+    N_STATES: ClassVar[int] = 3
+    _PARAMETER_KEYS: ClassVar[frozenset[str]] = frozenset(
         {
             "tau",
             "ratio",
@@ -116,60 +143,134 @@ class TwoComponentTimingModel(_TimingModelBase):
         "Q_xitot": ParameterDomain(low=0.0),
         "p_xic": ParameterDomain(low=0.0, high=1.0),
     }
-    # Scalar crust-phase data are invariant to the equilibrium lag.
-    # Retain it only to locate the hidden superfluid-frequency coordinate.
-    # In practice, it can be fixed to any value, e.g., 0.0, and not sampled.
-    REQUIRED_FIXED_PARAMETER_KEYS = frozenset({"lag"})
 
+    def __init__(
+        self,
+        state_times_s: ScalarByEpoch,
+        *,
+        marginalize_phase_spin_spindown: bool = False,
+        marginalize_initial_delta_lag: bool = False,
+    ):
+        super().__init__(
+            state_times_s,
+            marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+        )
+        self.marginalize_initial_delta_lag: bool = marginalize_initial_delta_lag
+
+    @property
+    @override
+    def parameter_keys(self) -> frozenset[str]:
+        keys = self._PARAMETER_KEYS
+        if self.marginalize_phase_spin_spindown:
+            keys = keys - self.PHASE_SPIN_SPINDOWN_KEYS
+        if self.marginalize_initial_delta_lag:
+            keys = keys - {"delta_lag_0"}
+        return keys
+
+    @property
+    @override
+    def required_fixed_parameter_keys(self) -> frozenset[str]:
+        """
+        In the two-component model, the fixed parameter is the equilibrium `lag`.
+        Because the scalar crust-phase data cannot identify the equilibrium lag.
+        It is retained only to locate the hidden superfluid-frequency coordinate.
+        In practice, it can be fixed to any value, e.g., 0.0.
+        """
+        return frozenset({"lag"})
+
+    @property
+    def flat_state_responses(self) -> MatrixSxDByEpoch:
+        if self.marginalize_phase_spin_spindown:
+            return jnp.stack(
+                [self.phase_rows, self.frequency_rows, self.frequency_rows], axis=1
+            )
+        return jnp.empty((self.n_epochs, self.N_STATES, 0), dtype=jnp.float64)
+
+    @override
     def _make_dynamics_and_initial_state(
         self, params: Mapping[str, Scalar]
-    ) -> tuple[
-        MatrixSxSByTransition,
-        MatrixSxSByTransition,
-        VectorSByTransition,
-        VectorS,
-        MatrixSxS,
-    ]:
+    ) -> DynamicsElements:
+        if self.marginalize_phase_spin_spindown:
+            delta_phic_0 = 0.0
+            delta_omgc_0 = 0.0
+            delta_omgc_dot = 0.0
+        else:
+            delta_phic_0 = params["delta_phic_0"]
+            delta_omgc_0 = params["delta_omgc_0"]
+            delta_omgc_dot = params["delta_omgc_dot"]
+
+        if self.marginalize_initial_delta_lag:
+            delta_lag_0 = 0.0
+            _rqp = two_component.TwoComponentParamSet(
+                ratio=params["ratio"],
+                Q_xitot=params["Q_xitot"],
+                p_xic=params["p_xic"],
+            )
+            lag_variance = two_component.stationary_lag_variance(
+                _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
+            )
+        else:
+            delta_lag_0 = params["delta_lag_0"]
+            lag_variance = 0.0
+
         F, Q, B = two_component.make_KFmats_FQB_2C_xi3(
             dts=self.dts,
             tau=params["tau"],
             lag=params["lag"],
-            omgc_dot=params["delta_omgc_dot"],
+            omgc_dot=delta_omgc_dot,
             ratio=params["ratio"],
             Q_xitot=params["Q_xitot"],
             p_xic=params["p_xic"],
         )
         x0, P0 = two_component.make_initial_state_2C_xi3(
-            params["delta_phic_0"],
-            params["delta_omgc_0"],
+            delta_phic_0,
+            delta_omgc_0,
             params["lag"],
-            params["delta_lag_0"],
+            delta_lag_0,
+            lag_variance=lag_variance,
         )
-        return F, Q, B, x0, P0
+        return DynamicsElements(F, Q, B, x0, P0)
 
 
 class OneComponentTimingModel(_TimingModelBase):
     """One-component physical model; ``Qc=0`` is deterministic."""
 
-    N_STATES = 2
-    PARAMETER_KEYS = frozenset({"Qc", "delta_phic_0", "delta_omgc_0", "delta_omgc_dot"})
+    N_STATES: ClassVar[int] = 2
+    _PARAMETER_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"Qc", "delta_phic_0", "delta_omgc_0", "delta_omgc_dot"}
+    )
     PARAMETER_DOMAINS: ClassVar[Mapping[str, ParameterDomain]] = {
         "Qc": ParameterDomain(low=0.0)
     }
 
+    @property
+    @override
+    def parameter_keys(self) -> frozenset[str]:
+        if self.marginalize_phase_spin_spindown:
+            return self._PARAMETER_KEYS - self.PHASE_SPIN_SPINDOWN_KEYS
+        return self._PARAMETER_KEYS
+
+    @property
+    def flat_state_responses(self) -> MatrixSxDByEpoch:
+        if self.marginalize_phase_spin_spindown:
+            return jnp.stack([self.phase_rows, self.frequency_rows], axis=1)
+        return jnp.empty((self.n_epochs, self.N_STATES, 0), dtype=jnp.float64)
+
+    @override
     def _make_dynamics_and_initial_state(
         self, params: Mapping[str, Scalar]
-    ) -> tuple[
-        MatrixSxSByTransition,
-        MatrixSxSByTransition,
-        VectorSByTransition,
-        VectorS,
-        MatrixSxS,
-    ]:
+    ) -> DynamicsElements:
+        if self.marginalize_phase_spin_spindown:
+            delta_phic_0 = 0.0
+            delta_omgc_0 = 0.0
+            delta_omgc_dot = 0.0
+        else:
+            delta_phic_0 = params["delta_phic_0"]
+            delta_omgc_0 = params["delta_omgc_0"]
+            delta_omgc_dot = params["delta_omgc_dot"]
+
         F, Q, B = one_component.make_KFmats_FQB_1C_STRN(
-            dts=self.dts, delta_omgc_dot=params["delta_omgc_dot"], Qc=params["Qc"]
+            dts=self.dts, delta_omgc_dot=delta_omgc_dot, Qc=params["Qc"]
         )
-        x0, P0 = one_component.make_initial_state_1C_timing(
-            params["delta_phic_0"], params["delta_omgc_0"]
-        )
-        return F, Q, B, x0, P0
+        x0, P0 = one_component.make_initial_state_1C_timing(delta_phic_0, delta_omgc_0)
+        return DynamicsElements(F, Q, B, x0, P0)

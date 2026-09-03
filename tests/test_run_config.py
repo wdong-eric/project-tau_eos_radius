@@ -37,6 +37,22 @@ kind = "log_uniform"
 low = 1.0
 high = 100.0
 
+[parameters.delta_phic_0]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_0]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_dot]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_lag_0]
+kind = "fixed"
+value = 0.0
+
 [parameters.{parameter}]
 kind = "fixed"
 value = 1.0
@@ -131,6 +147,39 @@ def test_schema_rejects_legacy_fourier_component_count_names():
     locations = {item["loc"] for item in error.value.errors()}
     assert ("linear_components", "n_dm_fourier_modes") in locations
     assert ("linear_components", "dm_fourier_components") in locations
+
+
+@pytest.mark.parametrize(
+    ("physical_update", "removed_parameters", "message"),
+    (
+        ({}, ("delta_lag_0",), "missing explicit parameters=.*delta_lag_0"),
+        (
+            {"initial_delta_lag": "stationary_marginalized"},
+            (),
+            "declared marginalized parameters=.*delta_lag_0",
+        ),
+        (
+            {},
+            ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot"),
+            "missing explicit parameters=.*delta_omgc_0.*delta_omgc_dot.*delta_phic_0",
+        ),
+        (
+            {"phase_spin_spindown": "improper_flat_marginalized"},
+            (),
+            "declared marginalized parameters=.*delta_omgc_0.*delta_omgc_dot.*delta_phic_0",
+        ),
+    ),
+)
+def test_physical_modes_require_explicit_and_forbid_marginalized_parameters(
+    physical_update, removed_parameters, message
+):
+    payload = __import__("tomllib").loads(_toml())
+    payload["physical"].update(physical_update)
+    for name in removed_parameters:
+        payload["parameters"].pop(name)
+
+    with pytest.raises(ValidationError, match=message):
+        RunConfig.model_validate(payload)
 
 
 @pytest.mark.parametrize(

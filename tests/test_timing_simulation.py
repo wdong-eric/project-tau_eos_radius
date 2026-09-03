@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from psrspin.hybrid import HybridModel
 from psrspin.observations import PreparedTimingData, build_timing_observation_model
@@ -135,3 +136,22 @@ def test_canonical_simulator_is_seed_reproducible():
     ):
         np.testing.assert_array_equal(getattr(first, name), getattr(replay, name))
     assert not np.array_equal(first.residual_s, other.residual_s)
+
+
+def test_canonical_simulator_rejects_improper_flat_physical_parameters():
+    explicit_model, parameters = _hybrid_model_and_parameters()
+    flat_model = HybridModel(
+        TwoComponentTimingModel(
+            explicit_model.measurement_model.state_time_s,
+            marginalize_phase_spin_spindown=True,
+        ),
+        explicit_model.measurement_model,
+        explicit_model.linear_design_model,
+    )
+    flat_parameters = {name: parameters[name] for name in flat_model.parameter_names}
+
+    with pytest.raises(
+        ValueError,
+        match=r"improper-flat.*delta_phic_0.*delta_omgc_0.*delta_omgc_dot",
+    ):
+        flat_model.simulate_hybrid_residuals(flat_parameters, seed=314)

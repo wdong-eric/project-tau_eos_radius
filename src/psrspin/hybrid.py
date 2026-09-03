@@ -1,11 +1,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypeAlias
 
 import jax.numpy as jnp
 import numpy as np
+from jaxtyping import ArrayLike, Float
 
-from psrspin.adapters.discovery_linear_model import DiscoveryLinearModel
 from psrspin.observations import TimingObservationModel
+from psrspin.observations.design import DiscoveryLinearModel
 from psrspin.statespace import (
     OneComponentTimingModel,
     PreparedKFInputs,
@@ -13,6 +15,10 @@ from psrspin.statespace import (
     innovation_whiten,
 )
 from psrspin.statespace._shapes import Scalar, VectorD, VectorSByEpoch
+
+WhitenedResiduals: TypeAlias = Float[ArrayLike, "n_padded"]  # noqa: F821
+WhitenedProperDesign: TypeAlias = Float[ArrayLike, "n_padded n_proper_design_coeffs"]
+WhitenedFlatDesign: TypeAlias = Float[ArrayLike, "n_padded n_flat_design_coeffs"]
 
 
 @dataclass
@@ -67,7 +73,7 @@ class HybridModel:
         self.measurement_model: TimingObservationModel = measurement_model
         self.linear_design_model: DiscoveryLinearModel = linear_design_model
 
-        self.physical_parameter_names = tuple(sorted(physical_model.PARAMETER_KEYS))
+        self.physical_parameter_names = tuple(sorted(physical_model.parameter_keys))
         self.measurement_parameter_names = tuple(measurement_model.parameter_names)
         self.linear_design_parameter_names = tuple(linear_design_model.parameter_names)
         self.parameter_names = (
@@ -81,7 +87,7 @@ class HybridModel:
             **measurement_model.parameter_domains,
         }
         self.required_fixed_parameter_names = tuple(
-            sorted(physical_model.REQUIRED_FIXED_PARAMETER_KEYS)
+            sorted(physical_model.required_fixed_parameter_keys)
         )
 
         if len(self.parameter_names) != len(set(self.parameter_names)):
@@ -107,6 +113,10 @@ class HybridModel:
         n_padded = len(measurement_model.row_indices_by_block) * max(
             rows.size for rows in measurement_model.row_indices_by_block
         )
+        # _flat_design_mat is parameter-independent
+        self._flat_design_mat = measurement_model.map_state_responses_to_design(
+            physical_model.flat_state_responses
+        )
         self._kernel_product = linear_design_model.make_whitened_kernel_product(
             residual_key=self._Z_KEY,
             design_matrix_key=self._WHITENED_DESIGN_MATRIX_KEY,
@@ -114,20 +124,40 @@ class HybridModel:
         )
 
     def log_likelihood(self, parameters: Mapping[str, Scalar]):
-        kf_inputs, design_matrix = self.prepare(parameters)
-        z, whitened_design_matrix, ss_logdet = innovation_whiten(
-            kf_inputs, design_matrix
+        kf_inputs, proper_design = self.prepare(parameters)
+        combined_design = jnp.concatenate(
+            [proper_design, self._flat_design_mat], axis=-1
         )
+        z, whitened_design_mat, ss_logdet = innovation_whiten(
+            kf_inputs, combined_design
+        )
+        z = z.reshape(-1)  # flatten to 1D for kernel product
+        whitened_design_mat = whitened_design_mat.reshape(
+            (z.shape[0], whitened_design_mat.shape[-1])
+        )  # flatten to 2D for kernel product
+
+        # separate whitened design matrix into proper prior and flat prior components
+        n_proper = self.linear_design_model.n_design_coeffs
+        whitened_proper_design = whitened_design_mat[:, :n_proper]
+        whitened_flat_design = whitened_design_mat[:, n_proper:]
+        z_perp, proper_design_perp, logdet_flat = _project_improper_flat(
+            z, whitened_proper_design, whitened_flat_design
+        )
+
+        n_flat = whitened_flat_design.shape[1]
         n_realized = jnp.sum(jnp.asarray(kf_inputs.obs_dim_by_epoch, dtype=jnp.float64))
-        normalization = ss_logdet + n_realized * jnp.log(2.0 * jnp.pi)
+        normalization = (
+            ss_logdet
+            + 2.0 * logdet_flat
+            + (n_realized - n_flat) * jnp.log(2.0 * jnp.pi)
+        )
+
         if self._kernel_product is None:
-            return -0.5 * (jnp.sum(z**2) + normalization)
+            return -0.5 * (jnp.sum(z_perp**2) + normalization)
         woodbury_inputs = {
             **{name: parameters[name] for name in self.linear_design_parameter_names},
-            self._Z_KEY: z.reshape(-1),
-            self._WHITENED_DESIGN_MATRIX_KEY: whitened_design_matrix.reshape(
-                (-1, self.linear_design_model.n_design_coeffs)
-            ),
+            self._Z_KEY: z_perp,
+            self._WHITENED_DESIGN_MATRIX_KEY: proper_design_perp,
         }
         return self._kernel_product(woodbury_inputs) - 0.5 * normalization
 
@@ -161,13 +191,6 @@ class HybridModel:
         """
         Partition the parameters into physical model parameters, measurement model parameters,
         and linear design model parameters.
-
-        Args:
-            parameters (Mapping[str, Scalar]): The full set of parameters.
-
-        Returns:
-            tuple: A tuple containing three mappings for physical model parameters,
-                   measurement model parameters, and linear design model parameters.
         """
         if (actual := set(parameters)) != (expected := set(self.parameter_names)):
             raise ValueError(
@@ -188,6 +211,11 @@ class HybridModel:
         Returns:
             SimulationResult: The result of the simulation containing the simulated residuals and other relevant information.
         """
+        if flat_names := self.physical_model.flat_parameter_names:
+            raise ValueError(
+                f"cannot simulate hybrid residuals with improper-flat physical parameters: {flat_names}; set them to `explicit_parameters`"
+            )
+
         rng = np.random.default_rng(int(seed))
         physical_params, measurement_params, linear_design_params = (
             self._partition_parameters(parameters)
@@ -234,3 +262,26 @@ class HybridModel:
             simulated_physical_states=simulated_physical_states,
             latent_coefficients=simulated_design_coeffs,
         )
+
+
+def _project_improper_flat(
+    residuals: WhitenedResiduals,
+    proper_design: WhitenedProperDesign,
+    flat_design: WhitenedFlatDesign,
+) -> tuple[WhitenedResiduals, WhitenedProperDesign, Scalar]:
+    """Project flat-prior columns out of whitened residuals and proper columns."""
+    n_flat = flat_design.shape[1]
+    if n_flat == 0:
+        return residuals, proper_design, 0.0
+
+    scales = jnp.linalg.norm(flat_design, axis=0)
+    scaled_flat_design = flat_design / scales
+    Q_flat, scaled_R_flat = jnp.linalg.qr(scaled_flat_design, mode="reduced")
+
+    z_perp = residuals - Q_flat @ (Q_flat.T @ residuals)
+    T_perp = proper_design - Q_flat @ (Q_flat.T @ proper_design)
+    # R is upper triangular
+    logdet_flat = jnp.sum(jnp.log(scales)) + jnp.sum(
+        jnp.log(jnp.abs(jnp.diag(scaled_R_flat)))
+    )
+    return z_perp, T_perp, logdet_flat

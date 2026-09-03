@@ -105,21 +105,32 @@ def make_KFmats_FQB_2C_xi3(
 
 
 def make_initial_state_2C_xi3(
-    phic_0: Scalar, omgc_0: Scalar, lag: Scalar, delta_lag_0: Scalar
+    phic_0: Scalar,
+    omgc_0: Scalar,
+    lag: Scalar,
+    delta_lag_0: Scalar,
+    *,
+    lag_variance: Scalar = 0.0,
 ) -> tuple[VectorS, MatrixSxS]:
     """Condition the reduced state at the first pulse-emission epoch."""
     phic_0 = jnp.asarray(phic_0, dtype=dtype)
     omgc_0 = jnp.asarray(omgc_0, dtype=dtype)
     lag = jnp.asarray(lag, dtype=dtype)
     delta_lag_0 = jnp.asarray(delta_lag_0, dtype=dtype)
-    x0 = jnp.stack(
-        [
-            phic_0,
-            omgc_0,
-            omgc_0 - lag + delta_lag_0,
-        ]
-    )
-    return x0, jnp.zeros((3, 3), dtype=dtype)
+    lag_variance = jnp.asarray(lag_variance, dtype=dtype)
+
+    x0 = jnp.stack([phic_0, omgc_0, omgc_0 - lag + delta_lag_0])
+    P0 = jnp.zeros((3, 3), dtype=dtype).at[2, 2].set(lag_variance)
+    return x0, P0
+
+
+def stationary_lag_variance(
+    Q_xic: Scalar, Q_xis: Scalar, tau: Scalar, x_c: Scalar, x_s: Scalar
+) -> Scalar:
+    """Compute the stationary covariance of the lag state."""
+    Qc = Q_xic / x_c**2
+    Qs = Q_xis / x_s**2
+    return (Qc + Qs) * tau / 2.0  # xi_c / x_c - xi_s / x_s
 
 
 def _construct_2C_transit_F3(

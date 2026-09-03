@@ -57,15 +57,19 @@ CONFIG.toml + PreparedTimingData
   measurement terms, and marginalized linear components in dataset array order.
 
 The physical two-component state is
-`(delta_phic, delta_omgc, delta_omgs)`. Its public parameters are `tau`, `lag`,
-`delta_omgc_dot`, `ratio`, `Q_xitot`, `p_xic`, `delta_phic_0`,
-`delta_omgc_0`, and `delta_lag_0`. Discovery parameter names are retained
-exactly as produced by its pinned factories. Here `lag` is the equilibrium lag:
-phase-only data are exactly invariant to it, so schema-v1 inference requires it
-to be fixed. It remains in the dynamics only to locate the hidden
-superfluid-frequency coordinate. In the deterministic `Q_xitot=0` limit,
-`ratio` must also be fixed when recovering `delta_lag_0`, because the crust mean
-identifies only their product `x_s * delta_lag_0`.
+`(delta_phic, delta_omgc, delta_omgs)`. Its always-explicit public parameters
+are `tau`, `lag`, `ratio`, `Q_xitot`, and `p_xic`. The
+`phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
+`delta_omgc_dot` as explicit parameters or integrates their physical response
+columns under an improper flat prior after KF whitening. The two-component-only
+`initial_delta_lag` mode either retains `delta_lag_0` explicitly or incorporates
+its stationary Gaussian variance into `P0`. Discovery parameter names are
+retained exactly as produced by its pinned factories. Here `lag` is the
+equilibrium lag: phase-only data are exactly invariant to it, so schema-v1
+inference requires it to be fixed. It remains in the dynamics only to locate
+the hidden superfluid-frequency coordinate. In the deterministic `Q_xitot=0` limit,
+`ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
+the crust mean identifies only their product `x_s * delta_lag_0`.
 
 ## Command and artifacts
 

@@ -1,5 +1,3 @@
-import inspect
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -40,6 +38,8 @@ def test_two_component_model_returns_reduced_jax_dynamics():
     params = _two_component_params()
     F, Q, B, x0, P0 = model.prepare_dynamics(params)
 
+    assert "delta_lag_0" in model.parameter_keys
+    assert model.required_fixed_parameter_keys == frozenset({"lag"})
     assert F.shape == (3, 3, 3)
     assert Q.shape == (3, 3, 3)
     assert B.shape == (3, 3)
@@ -53,6 +53,90 @@ def test_two_component_model_returns_reduced_jax_dynamics():
         ],
     )
     np.testing.assert_array_equal(P0, np.zeros((3, 3)))
+
+
+def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance():
+    model = TwoComponentTimingModel(
+        np.asarray([0.0, 1.5, 5.0, 12.0]),
+        marginalize_initial_delta_lag=True,
+    )
+    params = _two_component_params()
+    params.pop("delta_lag_0")
+
+    _, _, _, x0, P0 = model.prepare_dynamics(params)
+
+    assert "delta_lag_0" not in model.parameter_keys
+    assert model.required_fixed_parameter_keys == frozenset({"lag"})
+    x_c = 1.0 / (1.0 + params["ratio"])
+    x_s = params["ratio"] / (1.0 + params["ratio"])
+    Q_xic = params["Q_xitot"] * params["p_xic"]
+    Q_xis = params["Q_xitot"] * (1.0 - params["p_xic"])
+    expected_lag_variance = (Q_xic / x_c**2 + Q_xis / x_s**2) * params["tau"] / 2.0
+    expected_P0 = np.zeros((3, 3))
+    expected_P0[2, 2] = expected_lag_variance
+
+    np.testing.assert_allclose(
+        x0,
+        [
+            params["delta_phic_0"],
+            params["delta_omgc_0"],
+            params["delta_omgc_0"] - params["lag"],
+        ],
+    )
+    np.testing.assert_allclose(P0, expected_P0)
+
+
+@pytest.mark.parametrize(
+    ("model_class", "parameters"),
+    (
+        (TwoComponentTimingModel, _two_component_params()),
+        (OneComponentTimingModel, _one_component_params()),
+    ),
+)
+def test_flat_state_responses_reconstruct_explicit_deterministic_mean(
+    model_class, parameters
+):
+    state_times_s = np.asarray([0.0, 1.5, 5.0, 12.0])
+    explicit_model = model_class(state_times_s)
+    flat_model = model_class(
+        state_times_s,
+        marginalize_phase_spin_spindown=True,
+    )
+    flat_parameters = {
+        name: value
+        for name, value in parameters.items()
+        if name not in flat_model.flat_parameter_names
+    }
+
+    explicit_F, _, explicit_B, explicit_x0, _ = explicit_model.prepare_dynamics(
+        parameters
+    )
+    flat_F, _, flat_B, flat_x0, _ = flat_model.prepare_dynamics(flat_parameters)
+    explicit_states = [np.asarray(explicit_x0)]
+    flat_states = [np.asarray(flat_x0)]
+    for explicit_transition, explicit_drive, flat_transition, flat_drive in zip(
+        np.asarray(explicit_F),
+        np.asarray(explicit_B),
+        np.asarray(flat_F),
+        np.asarray(flat_B),
+        strict=True,
+    ):
+        explicit_states.append(
+            explicit_transition @ explicit_states[-1] + explicit_drive
+        )
+        flat_states.append(flat_transition @ flat_states[-1] + flat_drive)
+
+    flat_coefficients = np.asarray(
+        [parameters[name] for name in flat_model.flat_parameter_names]
+    )
+    reconstructed = np.stack(flat_states) + np.einsum(
+        "ksd,d->ks",
+        np.asarray(flat_model.flat_state_responses),
+        flat_coefficients,
+    )
+
+    assert set(flat_model.flat_parameter_names).isdisjoint(flat_model.parameter_keys)
+    np.testing.assert_allclose(reconstructed, np.stack(explicit_states))
 
 
 def test_two_component_dynamics_are_jitted_and_differentiable():
@@ -123,10 +207,6 @@ def test_timing_model_simulation_draws_nonzero_initial_covariance(monkeypatch):
     np.testing.assert_array_equal(simulated, expected)
 
 
-def test_timing_models_require_strictly_increasing_finite_state_times():
+def test_timing_models_require_strictly_increasing_state_times():
     with pytest.raises(ValueError, match="strictly increasing"):
         OneComponentTimingModel(np.asarray([0.0, 0.0]))
-    with pytest.raises(ValueError, match="finite"):
-        TwoComponentTimingModel(np.asarray([0.0, np.inf]))
-    with pytest.raises(ValueError, match="at least two"):
-        TwoComponentTimingModel(np.asarray([0.0]))

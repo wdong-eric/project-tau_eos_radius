@@ -167,12 +167,19 @@ def assemble_runtime(
         ),
         timing_prior=timing_prior,
     )
-    model_class = (
-        TwoComponentTimingModel
-        if config.physical.kind == "two_component"
-        else OneComponentTimingModel
-    )
-    physical_model = model_class(measurement_model.state_time_s)
+
+    if config.physical.kind == "two_component":
+        physical_model = TwoComponentTimingModel(
+            measurement_model.state_time_s,
+            marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
+            marginalize_initial_delta_lag=config.physical.marginalize_initial_delta_lag,
+        )
+    else:
+        physical_model = OneComponentTimingModel(
+            measurement_model.state_time_s,
+            marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
+        )
+
     hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
     registry = ParameterRegistry.from_hybrid_model(
         hybrid_model, config.parameter_specifications()
@@ -401,6 +408,9 @@ def run_configured_runtime(
                 "total_num_likelihood_evaluations"
             ],
         }
+        # TODO: Decide how to qualify jaxns evidence when physical coefficients
+        # use improper-flat marginalization, whose normalization contains an
+        # arbitrary prior-measure constant.
         evidence = {
             "converged": int(converged),
             "termination_reason": termination_reason,
