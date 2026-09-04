@@ -8,3 +8,13 @@ owns the public `TimingObservationModel` together with its linear design and
 physical models, and exposes the normalized log likelihood used by inference.
 
 Run the versioned command-line interface with `uv run psrspin --help`.
+
+## [submit on OzSTAR](scripts/submit_ozstar.py)
+[Slurm options] psrspin run CONFIG.toml [PSRSPIN_ARGS...]
+
+[Slurm options] script SCRIPT.py [SCRIPT_ARGS...]
+-----
+Example:
+```bash
+uv run python scripts/submit_ozstar.py --image containers/timing_env-96ed07b66df2.sif --bind "/fred/oz022/wdong/data/:/fred/oz022/wdong/data/" --time 48:00:00 --cpus-per-task 2 --parallel-cpu-chains --mem 3G --job-name="J0740+6620-nuts-parallel" psrspin run configs/reals/J0740+6620.toml
+```

@@ -35,6 +35,11 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help="Number of CPUs per task",
     )
+    _ = parser.add_argument(
+        "--parallel-cpu-chains",
+        action="store_true",
+        help="Expose one JAX CPU device per requested CPU for parallel chains",
+    )
     # Mutually exclusive group for memory specification
     mem_setup = parser.add_mutually_exclusive_group(required=True)
     _ = mem_setup.add_argument(
@@ -224,6 +229,19 @@ def _render_sbatch_body(args: argparse.Namespace) -> str:
     # Build the Apptainer command
     command_parts = ["apptainer", "exec", "--cleanenv"]
     command_parts.extend(["--env", shlex.quote(f"PYTHONPATH={project_root / 'src'}")])
+    if args.parallel_cpu_chains:
+        command_parts.extend(
+            [
+                "--env",
+                f"JAX_NUM_CPU_DEVICES={args.cpus_per_task}",
+                "--env",
+                "OMP_NUM_THREADS=1",
+                "--env",
+                "MKL_NUM_THREADS=1",
+                "--env",
+                "OPENBLAS_NUM_THREADS=1",
+            ]
+        )
     if args.gpus > 0:
         command_parts.append("--nv")
     for bind_spec in bind_specs:
