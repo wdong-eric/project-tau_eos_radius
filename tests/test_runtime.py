@@ -12,7 +12,7 @@ from psrspin.config import RunConfig, UniformParameterConfig, load_run_config
 from psrspin.runtime import (
     assemble_runtime,
     build_runtime,
-    load_timing_dataset,
+    load_spin_pulsar,
     run_configured_runtime,
 )
 
@@ -34,37 +34,32 @@ def _config(**overrides):
         "delta_phic_0": _parameter(value=0.0),
         "delta_omgc_0": _parameter(value=0.0),
         "delta_lag_0": _parameter(value=0.0),
-        "J1234+5678_A_efac": _parameter(value=1.0),
-        "J1234+5678_B_efac": _parameter(value=1.0),
-        "J1234+5678_A_log10_t2equad": _parameter(value=-7.0),
-        "J1234+5678_B_log10_t2equad": _parameter(value=-7.0),
-        "J1234+5678_A_log10_ecorr": _parameter(value=-7.0),
-        "J1234+5678_B_log10_ecorr": _parameter(value=-7.0),
         "J1234+5678_dmGP_gamma": _parameter(value=4.0),
         "J1234+5678_dmGP_log10_A": _parameter(value=-14.0),
     }
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "input": {
             "parfile": PINT_DATA / "binary_bt.par",
             "timfile": PINT_DATA / "binary_bt.tim",
-            "ephem": "builtin",
-            "include_bipm": False,
-            "bipm_version": None,
-            "planets": False,
-            "backend_flag": "be",
             "allow_reduced_precision": True,
         },
         "measurement": {
+            "selection_flag": "be",
             "equad_convention": "t2equad",
-            "ecorr_convention": "enterprise_false_singletons",
+            "parameters": {
+                "*_efac": _parameter(value=1.0),
+                "*_log10_t2equad": _parameter(value=-7.0),
+                "*_log10_ecorr": _parameter(value=-7.0),
+            },
         },
         "physical": {"kind": "two_component"},
         "linear_components": {
             "n_dm_fourier_modes": 1,
             "n_chromatic_fourier_modes": 0,
             "n_achromatic_robustness_fourier_modes": 0,
-            "timing_prior": {
+            "timing": {
+                "mode": "gaussian_marginalized",
                 "labels": ["A1"],
                 "units": ["1 / (Hz lsec)"],
                 "covariance": [[1.0e-12]],
@@ -93,9 +88,9 @@ def runtime():
 
 
 def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
-    assert runtime.dataset.pulsar_name == "J1234+5678"
+    assert runtime.spin_pulsar.pulsar.name == "J1234+5678"
     assert runtime.hybrid_model.physical_model.N_STATES == 3
-    assert runtime.hybrid_model.linear_design_model.timing_design_labels == ("A1",)
+    assert runtime.hybrid_model.linear_design_model.gaussian_design_labels == ("A1",)
     assert runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
     assert runtime.registry.sampled_names == ("tau",)
     assert runtime.hybrid_model.required_fixed_parameter_names == ("lag",)
@@ -104,6 +99,122 @@ def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
         "measurement",
         "linear_design",
     }
+
+
+def test_measurement_patterns_preserve_exact_registry_and_likelihood(runtime):
+    payload = runtime.config.model_dump()
+    payload["input"] = None
+    payload["measurement"]["parameters"]["*_efac"] = _parameter(
+        "log_uniform", low=0.5, high=2.0
+    )
+    patterned = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+    payload["measurement"]["parameters"] = {
+        f"J1234+5678_{backend}_{suffix}": declaration
+        for backend in ("A", "B")
+        for suffix, declaration in (
+            ("efac", _parameter("log_uniform", low=0.5, high=2.0)),
+            ("log10_t2equad", _parameter(value=-7.0)),
+            ("log10_ecorr", _parameter(value=-7.0)),
+        )
+    }
+    exact = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+
+    assert patterned.registry.entries == exact.registry.entries
+    assert patterned.registry.parameter_names == patterned.hybrid_model.parameter_names
+    assert set(patterned.registry.sampled_names) == {
+        "tau", "J1234+5678_A_efac", "J1234+5678_B_efac"
+    }
+    assert set(patterned.config.measurement.parameters) == {
+        "*_efac", "*_log10_t2equad", "*_log10_ecorr"
+    }
+    parameters = {
+        **patterned.registry.fixed_values,
+        "tau": 1.0e5,
+        "J1234+5678_A_efac": 1.2,
+        "J1234+5678_B_efac": 0.8,
+    }
+    expected = exact.hybrid_model.log_likelihood(parameters)
+    assert np.isfinite(expected)
+    for value in (
+        patterned.hybrid_model.log_likelihood(parameters),
+        jax.jit(patterned.hybrid_model.log_likelihood)(parameters),
+    ):
+        np.testing.assert_allclose(value, expected, rtol=1.0e-12, atol=1.0e-12)
+
+
+def test_runtime_rejects_duplicate_top_level_measurement_declaration(runtime):
+    payload = runtime.config.model_dump()
+    name = "J1234+5678_A_efac"
+    payload["parameters"][name] = _parameter(value=1.0)
+
+    with pytest.raises(ValueError, match="overlap.*top-level and measurement") as error:
+        assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+
+    assert name in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["Q_xitot", "J1234+5678_dmGP_gamma"])
+def test_runtime_never_expands_measurement_patterns_to_other_owners(runtime, name):
+    payload = runtime.config.model_dump()
+    payload["parameters"].pop(name)
+    # A catch-all covers every measurement coordinate, but must not fill a
+    # missing physical or linear-GP declaration.
+    payload["measurement"]["parameters"] = {"*": _parameter(value=1.0)}
+
+    with pytest.raises(ValueError, match="missing") as error:
+        assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+
+    assert name in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("equad_convention", "expected_diagonal_us2"),
+    [
+        ("t2equad", [8.0, 26.0, 13.0]),
+        ("tnequad", [5.0, 101.0, 10.0]),
+    ],
+)
+def test_runtime_uses_configured_equad_convention_in_measurement_blocks(
+    runtime, equad_convention, expected_diagonal_us2
+):
+    payload = runtime.config.model_dump()
+    payload["input"] = None
+    payload["measurement"]["equad_convention"] = equad_convention
+    declarations = payload["measurement"]["parameters"]
+    declarations.pop("*_efac")
+    declarations.pop("*_log10_t2equad")
+    for backend, efac, log10_equad in (("A", 2.0, -6.0), ("B", 0.5, -5.0)):
+        prefix = f"J1234+5678_{backend}"
+        declarations[f"{prefix}_efac"] = _parameter(value=efac)
+        declarations[f"{prefix}_log10_{equad_convention}"] = _parameter(
+            value=log10_equad
+        )
+    config = RunConfig.model_validate(payload)
+    assembled = assemble_runtime(config, runtime.spin_pulsar)
+    measurement = assembled.hybrid_model.measurement_model
+    parameters = {
+        name: assembled.registry.fixed_values[name]
+        for name in measurement.parameter_names
+    }
+
+    assert tuple(rows.tolist() for rows in measurement.row_indices_by_block) == (
+        [0], [1], [2]
+    )
+    assert all(
+        assembled.registry.owner_by_name[name] == "measurement"
+        for name in measurement.parameter_names
+    )
+    # Sorted nominal errors are [1, 2, 1.5] us with backends [A, B, A].
+    # Every row is a singleton ECORR epoch, adding (0.1 us)^2 to the variance.
+    expected_variance_s2 = (np.asarray(expected_diagonal_us2) + 0.01) * 1.0e-12
+    eager = measurement.evaluate(parameters, n_states=3).R_padded
+    compiled = jax.jit(
+        lambda theta: measurement.evaluate(theta, n_states=3).R_padded
+    )(parameters)
+    for covariance in (eager, compiled):
+        np.testing.assert_allclose(
+            covariance[:, 0, 0], expected_variance_s2, rtol=1.0e-14, atol=0.0
+        )
 
 
 def test_runtime_assembles_marginalized_physical_modes(runtime):
@@ -126,7 +237,7 @@ def test_runtime_assembles_marginalized_physical_modes(runtime):
         parameters=parameters,
     )
 
-    assembled = assemble_runtime(config, runtime.dataset)
+    assembled = assemble_runtime(config, runtime.spin_pulsar)
     physical_model = assembled.hybrid_model.physical_model
 
     assert physical_model.marginalize_initial_delta_lag
@@ -160,7 +271,7 @@ def test_runtime_assembles_one_component_flat_marginalization(runtime):
         parameters=parameters,
     )
 
-    assembled = assemble_runtime(config, runtime.dataset)
+    assembled = assemble_runtime(config, runtime.spin_pulsar)
     physical_model = assembled.hybrid_model.physical_model
 
     assert physical_model.N_STATES == 2
@@ -177,26 +288,26 @@ def test_runtime_assembles_one_component_flat_marginalization(runtime):
 def test_runtime_components_are_shallow_frozen_identity_objects(runtime):
     assert tuple(field.name for field in fields(runtime)) == (
         "config",
-        "dataset",
+        "spin_pulsar",
         "hybrid_model",
         "registry",
         "numpyro_model",
     )
     assert runtime != replace(runtime)
     with pytest.raises(FrozenInstanceError):
-        runtime.dataset = runtime.dataset
+        runtime.spin_pulsar = runtime.spin_pulsar
 
 
 def test_inputless_config_assembles_an_explicit_in_memory_dataset(runtime):
     config = runtime.config.model_copy(update={"input": None})
 
-    assembled = assemble_runtime(config, runtime.dataset)
+    assembled = assemble_runtime(config, runtime.spin_pulsar)
 
     assert assembled.config.input is None
-    assert assembled.dataset is runtime.dataset
+    assert assembled.spin_pulsar is runtime.spin_pulsar
 
 
-@pytest.mark.parametrize("loader", (load_timing_dataset, build_runtime))
+@pytest.mark.parametrize("loader", (load_spin_pulsar, build_runtime))
 def test_loading_or_building_runtime_requires_a_pint_input(loader):
     with pytest.raises(ValueError, match=r"config\.input.*assemble_runtime"):
         loader(_config(input=None))
@@ -336,7 +447,7 @@ def test_nuts_runtime_persists_resolved_config_and_outputs(
     assert "Discovery revision=e981c0c607f6d8563e8801f3ccf83cb14e557d12" in (
         caplog.text
     )
-    assert f"TOAs={runtime.dataset.n_rows}" in caplog.text
+    assert f"TOAs={runtime.spin_pulsar.n_rows}" in caplog.text
     assert "measurement blocks=" in caplog.text
     assert "maximum block spans:" in caplog.text
     persisted_config = tomllib.loads((output / "resolved_config.toml").read_text())
@@ -376,7 +487,7 @@ def test_inputless_runtime_has_no_pint_input_snapshot(monkeypatch, tmp_path, run
     config = _config(input=None, output={"directory": tmp_path / "synthetic"})
 
     run_configured_runtime(
-        assemble_runtime(config, runtime.dataset), progress_bar=False
+        assemble_runtime(config, runtime.spin_pulsar), progress_bar=False
     )
 
     output = config.output.directory
@@ -397,7 +508,7 @@ def test_runtime_enforces_the_pinned_discovery_revision(
 
     output = tmp_path / "wrong-discovery"
     configured = assemble_runtime(
-        _config(input=None, output={"directory": output}), runtime.dataset
+        _config(input=None, output={"directory": output}), runtime.spin_pulsar
     )
     monkeypatch.setattr(
         "psrspin.runtime.distribution", lambda name: WrongDiscoveryDistribution()
@@ -464,13 +575,14 @@ def _fake_jaxns(model_fn, **kwargs):
 
 
 def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, caplog
 ):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
     output = tmp_path / "nested"
     runtime = build_runtime(_jaxns_config(output))
     run_configured_runtime(runtime, progress_bar=False)
 
+    assert "improper-prior normalization" not in caplog.text
     evidence = json.loads((output / "evidence.json").read_text())
     assert evidence == {
         "converged": 1,
@@ -493,6 +605,39 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
     run_configured_runtime(changed, progress_bar=False)
 
     assert (output / "resolved_config.toml").read_text() == resolved_config
+
+
+@pytest.mark.parametrize("flat_source", ["physical", "timing"])
+def test_jaxns_warns_and_persists_evidence_with_improper_flat_components(
+    monkeypatch, tmp_path, caplog, runtime, flat_source
+):
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
+    output = tmp_path / flat_source
+    payload = _jaxns_config(output).model_dump()
+    payload["input"] = None
+    if flat_source == "physical":
+        payload["physical"]["phase_spin_spindown"] = "improper_flat_marginalized"
+        for name in ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot"):
+            payload["parameters"].pop(name)
+    else:
+        payload["linear_components"]["timing"] = {
+            "mode": "improper_flat_marginalized"
+        }
+    configured = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+
+    with caplog.at_level("WARNING", logger="psrspin.runtime"):
+        idata = run_configured_runtime(configured, progress_bar=False)
+
+    assert "Absolute evidence is not uniquely defined" in caplog.text
+    assert "improper-prior normalization" in caplog.text
+    assert "matching component names alone is insufficient" in caplog.text
+    for name in configured.hybrid_model.improper_flat_component_names:
+        assert name in caplog.text
+    evidence = json.loads((output / "evidence.json").read_text())
+    assert evidence["log_z_mean"] == idata.attrs["log_z_mean"] == -8.0
+    assert evidence["log_z_uncert"] == idata.attrs["log_z_uncert"] == 0.2
+    assert (output / "samples.nc").exists()
+    assert (output / "ns_results.json").read_text() == "raw"
 
 
 def test_existing_pint_snapshot_is_trusted_not_overwritten(monkeypatch, tmp_path):

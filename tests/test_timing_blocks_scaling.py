@@ -2,7 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.observations import PreparedTimingData
+from psrspin.config import MeasurementConfig
+from psrspin.observations import SpinPulsar
 from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementEvaluation,
     build_discovery_measurement_adapter,
@@ -17,21 +18,25 @@ from psrspin.reference import (
 )
 
 
-def _dataset(times_s, backend_flags) -> PreparedTimingData:
+def _spin_pulsar(times_s, backend_flags) -> SpinPulsar:
+    from discovery.pulsar import Pulsar
+
     times_s = np.asarray(times_s, dtype=np.float64)
     n_rows = times_s.size
-    return PreparedTimingData(
-        pulsar_name="J1234+5678",
-        residual_s=np.linspace(-3.0e-6, 2.0e-6, n_rows),
-        ssb_toa_s=times_s,
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.linspace(-3.0e-6, 2.0e-6, n_rows)
+    pulsar.toas = times_s
+    pulsar.toaerrs = np.linspace(1.0e-6, 2.0e-6, n_rows)
+    pulsar.freqs = np.linspace(700.0, 1400.0, n_rows)
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = np.empty((n_rows, 0))
+    pulsar.fitpars = ()
+    pulsar.flags = {"be": np.asarray(backend_flags)}
+    return SpinPulsar(
+        pulsar=pulsar,
         state_time_s=times_s - times_s[0],
-        nominal_uncertainty_s=np.linspace(1.0e-6, 2.0e-6, n_rows),
-        frequency_mhz=np.linspace(700.0, 1400.0, n_rows),
-        backend_flags=np.asarray(backend_flags),
         omega_ref_rad_s=100.0,
-        sky_position_icrs=np.array([1.0, 0.0, 0.0]),
-        timing_design_matrix=np.empty((n_rows, 0)),
-        timing_design_labels=(),
         timing_design_units=(),
     )
 
@@ -45,12 +50,13 @@ def _measurement_parameters(adapter):
 
 def _singleton_layout(n_blocks):
     times_s = np.arange(n_blocks, dtype=np.float64) * 2.1
-    dataset = _dataset(times_s, np.repeat("A", n_blocks))
+    spin_pulsar = _spin_pulsar(times_s, np.repeat("A", n_blocks))
     adapter = build_discovery_measurement_adapter(
-        dataset.to_discovery_measurement_view()
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     return build_timing_measurement_block_layout(
-        dataset.to_timing_observation_view(), adapter
+        spin_pulsar.to_timing_observation_view(), adapter
     )
 
 
@@ -78,15 +84,16 @@ def _primitive_names(jaxpr):
 
 
 def test_vectorized_layout_matches_discovery_oracle_and_gradients():
-    dataset = _dataset(
+    spin_pulsar = _spin_pulsar(
         [0.0, 0.2, 0.3, 2.1, 2.3, 5.0],
         ["A", "A", "B", "A", "B", "A"],
     )
     adapter = build_discovery_measurement_adapter(
-        dataset.to_discovery_measurement_view()
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     layout = build_timing_measurement_block_layout(
-        dataset.to_timing_observation_view(), adapter
+        spin_pulsar.to_timing_observation_view(), adapter
     )
     parameters = _measurement_parameters(adapter)
     evaluation = adapter.evaluate(parameters)

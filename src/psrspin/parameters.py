@@ -9,8 +9,9 @@ registry constructs the same NumPyro model for NUTS and local jaxns.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Literal
 
 import jax.numpy as jnp
@@ -73,6 +74,26 @@ class ParameterSpec:
                 raise ValueError("prior bounds must satisfy low < high")
             if self.kind == "log_uniform" and self.low <= 0.0:
                 raise ValueError("log_uniform requires low > 0")
+
+
+def match_parameter_pattern(name: str, patterns: Iterable[str]) -> str:
+    """Return the sole case-sensitive, whole-name glob matching ``name``.
+
+    Missing or multiple matches raise ``ValueError``; exact names have no
+    precedence over wildcards. The returned key identifies the declaration.
+    Callers own measurement-name selection and coverage of the full pattern set.
+
+    Examples
+    --------
+    >>> match_parameter_pattern("J1234+5678_A_efac", ("*_efac", "*_log10_ecorr"))
+    '*_efac'
+    """
+    matches = [pattern for pattern in patterns if fnmatchcase(name, pattern)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) == 0:
+        raise ValueError(f"no parameter pattern matches {name!r}")
+    raise ValueError(f"multiple parameter patterns match {name!r}: {matches}")
 
 
 @dataclass(frozen=True)
@@ -355,4 +376,5 @@ __all__ = [
     "ParameterRegistry",
     "ParameterSpec",
     "PriorKind",
+    "match_parameter_pattern",
 ]

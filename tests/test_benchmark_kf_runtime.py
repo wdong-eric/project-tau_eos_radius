@@ -22,13 +22,13 @@ def canonical_case():
         block_size=3,
         fourier_coefficients=4,
     )
-    dataset = benchmark._synthetic_dataset(case)
-    runtime = benchmark.assemble_runtime(benchmark._runtime_config(case), dataset)
-    return case, dataset, runtime
+    spin_pulsar = benchmark._synthetic_pulsar(case)
+    runtime = benchmark.assemble_runtime(benchmark._runtime_config(case), spin_pulsar)
+    return case, spin_pulsar, runtime
 
 
 def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
-    case, dataset, runtime = canonical_case
+    case, spin_pulsar, runtime = canonical_case
     dimensions = benchmark._actual_dimensions(runtime, case)
 
     assert dimensions == {
@@ -42,38 +42,40 @@ def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
         "n_dm_fourier_modes": 2,
     }
     for block, rows in enumerate(
-        runtime.likelihood.observation_model.row_indices_by_block
+        runtime.hybrid_model.measurement_model.row_indices_by_block
     ):
         np.testing.assert_array_equal(rows, np.arange(3 * block, 3 * block + 3))
-        assert np.unique(dataset.state_time_s[rows]).size == 1
+        assert np.unique(spin_pulsar.state_time_s[rows]).size == 1
     np.testing.assert_array_equal(
-        dataset.frequency_mhz, np.resize([800.0, 1400.0], dataset.n_rows)
+        spin_pulsar.pulsar.freqs, np.resize([800.0, 1400.0], spin_pulsar.n_rows)
     )
-    assert dataset.state_time_s[-1] == 10.0 * case["tau_s"]
-    assert np.any(dataset.residual_s != 0.0)
-    assert dataset.omega_ref_rad_s == pytest.approx(2.0 * np.pi * 100.0)
+    assert spin_pulsar.state_time_s[-1] == 10.0 * case["tau_s"]
+    assert np.any(spin_pulsar.pulsar.residuals != 0.0)
+    assert spin_pulsar.omega_ref_rad_s == pytest.approx(2.0 * np.pi * 100.0)
 
 
 def test_fixture_uses_exact_discovery_parameters_and_dm_mode_count(
     canonical_case,
 ):
-    _, dataset, runtime = canonical_case
-    likelihood = runtime.likelihood
+    _, spin_pulsar, runtime = canonical_case
+    hybrid_model = runtime.hybrid_model
 
     assert runtime.config.input is None
-    assert likelihood.physical_model.N_STATES == 3
-    assert dataset.timing_design_matrix.shape == (18, 0)
-    assert likelihood.observation_model.parameter_names == (
+    assert hybrid_model.physical_model.N_STATES == 3
+    assert spin_pulsar.pulsar.Mmat.shape == (18, 0)
+    assert hybrid_model.measurement_model.parameter_names == (
         "J1234+5678_A_efac",
         "J1234+5678_A_log10_t2equad",
         "J1234+5678_A_log10_ecorr",
     )
-    assert likelihood.linear_model.parameter_names == (
+    assert hybrid_model.linear_design_model.parameter_names == (
         "J1234+5678_dmGP_gamma",
         "J1234+5678_dmGP_log10_A",
     )
-    assert likelihood.linear_model.n_design_coeffs == 4
-    assert set(runtime.registry.parameter_names) == set(runtime.config.parameters)
+    assert hybrid_model.linear_design_model.n_design_coeffs == 4
+    assert set(runtime.registry.parameter_names) == (
+        set(runtime.config.parameters) | set(hybrid_model.measurement_parameter_names)
+    )
 
 
 def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case):
@@ -137,7 +139,7 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(tmp_path, monke
     benchmark._write_new_json(output, report)
     saved = json.loads(output.read_text())
 
-    assert saved["schema_version"] == 3
+    assert saved["schema_version"] == 4
     assert saved["artifact_type"] == "psrspin.canonical_runtime_benchmark"
     assert saved["case_specifications"] == cases
     assert saved["settings"]["worker_compilation_cache_policy"] == (

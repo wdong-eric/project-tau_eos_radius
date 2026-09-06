@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from psrspin.config import MeasurementConfig
 from psrspin.parameters import ParameterDomain
 
 
@@ -96,7 +97,7 @@ class DiscoveryMeasurementAdapter:
 
     The parameter names and ECORR row supports are established once from the
     canonical Discovery measurement view returned by
-    :meth:`~psrspin.observations.PreparedTimingData.to_discovery_measurement_view`.
+    :meth:`~psrspin.observations.SpinPulsar.to_discovery_measurement_view`.
     Repeated evaluations vary only the diagonal and ECORR coefficient
     variances. The compact supports retain Discovery's positional row order
     without storing its dense ``N x n_epoch`` ECORR basis in the production
@@ -154,7 +155,7 @@ class DiscoveryMeasurementAdapter:
         .. code-block:: python
 
             result = adapter.evaluate(measurement_parameters)
-            assert result.diagonal_variance_s2.shape == (dataset.n_rows,)
+            assert result.diagonal_variance_s2.shape == (spin_pulsar.n_rows,)
             assert result.ecorr_coefficient_variance_s2.shape == (
                 len(adapter.ecorr_support_rows),
             )
@@ -176,7 +177,7 @@ class DiscoveryMeasurementAdapter:
 
 
 def build_discovery_measurement_adapter(
-    psr_view: SimpleNamespace,
+    psr_view: SimpleNamespace, *, config: MeasurementConfig
 ) -> DiscoveryMeasurementAdapter:
     """Construct fixed Discovery measurement objects for a pulsar view.
 
@@ -186,12 +187,20 @@ def build_discovery_measurement_adapter(
     coefficient variances are retained so the timing-block layer can insert
     the complete correlated term into each Kalman ``R_i``.
 
+    ``config`` is a validated :class:`~psrspin.config.MeasurementConfig`.
+    Its EQUAD convention selects Discovery's diagonal variance formula and
+    parameter suffixes; the measurement view already supplies its row groups.
+
     Schematic example
     -----------------
     .. code-block:: python
 
-        measurement_psr_view = dataset.to_discovery_measurement_view()
-        adapter = build_discovery_measurement_adapter(measurement_psr_view)
+        measurement_psr_view = spin_pulsar.to_discovery_measurement_view(
+            selection_flag=config.selection_flag
+        )
+        adapter = build_discovery_measurement_adapter(
+            measurement_psr_view, config=config
+        )
         evaluation = adapter.evaluate(measurement_parameters)
         # No Kalman measurement blocks are built until the observation layout
         # combines ``evaluation`` with the compact ECORR supports.
@@ -200,7 +209,10 @@ def build_discovery_measurement_adapter(
 
     # ECORR stays separate so psrspin can insert it explicitly into R_i.
     measurement_noise = signals.makenoise_measurement(
-        psr_view, noisedict={}, scale=1, tnequad=False, ecorr=False, vectorize=True
+        psr_view,
+        tnequad=config.equad_convention == "tnequad",
+        ecorr=False,
+        enterprise=False,
     )
     ecorr_gp = signals.makegp_ecorr(psr_view, noisedict={}, scale=1, enterprise=False)
     supports, ecorr_parameter_names = _compact_ecorr_factory_output(

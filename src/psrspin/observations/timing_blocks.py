@@ -10,6 +10,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from psrspin.config import MeasurementConfig
 from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementAdapter,
     DiscoveryMeasurementEvaluation,
@@ -658,6 +659,8 @@ def build_timing_measurement_block_layout(
 def build_timing_observation_model(
     timing_observation_view: SimpleNamespace,
     measurement_psr_view: SimpleNamespace,
+    *,
+    config: MeasurementConfig,
 ) -> TimingObservationModel:
     """Build the canonical Discovery measurement and timing-block composition.
 
@@ -665,10 +668,13 @@ def build_timing_observation_model(
     ----------
     timing_observation_view : SimpleNamespace
         Row-aligned timing-observation view from
-        :meth:`~psrspin.observations.PreparedTimingData.to_timing_observation_view`.
+        :meth:`~psrspin.observations.SpinPulsar.to_timing_observation_view`.
     measurement_psr_view : SimpleNamespace
         Row-aligned Discovery measurement view from
-        :meth:`~psrspin.observations.PreparedTimingData.to_discovery_measurement_view`.
+        :meth:`~psrspin.observations.SpinPulsar.to_discovery_measurement_view`.
+    config : MeasurementConfig
+        Validated measurement configuration. The view already supplies the
+        selected row groups; the adapter uses the declared EQUAD convention.
 
     Returns
     -------
@@ -676,7 +682,9 @@ def build_timing_observation_model(
         One observation collaborator owning measurement parameters, grouping,
         covariance assembly, and response padding.
     """
-    measurement_adapter = build_discovery_measurement_adapter(measurement_psr_view)
+    measurement_adapter = build_discovery_measurement_adapter(
+        measurement_psr_view, config=config
+    )
     block_layout = build_timing_measurement_block_layout(
         timing_observation_view, measurement_adapter
     )

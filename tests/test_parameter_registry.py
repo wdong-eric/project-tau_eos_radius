@@ -2,7 +2,39 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
+from psrspin.parameters import (
+    ParameterDomain,
+    ParameterRegistry,
+    ParameterSpec,
+    match_parameter_pattern,
+)
+
+
+@pytest.mark.parametrize("pattern", ["*_efac", "J1234+5678_A_efac"])
+def test_parameter_pattern_returns_the_matching_declaration_key(pattern):
+    assert match_parameter_pattern(
+        "J1234+5678_A_efac", iter(("*_log10_ecorr", pattern))
+    ) == pattern
+
+
+@pytest.mark.parametrize("patterns", [(), ("*_EFAC",), ("J1234",)])
+def test_parameter_pattern_requires_a_case_sensitive_whole_name_match(patterns):
+    name = "J1234+5678_A_efac"
+    with pytest.raises(ValueError, match="no parameter pattern matches") as error:
+        match_parameter_pattern(name, patterns)
+    assert repr(name) in str(error.value)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_exact_parameter_pattern_has_no_precedence_over_a_wildcard(reverse):
+    name = "J1234+5678_A_efac"
+    patterns = [name, "*_efac"]
+    if reverse:
+        patterns.reverse()
+    with pytest.raises(ValueError, match="multiple parameter patterns match") as error:
+        match_parameter_pattern(name, patterns)
+    for pattern in patterns:
+        assert repr(pattern) in str(error.value)
 
 
 class _HybridModel:

@@ -1,8 +1,8 @@
 """Row-aligned timing products used by the inference runtime.
 
-``PreparedTimingData`` is the plain-data boundary between one fixed timing-model
-evaluation and sampling; no PINT objects cross it.  The two relative clocks
-have different meanings: ``ssb_toa_s`` is the pre-binary-delay barycentric
+``SpinPulsar`` wraps a Discovery Pulsar as the plain-data boundary between one
+fixed timing-model evaluation and sampling; no PINT objects cross it. The two
+relative clocks have different meanings: ``pulsar.toas`` is the pre-binary-delay barycentric
 clock used by timing and GP responses, while ``state_time_s`` is the
 full-delay-corrected pulse-emission clock used by the physical state model.
 Both are measured from the same internal preprocessing origin, which is not
@@ -13,43 +13,137 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from discovery.pulsar import Pulsar
+    from jaxtyping import Float64
 
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
 
 
 @dataclass(slots=True, eq=False)
-class PreparedTimingData:
-    """Fixed scientific arrays with one shared row order.
+class SpinPulsar:
+    """A Discovery Pulsar plus the physical clock and reference spin frequency.
 
-    Construction validates the completed data once; internal inference code
-    then trusts this typed boundary.  Retained
-    timing-design columns must not include the exact labels ``Offset``, ``F0``,
-    or ``F1``, because those directions belong to the physical
-    phase/spin/spin-down model.
+    Construction validates one shared row order for all arrays. The wrapped
+    pulsar owns residuals, SSB times, uncertainties, frequencies, position,
+    retained timing columns, and flags; no live PINT objects are retained.
+    Exact ``Offset``, ``F0``, and ``F1`` columns are excluded because the physical
+    phase/spin/spin-down model owns those directions.
     """
 
-    pulsar_name: str
-    residual_s: np.ndarray
-    ssb_toa_s: np.ndarray
-    state_time_s: np.ndarray
-    nominal_uncertainty_s: np.ndarray
-    frequency_mhz: np.ndarray
-    backend_flags: np.ndarray
+    pulsar: Pulsar
+    state_time_s: Float64[np.ndarray, "n_rows"]  # noqa
     omega_ref_rad_s: float
-    sky_position_icrs: np.ndarray
-    timing_design_matrix: np.ndarray
-    timing_design_labels: tuple[str, ...]
-    timing_design_units: tuple[str, ...]
+    timing_design_units: tuple[str, ...] | None = None
 
     @property
     def n_rows(self) -> int:
         """Return the number of timing observations."""
-        return self.residual_s.size
+        return self.pulsar.residuals.size
+
+    def __post_init__(self):
+        """Validate the pulsar."""
+        if not isinstance(self.pulsar.name, str) or not self.pulsar.name.strip():
+            raise ValueError("pulsar.name must be a nonblank string")
+        if self.pulsar.residuals.size == 0:
+            raise ValueError("pulsar.residuals must be non-empty")
+        if self.pulsar.residuals.ndim != 1 or not np.all(
+            np.isfinite(self.pulsar.residuals)
+        ):
+            raise ValueError("pulsar.residuals must be a finite 1-dimensional array")
+        for name in ("toas", "toaerrs", "freqs"):
+            values = getattr(self.pulsar, name)
+            if (
+                values.ndim != 1
+                or not np.all(np.isfinite(values))
+                or values.size != self.n_rows
+            ):
+                raise ValueError(
+                    f"pulsar.{name} must be a finite 1-dimensional array of size {self.n_rows}"
+                )
+        if (
+            self.state_time_s.ndim != 1
+            or self.state_time_s.size != self.n_rows
+            or not np.all(np.isfinite(self.state_time_s))
+        ):
+            raise ValueError(
+                f"state_time_s must be a finite 1-dimensional array of size {self.n_rows}"
+            )
+        if self.state_time_s[0] != 0.0 or np.any(np.diff(self.state_time_s) < 0.0):
+            raise ValueError(
+                "state_time_s must start at zero and be chronologically nondecreasing"
+            )
+        for name in ("toaerrs", "freqs"):
+            values = getattr(self.pulsar, name)
+            if np.any(values <= 0.0):
+                raise ValueError(f"pulsar.{name} must be positive")
+
+        if (
+            np.ndim(self.omega_ref_rad_s) != 0
+            or not np.isfinite(self.omega_ref_rad_s)
+            or self.omega_ref_rad_s <= 0.0
+        ):
+            raise ValueError("omega_ref_rad_s must be a finite positive scalar")
+        # metadata validation
+        pos = self.pulsar.pos
+        if pos.shape != (3,) or not np.all(np.isfinite(pos)):
+            raise ValueError("pulsar.pos must be a finite length-3 vector")
+        if not np.isclose(np.linalg.norm(pos), 1.0, rtol=1.0e-10, atol=1.0e-12):
+            raise ValueError("pulsar.pos must be a unit vector")
+        # timing design validation
+        design = self.pulsar.Mmat
+        labels = self.pulsar.fitpars
+        units = self.timing_design_units
+        if design.ndim != 2 or design.shape[0] != self.n_rows:
+            raise ValueError("pulsar.Mmat must have shape (n_rows, n_columns)")
+        if not np.all(np.isfinite(design)):
+            raise ValueError("pulsar.Mmat must be finite")
+        if any(not isinstance(label, str) for label in labels):
+            raise TypeError("pulsar.fitpars values must be strings")
+        if len(set(labels)) != len(labels):
+            raise ValueError("pulsar.fitpars must be unique")
+        if any(not label.strip() for label in labels):
+            raise ValueError("pulsar.fitpars must be nonblank")
+        if design.shape[1] != len(labels):
+            raise ValueError(
+                "pulsar.Mmat columns and pulsar.fitpars must have equal lengths"
+            )
+        retained_owned = _OWNED_TIMING_LABELS.intersection(labels)
+        if retained_owned:
+            raise ValueError(
+                f"retained PINT design labels duplicate physical-model ownership: {', '.join(sorted(retained_owned))}"
+            )
+        if units is not None:
+            if len(units) != len(labels):
+                raise ValueError(
+                    "timing_design_units must have the same length as pulsar.fitpars"
+                )
+            if any(not isinstance(unit, str) for unit in units):
+                raise TypeError("timing_design_units values must be strings")
+            if any(not unit.strip() for unit in units):
+                raise ValueError("timing_design_units must be nonblank")
+        # flags
+        for name, values in self.pulsar.flags.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"pulsar.flags key {name!r} must be a nonblank string")
+            if values.ndim != 1 or values.size != self.n_rows:
+                raise ValueError(
+                    f"pulsar.flags[{name!r}] must be a 1-dimensional array "
+                    f"of size {self.n_rows}"
+                )
+            if any(
+                value is not None and not isinstance(value, str) for value in values
+            ):
+                raise TypeError(
+                    f"pulsar.flags[{name!r}] values must be strings or None"
+                )
 
     def to_timing_observation_view(self) -> SimpleNamespace:
-        """Return a view of the timing dataset as a simple namespace with only fields needed for :class:`~psrspin.observations.timing_blocks.TimingObservationModel`.
+        """Return the fields needed by the physical timing observation model.
 
         :return: A simple namespace with the following attributes:
             - residual_s: The timing residuals in seconds.
@@ -60,60 +154,15 @@ class PreparedTimingData:
         :rtype: SimpleNamespace
         """
         return SimpleNamespace(
-            residual_s=self.residual_s,
+            residual_s=self.pulsar.residuals,
             state_time_s=self.state_time_s,
-            ssb_toa_s=self.ssb_toa_s,
-            nominal_uncertainty_s=self.nominal_uncertainty_s,
+            ssb_toa_s=self.pulsar.toas,
+            nominal_uncertainty_s=self.pulsar.toaerrs,
             omega_ref_rad_s=self.omega_ref_rad_s,
         )
 
-    def to_discovery_measurement_view(self) -> SimpleNamespace:
-        """
-        The dataset's relative SSB clock is translated to a small positive clock
-        before calling Discovery, preserving float64 sub-second differences and
-        keeping selected rows distinct from backend rows that Discovery masks to
-        zero.  Both global and per-backend epoch memberships are checked before the view is returned.
-        """
-        from discovery import signals
-
-        minimum = float(np.min(self.ssb_toa_s))
-        # The smallest selected TOA must also sit more than Discovery's one-second
-        # quantization width above the masked zero rows of other backends.
-        # The minimum input time is mapped to exactly two seconds.
-        translation = 2.0 - minimum
-        translated_toa_s = self.ssb_toa_s + translation
-        if not np.all(np.isfinite(translated_toa_s)) or np.any(translated_toa_s <= 1.0):
-            raise ValueError(
-                "Discovery quantization TOAs must be finite and more than one second "
-                "above masked zero rows"
-            )
-        if not np.array_equal(
-            signals.quantize(self.ssb_toa_s), signals.quantize(translated_toa_s)
-        ):
-            raise ValueError(
-                "Positive Discovery clock translation changed global epoch membership"
-            )
-        for backend in np.unique(self.backend_flags):
-            selected = self.backend_flags == backend
-            if not np.array_equal(
-                signals.quantize(self.ssb_toa_s[selected]),
-                signals.quantize(translated_toa_s[selected]),
-            ):
-                raise ValueError(
-                    "Positive Discovery clock translation changed a backend's ECORR "
-                    "epoch membership"
-                )
-        return SimpleNamespace(
-            name=self.pulsar_name,
-            toas=translated_toa_s,
-            toaerrs=self.nominal_uncertainty_s,
-            backend_flags=self.backend_flags,
-            pos=self.sky_position_icrs,
-        )
-
     def to_discovery_fourier_view(self) -> SimpleNamespace:
-        """Return a view of the timing dataset as a simple namespace with only fields
-        needed for constructing the discovery Fourier design matrix, as part of the
+        """Return the fields needed for the Discovery Fourier design matrix in the
         :class:`~psrspin.observations.design.DiscoveryLinearModel` build.
 
         :return: A simple namespace with the following attributes:
@@ -127,10 +176,10 @@ class PreparedTimingData:
         :rtype: SimpleNamespace
         """
         return SimpleNamespace(
-            name=self.pulsar_name,
-            toas=self.ssb_toa_s,
-            freqs=self.frequency_mhz,
-            pos=self.sky_position_icrs,
+            name=self.pulsar.name,
+            toas=self.pulsar.toas,
+            freqs=self.pulsar.freqs,
+            pos=self.pulsar.pos,
         )
 
     def to_discovery_det_timing_design_view(self) -> SimpleNamespace:
@@ -146,98 +195,65 @@ class PreparedTimingData:
         :rtype: SimpleNamespace
         """
         return SimpleNamespace(
-            matrix=self.timing_design_matrix,
-            labels=self.timing_design_labels,
+            matrix=self.pulsar.Mmat,
+            labels=tuple(self.pulsar.fitpars),
             units=self.timing_design_units,
         )
 
-    def __post_init__(self) -> None:
-        """Diagnose the compact scientific contract without mutating data."""
-        if not isinstance(self.pulsar_name, str):
-            raise TypeError("pulsar_name must be a string")
-        if not self.pulsar_name.strip():
-            raise ValueError("pulsar_name must be nonblank")
+    def to_discovery_measurement_view(self, *, selection_flag: str) -> SimpleNamespace:
+        """
+        The pulsar's relative SSB clock is translated to a small positive clock
+        before calling Discovery, preserving float64 sub-second differences and
+        keeping selected rows distinct from backend rows that Discovery masks to
+        zero.  Both global and per-backend epoch memberships are checked before the view is returned.
+        """
+        from discovery import signals
 
-        if self.residual_s.ndim != 1:
-            raise ValueError("residual_s must be 1-dimensional")
-        n_rows = self.residual_s.size
-        if n_rows == 0:
-            raise ValueError("PreparedTimingData must contain at least one row")
-
-        for name in (
-            "ssb_toa_s",
-            "state_time_s",
-            "nominal_uncertainty_s",
-            "frequency_mhz",
-            "backend_flags",
-        ):
-            values = getattr(self, name)
-            if values.ndim != 1 or values.size != n_rows:
-                raise ValueError(f"{name} must be 1-dimensional and have {n_rows} rows")
-
-        for name in (
-            "residual_s",
-            "ssb_toa_s",
-            "state_time_s",
-            "nominal_uncertainty_s",
-            "frequency_mhz",
-        ):
-            if not np.all(np.isfinite(getattr(self, name))):
-                raise ValueError(f"{name} must be finite")
-        for name in ("nominal_uncertainty_s", "frequency_mhz"):
-            if np.any(getattr(self, name) <= 0.0):
-                raise ValueError(f"{name} must be positive")
-        if np.ndim(self.omega_ref_rad_s) != 0:
-            raise ValueError("omega_ref_rad_s must be a scalar")
-        if not np.isfinite(self.omega_ref_rad_s) or self.omega_ref_rad_s <= 0.0:
-            raise ValueError("omega_ref_rad_s must be finite and positive")
-
-        if any(not isinstance(item, str) for item in self.backend_flags):
-            raise TypeError("backend_flags values must be strings")
-        if any(not item.strip() for item in self.backend_flags):
-            raise ValueError("backend_flags values must be nonblank")
-
-        if self.state_time_s[0] != 0.0:
-            raise ValueError("state_time_s must start at zero")
-        if np.any(np.diff(self.state_time_s) < 0.0):
-            raise ValueError("state_time_s must be chronologically nondecreasing")
-        position = self.sky_position_icrs
-        if position.shape != (3,) or not np.all(np.isfinite(position)):
-            raise ValueError("sky_position_icrs must be a finite length-3 vector")
-        if not np.isclose(np.linalg.norm(position), 1.0, rtol=1.0e-10, atol=1.0e-12):
-            raise ValueError("sky_position_icrs must be a unit vector")
-
-        design = self.timing_design_matrix
-        if design.ndim != 2 or design.shape[0] != n_rows:
-            raise ValueError("timing_design_matrix must have shape (n_rows, n_columns)")
-        if not np.all(np.isfinite(design)):
-            raise ValueError("timing_design_matrix must be finite")
-
-        labels = self.timing_design_labels
-        units = self.timing_design_units
-        for name, values in (
-            ("timing_design_labels", labels),
-            ("timing_design_units", units),
-        ):
-            if any(not isinstance(item, str) for item in values):
-                raise TypeError(f"{name} values must be strings")
-        if design.shape[1] != len(labels) or len(labels) != len(units):
+        # resolve and validate the selected flag before quantization
+        if selection_flag not in self.pulsar.flags:
             raise ValueError(
-                "timing design matrix columns, labels, and units must have "
-                "equal lengths"
+                f"Measurement flag {selection_flag!r} not found in pulsar.flags"
             )
-        if len(set(labels)) != len(labels):
-            raise ValueError("timing_design_labels must be unique")
-        if any(not label.strip() for label in labels):
-            raise ValueError("timing_design_labels must be nonblank")
-        if any(not unit.strip() for unit in units):
-            raise ValueError("timing_design_units must be explicit and nonblank")
-        retained_owned = _OWNED_TIMING_LABELS.intersection(labels)
-        if retained_owned:
+        backend_flags = self.pulsar.flags[selection_flag]
+        if any(value is None or not value.strip() for value in backend_flags):
             raise ValueError(
-                "retained PINT design labels duplicate physical-model ownership: "
-                + ", ".join(sorted(retained_owned))
+                f"Measurement flag {selection_flag!r} must be nonblank on every TOA"
             )
 
+        minimum = float(np.min(self.pulsar.toas))
+        # The smallest selected TOA must also sit more than Discovery's one-second
+        # quantization width above the masked zero rows of other backends.
+        # The minimum input time is mapped to exactly two seconds.
+        translation = 2.0 - minimum
+        translated_toa_s = self.pulsar.toas + translation
+        if not np.all(np.isfinite(translated_toa_s)) or np.any(translated_toa_s <= 1.0):
+            raise ValueError(
+                "Discovery quantization TOAs must be finite and more than one second "
+                "above masked zero rows"
+            )
+        if not np.array_equal(
+            signals.quantize(self.pulsar.toas), signals.quantize(translated_toa_s)
+        ):
+            raise ValueError(
+                "Positive Discovery clock translation changed global epoch membership"
+            )
+        for backend in np.unique(backend_flags):
+            selected = backend_flags == backend
+            if not np.array_equal(
+                signals.quantize(self.pulsar.toas[selected]),
+                signals.quantize(translated_toa_s[selected]),
+            ):
+                raise ValueError(
+                    "Positive Discovery clock translation changed a backend's ECORR "
+                    "epoch membership"
+                )
+        return SimpleNamespace(
+            name=self.pulsar.name,
+            toas=translated_toa_s,
+            toaerrs=self.pulsar.toaerrs,
+            backend_flags=backend_flags,
+            pos=self.pulsar.pos,
+        )
 
-__all__ = ["PreparedTimingData"]
+
+__all__ = ["SpinPulsar"]

@@ -1,3 +1,4 @@
+from copy import copy
 from dataclasses import replace
 
 import jax
@@ -5,10 +6,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
 from psrspin.hybrid import HybridModel
-from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
-    TimingPrior,
     build_discovery_linear_model,
 )
 from psrspin.observations.measurement_noise import (
@@ -19,27 +20,31 @@ from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
 
 
-def _dataset() -> PreparedTimingData:
+def _spin_pulsar() -> SpinPulsar:
+    from discovery.pulsar import Pulsar
+
     ssb_time = np.array([0.0, 0.2, 0.35, 1.0e6, 1.0e6 + 0.2, 2.0e6])
     state_time = ssb_time + np.array([0.01, 0.02, 0.03, 0.01, 0.02, 0.01])
     state_time -= state_time[0]
-    return PreparedTimingData(
-        pulsar_name="J1234+5678",
-        residual_s=np.array([1.0, -2.0, 1.5, -0.7, 0.5, -1.0]) * 1.0e-6,
-        ssb_toa_s=ssb_time,
-        state_time_s=state_time,
-        nominal_uncertainty_s=np.array([1.0, 1.5, 2.0, 1.2, 1.8, 1.4]) * 1.0e-6,
-        frequency_mhz=np.array([700.0, 900.0, 1200.0, 800.0, 1400.0, 1000.0]),
-        backend_flags=np.array(["A", "A", "B", "A", "B", "B"]),
-        omega_ref_rad_s=100.0,
-        sky_position_icrs=np.array([1.0, 0.0, 0.0]),
-        timing_design_matrix=np.column_stack(
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.array([1.0, -2.0, 1.5, -0.7, 0.5, -1.0]) * 1.0e-6
+    pulsar.toas = ssb_time
+    pulsar.toaerrs = np.array([1.0, 1.5, 2.0, 1.2, 1.8, 1.4]) * 1.0e-6
+    pulsar.freqs = np.array([700.0, 900.0, 1200.0, 800.0, 1400.0, 1000.0])
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = np.column_stack(
             (
                 np.linspace(-1.0, 1.0, 6),
                 np.array([0.3, -0.2, 0.1, 0.4, -0.1, 0.2]),
             )
-        ),
-        timing_design_labels=("PX", "DMX_0001"),
+        )
+    pulsar.fitpars = ("PX", "DMX_0001")
+    pulsar.flags = {"be": np.array(["A", "A", "B", "A", "B", "B"])}
+    return SpinPulsar(
+        pulsar=pulsar,
+        state_time_s=state_time,
+        omega_ref_rad_s=100.0,
         timing_design_units=("mas", "pc / cm3"),
     )
 
@@ -88,20 +93,21 @@ def _physical_parameters():
 
 @pytest.fixture
 def hybrid_case():
-    dataset = _dataset()
+    spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(),
-        dataset.to_discovery_measurement_view(),
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=1,
         n_chromatic_fourier_modes=1,
         n_achromatic_robustness_fourier_modes=1,
-        timing_prior=TimingPrior(
-            labels=dataset.timing_design_labels,
-            units=dataset.timing_design_units,
+        timing=GaussianTimingConfig(
+            labels=spin_pulsar.pulsar.fitpars,
+            units=spin_pulsar.timing_design_units,
             covariance=np.array([[4.0e-12, 1.0e-12], [1.0e-12, 9.0e-12]]),
         ),
     )
@@ -136,16 +142,18 @@ def _dense_value(hybrid_model, linear_model, parameters):
 
 
 def test_observation_facade_matches_low_level_composition():
-    dataset = _dataset()
+    spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(),
-        dataset.to_discovery_measurement_view(),
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     measurement_adapter = build_discovery_measurement_adapter(
-        dataset.to_discovery_measurement_view()
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     block_layout = build_timing_measurement_block_layout(
-        dataset.to_timing_observation_view(), measurement_adapter
+        spin_pulsar.to_timing_observation_view(), measurement_adapter
     )
     parameters = _measurement_parameters(observation_model)
 
@@ -164,10 +172,73 @@ def test_observation_facade_matches_low_level_composition():
         observation_model.state_time_s, block_layout.state_time_s
     )
 
-    responses = np.arange(dataset.n_rows * 2, dtype=np.float64).reshape(-1, 2)
+    responses = np.arange(spin_pulsar.n_rows * 2, dtype=np.float64).reshape(-1, 2)
     np.testing.assert_array_equal(
         observation_model.pad_row_responses(responses),
         block_layout.pad_row_responses(responses),
+    )
+
+
+@pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
+def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spindown):
+    spin_pulsar = _spin_pulsar()
+    measurement = build_timing_observation_model(
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+    )
+    linear = build_discovery_linear_model(
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
+        n_dm_fourier_modes=1,
+        n_chromatic_fourier_modes=0,
+        n_achromatic_robustness_fourier_modes=0,
+        timing=FlatTimingConfig(),
+    )
+    physical = TwoComponentTimingModel(
+        measurement.state_time_s,
+        marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+    )
+    hybrid = HybridModel(physical, measurement, linear)
+    parameters = {
+        **{
+            name: value
+            for name, value in _physical_parameters().items()
+            if name not in physical.flat_parameter_names
+        },
+        **_measurement_parameters(measurement),
+        **_linear_model_parameters(linear),
+    }
+
+    # Independently fill the ragged blocks: physical columns are the timing
+    # responses to (phase, spin, spin-down); timing columns retain their rows.
+    rows_by_block = measurement.row_indices_by_block
+    n_physical_flat = 3 if marginalize_phase_spin_spindown else 0
+    n_flat = n_physical_flat + spin_pulsar.pulsar.Mmat.shape[1]
+    expected_flat = np.zeros(
+        (len(rows_by_block), max(rows.size for rows in rows_by_block), n_flat)
+    )
+    elapsed = np.asarray(measurement.state_time_s - measurement.state_time_s[0])
+    for block, rows in enumerate(rows_by_block):
+        if n_physical_flat:
+            expected_flat[block, :rows.size, :n_physical_flat] = -np.array(
+                [1.0, elapsed[block], 0.5 * elapsed[block] ** 2]
+            ) / spin_pulsar.omega_ref_rad_s
+        expected_flat[block, :rows.size, n_physical_flat:] = spin_pulsar.pulsar.Mmat[
+            rows
+        ]
+    np.testing.assert_allclose(hybrid._flat_design_mat, expected_flat, rtol=1.0e-15)
+
+    kf_inputs, proper_design = hybrid.prepare(parameters)
+    covariance = linear.evaluate_coefficient_covariance(_linear_model_parameters(linear))
+    expected = dense_hybrid_loglike(
+        kf_inputs, proper_design, covariance, flat_design_matrix=expected_flat
+    )
+    np.testing.assert_allclose(
+        hybrid.log_likelihood(parameters), expected, rtol=1.0e-8, atol=1.0e-8
+    )
+    np.testing.assert_allclose(
+        jax.jit(hybrid.log_likelihood)(parameters), expected, rtol=1.0e-8, atol=1.0e-8
     )
 
 
@@ -276,24 +347,27 @@ def test_hybrid_owns_one_exact_public_parameter_partition(hybrid_case):
 
 
 def test_hybrid_supports_pure_kf_without_discovery_coefficients():
-    dataset = _dataset()
-    dataset = replace(
-        dataset,
-        timing_design_matrix=np.empty((dataset.n_rows, 0)),
-        timing_design_labels=(),
+    spin_pulsar = _spin_pulsar()
+    pulsar = copy(spin_pulsar.pulsar)
+    pulsar.Mmat = np.empty((spin_pulsar.n_rows, 0))
+    pulsar.fitpars = ()
+    spin_pulsar = replace(
+        spin_pulsar,
+        pulsar=pulsar,
         timing_design_units=(),
     )
     observation_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(),
-        dataset.to_discovery_measurement_view(),
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
         TwoComponentTimingModel(observation_model.state_time_s),

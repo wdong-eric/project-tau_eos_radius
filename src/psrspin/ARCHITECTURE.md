@@ -7,9 +7,9 @@ state-space formulation.
 
 1. `load_run_config` validates one versioned TOML file and resolves its paths.
 2. Observational runs use PINT to evaluate `.par/.tim` once. Synthetic work
-   constructs `PreparedTimingData` and passes it directly to `assemble_runtime`.
+   constructs `SpinPulsar` and passes it directly to `assemble_runtime`.
    Sampling never calls PINT.
-3. `TimingObservationModel` combines Discovery EFAC/T2EQUAD and
+3. `TimingObservationModel` combines Discovery EFAC/EQUAD and
    singleton-inclusive ECORR with the parameter-independent timing-block
    geometry. Discovery also supplies Fourier responses, power-law coefficient
    covariances, and Woodbury algebra to the separate linear model.
@@ -22,9 +22,9 @@ state-space formulation.
    and local jaxns.
 
 ```text
-PINT .par/.tim ---------> PreparedTimingData
-synthetic construction -> PreparedTimingData
-CONFIG.toml + PreparedTimingData
+PINT .par/.tim ---------> SpinPulsar
+synthetic construction -> SpinPulsar
+CONFIG.toml + SpinPulsar
   -> TimingObservationModel + marginalized linear components
   -> physical 2C or 1C dynamics
   -> HybridModel
@@ -34,24 +34,43 @@ CONFIG.toml + PreparedTimingData
 
 ## Public contracts
 
-- `psrspin.observations.PreparedTimingData`: repository-owned timing products
-  with ordered arrays, explicit SSB and pulse-emission clocks, units, and one
-  scalar reference spin frequency. Construction validates the scientific
-  contract at the prepared-data boundary.
+- `psrspin.observations.SpinPulsar`: a Discovery `Pulsar` plus the physical
+  pulse-emission clock, reference spin frequency, and optional timing-column
+  units. Construction validates their shared row order and scientific contract.
+  `pulsar.toas` holds the relative SSB clock; `state_time_s` holds the relative
+  pulse-emission clock. `pulsar.flags` preserves PINT's resolved flags in this
+  same row order, with `None` for missing values. The measurement view checks
+  coverage of the selected flag. No live PINT objects are retained.
 - `psrspin.parameters.ParameterRegistry`: exact likelihood-coordinate names;
   no aliases, derived defaults, or hidden prior transforms.
 - `psrspin.observations.TimingObservationModel`: the one public owner of
   Discovery measurement noise and timing-block geometry.
+- `psrspin.observations.design.DiscoveryLinearModel`: Fourier and Gaussian
+  timing design columns with a proper coefficient covariance, plus separate
+  improper-flat timing columns. `linear_components.timing` defaults to
+  `improper_flat_marginalized`; the explicit `gaussian_marginalized` alternative
+  requires matching labels, units, and a proper covariance.
 - `psrspin.hybrid.HybridModel`: one assembled physical, measurement, and linear
   design model with a JAX-float64 normalized likelihood.
 - `psrspin.runtime.RuntimeComponents`: the five top-level runtime products:
-  `config`, `dataset`, `hybrid_model`, `registry`, and `numpyro_model`.
+  `config`, `spin_pulsar`, `hybrid_model`, `registry`, and `numpyro_model`.
   Scientific collaborators are reached through `hybrid_model`, not duplicated
   here.
-- `psrspin.config.RunConfig`: strict schema v1 with unknown fields rejected.
-  Its fixed measurement-convention literals document the T2EQUAD and
-  singleton-inclusive `enterprise=False` ECORR choices in every resolved run;
-  they do not select alternate internal paths.
+- `psrspin.config.RunConfig`: strict schema v2 with unknown fields rejected;
+  schema-v1 run configurations are unsupported.
+  `measurement.selection_flag` selects the exact flag key used to group
+  measurement noise. `measurement.equad_convention` declares `t2equad`
+  (`EFAC^2 * (sigma_TOA^2 + EQUAD^2)`) or `tnequad`
+  (`EFAC^2 * sigma_TOA^2 + EQUAD^2`). The runtime forwards this validated
+  configuration to Discovery's measurement factory. ECORR stays separate
+  with `enterprise=False` singleton supports. PINT environment settings come
+  from the `.par` file or pinned-PINT defaults.
+  Measurement priors and fixed values live under `[measurement.parameters]` as
+  case-sensitive full-name glob patterns. Runtime assembly requires exactly one
+  match for each measurement name and at least one use of each pattern. It
+  merges that expansion with the exact physical/linear declarations under
+  `[parameters]`, rejecting overlap. Resolved TOML preserves the original
+  patterns; the registry receives exact names in model order.
 - `psrspin.hybrid.HybridModel.simulate_hybrid_residuals`: one fixed-linearization
   residual simulator using the assembled physical dynamics, Discovery
   measurement terms, and marginalized linear components in dataset array order.
@@ -65,7 +84,7 @@ columns under an improper flat prior after KF whitening. The two-component-only
 `initial_delta_lag` mode either retains `delta_lag_0` explicitly or incorporates
 its stationary Gaussian variance into `P0`. Discovery parameter names are
 retained exactly as produced by its pinned factories. Here `lag` is the
-equilibrium lag: phase-only data are exactly invariant to it, so schema-v1
+equilibrium lag: phase-only data are exactly invariant to it, so
 inference requires it to be fixed. It remains in the dynamics only to locate
 the hidden superfluid-frequency coordinate. In the deterministic `Q_xitot=0` limit,
 `ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
@@ -80,12 +99,15 @@ psrspin corner RUN_DIRECTORY [--save-to PATH] [--parameters NAME [NAME ...]]
 
 The `run` command executes an observational configuration and requires PINT
 `.par/.tim` input. Synthetic workflows instead call
-`assemble_runtime(config, dataset)`. Only output location and progress display
+`assemble_runtime(config, spin_pulsar)`. Only output location and progress display
 can be overridden for `run`; scientific and sampler settings remain in TOML.
 
-The `corner` command post-processes any completed run directory containing
-`resolved_config.toml` and `samples.nc`. It displays the figure interactively
-unless `--save-to` is supplied, and `--parameters` optionally selects a subset.
+The `corner` command post-processes completed schema-v2 run directories containing
+`resolved_config.toml` and `samples.nc`. It resolves each plotted name from the
+exact physical/linear declarations or the measurement pattern matcher, without
+rerunning PINT or requiring unused patterns to appear in the selected samples.
+It displays the figure interactively unless `--save-to` is supplied, and
+`--parameters` optionally selects a subset.
 
 Each run records:
 
@@ -101,7 +123,7 @@ timing-file `INCLUDE` trees, so the runtime does not implement speculative tree
 discovery or path rewriting. In the persisted `resolved_config.toml`, the PINT
 input paths name those copies relative to the output directory and
 `output.directory = "."`, making it an output-local replay recipe. Synthetic
-runs assembled from in-memory `PreparedTimingData` do not create `inputs/`.
+runs assembled from in-memory `SpinPulsar` do not create `inputs/`.
 
 An output directory is a trusted single-run workspace: the user must not point
 unrelated runs or concurrent writers at the same directory. The runtime does
@@ -112,6 +134,12 @@ are published atomically. Jaxns retains its native checkpoint/results files and
 their schema-v3 sampler-compatibility checks; the checkpoint metadata contains
 no separate run identity. Nested evidence is marked complete only when jaxns
 reports the requested `dlogZ` termination criterion.
+
+Jaxns runs with active improper-flat components emit a warning and still save
+their computed evidence. Absolute evidence depends on arbitrary improper-prior
+normalization. Comparisons require cancellation under the same prior measure and
+normalization conventions; matching component names alone does not establish
+this.
 
 ## Package ownership
 

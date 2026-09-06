@@ -1,53 +1,64 @@
 import numpy as np
 import pytest
 
+from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
 from psrspin.hybrid import HybridModel
-from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
-    TimingPrior,
     build_discovery_linear_model,
 )
 from psrspin.statespace import TwoComponentTimingModel
 
 
-def _dataset() -> PreparedTimingData:
+def _spin_pulsar(*, retain_timing: bool = True) -> SpinPulsar:
+    from discovery.pulsar import Pulsar
+
     row_order = np.array([1, 2, 3, 0], dtype=np.int64)
     times = np.array([20.0, 0.0, 0.2, 10.0], dtype=np.float64)[row_order]
     uncertainty_s = np.array([1.0, 1.5, 2.0, 1.2]) * 1.0e-5
     frequency_mhz = np.array([1400.0, 700.0, 900.0, 1200.0])
     timing_design_matrix = np.array([[0.4], [-1.0], [0.5], [0.2]])
-    return PreparedTimingData(
-        pulsar_name="J1234+5678",
-        residual_s=np.zeros(times.size),
-        ssb_toa_s=times,
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.zeros(times.size)
+    pulsar.toas = times
+    pulsar.toaerrs = uncertainty_s[row_order]
+    pulsar.freqs = frequency_mhz[row_order]
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = (
+        timing_design_matrix[row_order] if retain_timing else np.empty((times.size, 0))
+    )
+    pulsar.fitpars = ("PX",) if retain_timing else ()
+    pulsar.flags = {"be": np.full(times.size, "A")}
+    return SpinPulsar(
+        pulsar=pulsar,
         state_time_s=times,
-        nominal_uncertainty_s=uncertainty_s[row_order],
-        frequency_mhz=frequency_mhz[row_order],
-        backend_flags=np.full(times.size, "A"),
         omega_ref_rad_s=100.0,
-        sky_position_icrs=np.array([1.0, 0.0, 0.0]),
-        timing_design_matrix=timing_design_matrix[row_order],
-        timing_design_labels=("PX",),
-        timing_design_units=("mas",),
+        timing_design_units=("mas",) if retain_timing else (),
     )
 
 
-def _hybrid_model_and_parameters():
-    dataset = _dataset()
+def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
+    spin_pulsar = _spin_pulsar(retain_timing=retain_timing)
     measurement_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(),
-        dataset.to_discovery_measurement_view(),
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     linear_design_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=TimingPrior(
-            labels=dataset.timing_design_labels,
-            units=dataset.timing_design_units,
-            covariance=np.array([[4.0e-10]]),
+        timing=(
+            FlatTimingConfig()
+            if flat_timing
+            else GaussianTimingConfig(
+                labels=spin_pulsar.pulsar.fitpars,
+                units=spin_pulsar.timing_design_units,
+                covariance=np.array([[4.0e-10]]),
+            )
         ),
     )
     hybrid_model = HybridModel(
@@ -155,3 +166,42 @@ def test_canonical_simulator_rejects_improper_flat_physical_parameters():
         match=r"improper-flat.*delta_phic_0.*delta_omgc_0.*delta_omgc_dot",
     ):
         flat_model.simulate_hybrid_residuals(flat_parameters, seed=314)
+
+
+@pytest.mark.parametrize("flat_physical", (False, True))
+def test_canonical_simulator_rejects_improper_flat_timing_components(flat_physical):
+    model, parameters = _hybrid_model_and_parameters(flat_timing=True)
+    if flat_physical:
+        model = HybridModel(
+            TwoComponentTimingModel(
+                model.measurement_model.state_time_s,
+                marginalize_phase_spin_spindown=True,
+            ),
+            model.measurement_model,
+            model.linear_design_model,
+        )
+    parameters = {name: parameters[name] for name in model.parameter_names}
+
+    assert model.n_improper_flat_coeffs == (4 if flat_physical else 1)
+    with pytest.raises(ValueError, match=r"improper-flat components:.*PX") as error:
+        model.simulate_hybrid_residuals(parameters, seed=314)
+    for name in model.improper_flat_component_names:
+        assert name in str(error.value)
+
+
+def test_canonical_simulator_allows_flat_mode_without_retained_columns():
+    model, parameters = _hybrid_model_and_parameters(
+        flat_timing=True, retain_timing=False
+    )
+
+    simulation = model.simulate_hybrid_residuals(parameters, seed=314)
+
+    assert model.n_improper_flat_coeffs == 0
+    assert model.improper_flat_component_names == ()
+    assert simulation.latent_coefficients.shape == (0,)
+    np.testing.assert_array_equal(simulation.linear_component_residual_s, np.zeros(4))
+    np.testing.assert_allclose(
+        simulation.residual_s,
+        simulation.physical_residual_s + simulation.measurement_noise_s,
+    )
+    assert np.all(np.isfinite(simulation.residual_s))

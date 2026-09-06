@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from psrspin.config import FlatTimingConfig, MeasurementConfig
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     load_nested_results,
@@ -14,7 +15,7 @@ from psrspin.inference import (
     summarize_nuts_diagnostics,
 )
 from psrspin.inference.nested import load_nested_checkpoint
-from psrspin.observations import PreparedTimingData, build_timing_observation_model
+from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
 )
@@ -41,40 +42,45 @@ class _LogUniformHybridModel:
         return -0.5 * offset**2
 
 
-def _dataset(residual_s=None) -> PreparedTimingData:
+def _spin_pulsar(residual_s=None) -> SpinPulsar:
+    from discovery.pulsar import Pulsar
+
     n_rows = 10
     times = 1.0e3 * np.arange(n_rows, dtype=np.float64)
     uncertainty_s = 2.0e-5
     if residual_s is None:
         residual_s = np.zeros(n_rows, dtype=np.float64)
-    return PreparedTimingData(
-        pulsar_name="J1234+5678",
-        residual_s=np.asarray(residual_s, dtype=np.float64),
-        ssb_toa_s=times,
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.asarray(residual_s, dtype=np.float64)
+    pulsar.toas = times
+    pulsar.toaerrs = np.full(n_rows, uncertainty_s)
+    pulsar.freqs = np.linspace(800.0, 1400.0, n_rows)
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = np.empty((n_rows, 0), dtype=np.float64)
+    pulsar.fitpars = ()
+    pulsar.flags = {"be": np.full(n_rows, "A")}
+    return SpinPulsar(
+        pulsar=pulsar,
         state_time_s=times,
-        nominal_uncertainty_s=np.full(n_rows, uncertainty_s),
-        frequency_mhz=np.linspace(800.0, 1400.0, n_rows),
-        backend_flags=np.full(n_rows, "A"),
         omega_ref_rad_s=100.0,
-        sky_position_icrs=np.array([1.0, 0.0, 0.0]),
-        timing_design_matrix=np.empty((n_rows, 0), dtype=np.float64),
-        timing_design_labels=(),
         timing_design_units=(),
     )
 
 
-def _hybrid_model(dataset):
+def _hybrid_model(spin_pulsar):
     measurement_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(),
-        dataset.to_discovery_measurement_view(),
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     linear_design_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
         TwoComponentTimingModel(measurement_model.state_time_s),
@@ -86,7 +92,7 @@ def _hybrid_model(dataset):
 
 @pytest.fixture(scope="module")
 def sampler_case():
-    truth_hybrid_model, truth_measurement_model = _hybrid_model(_dataset())
+    truth_hybrid_model, truth_measurement_model = _hybrid_model(_spin_pulsar())
     truth = {
         "tau": 2.0e4,
         "lag": 4.0e-6,
@@ -106,7 +112,7 @@ def sampler_case():
         else:  # pragma: no cover - pinned Discovery factory contract
             raise AssertionError(f"unexpected Discovery measurement parameter {name!r}")
     simulated = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260815)
-    hybrid_model, measurement_model = _hybrid_model(_dataset(simulated.residual_s))
+    hybrid_model, measurement_model = _hybrid_model(_spin_pulsar(simulated.residual_s))
 
     specifications = {
         name: (

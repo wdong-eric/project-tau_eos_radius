@@ -1,11 +1,12 @@
 """Build marginalized retained-timing and Fourier-GP terms through Discovery.
 
 The prepared timing boundary supplies separate Fourier-pulsar and labeled
-timing-design views, while psrspin configuration supplies the proper
-coefficient covariance for retained PINT timing columns.  Pinned Discovery
-supplies the DM, chromatic, and optional achromatic-robustness Fourier terms and
-performs the compound Woodbury marginalization after Kalman innovation
-whitening.  The physical state-space model remains outside this boundary.
+timing-design views. Configuration selects a proper Gaussian prior or an
+improper-flat prior for retained timing columns. Pinned Discovery supplies the
+Fourier terms and proper coefficient covariance for Woodbury marginalization
+after Kalman innovation whitening. Flat timing columns are returned separately
+for the hybrid model's combined flat projection. The physical state-space
+model remains outside this boundary.
 """
 
 from __future__ import annotations
@@ -18,37 +19,8 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from psrspin.config import TimingPriorConfig
 from psrspin.statespace._shapes import VectorD
-
-
-@dataclass(frozen=True, eq=False)
-class TimingPrior:
-    """Covariance specification for retained PINT timing coefficients.
-
-    ``labels`` and ``units`` identify the exact, untransformed columns of the PINT
-    design matrix.  In the canonical runtime, ``covariance`` is the zero-mean
-    proper Gaussian prior already validated by
-    :class:`~psrspin.config.TimingPriorConfig` and converted to a NumPy array by
-    the runtime assembler.  :func:`build_discovery_linear_model` checks only that
-    these coordinates match the retained timing-design view.  Constructing this
-    data container alone performs no validation.
-
-    Examples
-    --------
-    >>> prior = TimingPrior(
-    ...     labels=("A1",),
-    ...     units=("1 / (Hz lsec)",),
-    ...     covariance=np.array([[4.0]]),
-    ... )
-    >>> prior.labels
-    ('A1',)
-    >>> np.asarray(prior.covariance).tolist()
-    [[4.0]]
-    """
-
-    labels: tuple[str, ...]
-    units: tuple[str, ...]
-    covariance: np.ndarray = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True, eq=False)
@@ -58,11 +30,18 @@ class DiscoveryLinearModel:
     At a parameter mapping ``theta``, the adapter supplies the combined ``N x K``
     design matrix ``T(theta)`` and a ``K x K`` coefficient covariance
     ``Phi(theta)``.  The Fourier coefficients use Discovery's sine/cosine
-    coordinates; only the retained timing coefficients remain in the original
-    labeled PINT coordinates.  For a latent coefficient vector ``a``, ``T a`` is
+    coordinates; Gaussian timing coefficients remain in the original labeled
+    PINT coordinates. For a latent coefficient vector ``a``, ``T a`` is
     a row-aligned residual in seconds and ``T Phi T.T`` is a covariance in
     seconds squared.  ``n_design_coeffs`` therefore counts two coefficients
-    per requested Fourier frequency plus one per retained timing column.
+    per requested Fourier frequency plus one per Gaussian timing column.
+
+    ``gaussian_design_labels`` and ``gaussian_design_units`` identify the
+    Gaussian timing columns. Improper-flat timing columns are carried in
+    ``improper_flat_design_matrix`` with shape ``(n_rows, n_flat)`` and column
+    names in ``improper_flat_component_names``. They share the observation row
+    order and contribute only to ``n_improper_flat_coefficients``; they have
+    no proper coefficient covariance in ``Phi``.
 
     Instances are normally produced by :func:`build_discovery_linear_model`.
     The object does not itself evaluate a likelihood: downstream code first
@@ -87,27 +66,35 @@ class DiscoveryLinearModel:
     n_dm_fourier_modes: int
     n_chromatic_fourier_modes: int
     n_achromatic_robustness_fourier_modes: int
-    timing_design_labels: tuple[str, ...]
-    timing_design_units: tuple[str, ...]
+    gaussian_design_labels: tuple[str, ...]
+    gaussian_design_units: tuple[str, ...]
     coefficient_prior: Any = field(repr=False, compare=False)
     _design_matrix: Any = field(repr=False, compare=False)
+    improper_flat_design_matrix: np.ndarray = field(repr=False, compare=False)
+    improper_flat_component_names: tuple[str, ...]
 
     @property
     def n_design_coeffs(self) -> int:
-        """Return the complete Fourier-plus-timing coefficient dimension."""
+        """Return the Fourier-plus-Gaussian-timing coefficient dimension."""
         return 2 * (
             self.n_dm_fourier_modes
             + self.n_chromatic_fourier_modes
             + self.n_achromatic_robustness_fourier_modes
-        ) + len(self.timing_design_labels)
+        ) + len(self.gaussian_design_labels)
+
+    @property
+    def n_improper_flat_coefficients(self) -> int:
+        """Return the number of improper-flat timing columns."""
+        return self.improper_flat_design_matrix.shape[1]
 
     @property
     def component_counts(self) -> dict[str, int]:
-        """Return configured Fourier-frequency and timing-column counts.
+        """Return configured Fourier-frequency and Gaussian timing-column counts.
 
         The three Fourier counts are the numbers passed to Discovery's basis
         factories, not their sine/cosine column counts.  Consequently the total
-        latent dimension is twice their sum plus ``n_timing_coefficients``.
+        proper latent dimension is twice their sum plus
+        ``n_timing_coefficients``, which counts Gaussian timing columns.
 
         Schematic example
         -----------------
@@ -125,7 +112,7 @@ class DiscoveryLinearModel:
             "n_achromatic_robustness_fourier_modes": (
                 self.n_achromatic_robustness_fourier_modes
             ),
-            "n_timing_coefficients": len(self.timing_design_labels),
+            "n_timing_coefficients": len(self.gaussian_design_labels),
         }
 
     def evaluate_design_matrix(self, parameters: Mapping[str, Any]):
@@ -270,42 +257,42 @@ def build_discovery_linear_model(
     n_dm_fourier_modes: int,
     n_chromatic_fourier_modes: int,
     n_achromatic_robustness_fourier_modes: int,
-    timing_prior: TimingPrior | None,
+    timing: TimingPriorConfig,
 ) -> DiscoveryLinearModel:
-    """Build Discovery Fourier GPs and labeled retained-timing prior blocks.
+    """Build proper Discovery terms and separate improper-flat timing columns.
 
     Each nonzero Fourier count creates one named Discovery power-law process.
-    Discovery contributes two latent columns per requested frequency.  Retained
-    PINT timing columns are appended without normalization or SVD mixing, using
-    the exact label/unit order and the proper covariance supplied by
-    ``timing_prior``.  The physical phase, spin, and spin-down columns removed
-    by the PINT adapter are consequently not marginalized here.
+    Discovery contributes two latent columns per requested frequency. In
+    Gaussian timing mode, retained PINT columns are appended without
+    normalization or SVD mixing, using the exact label/unit order and the
+    validated proper covariance in ``timing``. In flat timing mode, those
+    columns and labels are carried separately from the proper design and
+    covariance, including when no Fourier terms are present.
 
-    ``timing_prior`` is required exactly when the timing-design view contains
-    columns, and its labels and units must match them exactly.  Its covariance
-    has already been validated by :class:`~psrspin.config.TimingPriorConfig`.
-    The Fourier counts are likewise trusted nonnegative integers from validated
-    :class:`~psrspin.config.LinearComponentsConfig`; zero counts simply omit the
-    corresponding process.
+    ``timing`` is a validated configuration. Gaussian labels and units must
+    match the retained timing-design view exactly; covariance validity belongs
+    to :class:`~psrspin.config.GaussianTimingConfig`. Flat mode requires no
+    covariance or timing units, and zero retained columns is a no-op. The
+    Fourier counts are trusted nonnegative integers from validated
+    :class:`~psrspin.config.LinearComponentsConfig`.
+
+    Physical phase, spin, and spin-down columns are excluded by preprocessing;
+    their responses are owned by the physical model.
 
     Schematic example
     -----------------
     .. code-block:: python
 
-        prior = TimingPrior(
-            labels=timing_design_view.labels,
-            units=timing_design_view.units,
-            covariance=timing_covariance,
-        )
         model = build_discovery_linear_model(
             timing_design_view,
             fourier_psr_view,
             n_dm_fourier_modes=30,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
-            timing_prior=prior,
+            timing=config.linear_components.timing,
         )
-        # ``model`` supplies T and Phi; it has not evaluated a likelihood.
+        # Proper T and Phi are separate from model.improper_flat_design_matrix.
+        # The builder has not evaluated a likelihood.
     """
     from discovery import matrix, signals
 
@@ -313,25 +300,27 @@ def build_discovery_linear_model(
     timing_labels = timing_design_view.labels
     timing_units = timing_design_view.units
     n_rows = timing_design_matrix.shape[0]
-    n_timing_coefficients = timing_design_matrix.shape[1]
     if fourier_psr_view.toas.size != n_rows:
         raise ValueError(
             "Discovery Fourier view must have the same number of rows as the timing-design view"
         )
-    if n_timing_coefficients:
-        if timing_prior is None:
-            raise ValueError("timing_prior is required for retained timing columns")
-        if timing_prior.labels != timing_labels:
+    if timing.mode == "gaussian_marginalized":
+        if timing.labels != timing_labels:
             raise ValueError("timing-prior labels must match retained PINT labels")
-        if timing_prior.units != timing_units:
+        if timing.units != timing_units:
             raise ValueError("timing-prior units must match retained PINT units")
-        timing_covariance = timing_prior.covariance
+        gaussian_design_labels = timing_labels
+        gaussian_design_units = timing.units
+        timing_covariance = np.asarray(timing.covariance, dtype=np.float64)
+        improper_flat_design_matrix = np.empty((n_rows, 0), dtype=np.float64)
+        improper_flat_component_names = ()
     else:
-        if timing_prior is not None:
-            raise ValueError(
-                "timing_prior must be None without retained timing columns"
-            )
+        gaussian_design_labels = ()
+        gaussian_design_units = ()
         timing_covariance = np.empty((0, 0), dtype=np.float64)
+        improper_flat_design_matrix = timing_design_matrix
+        improper_flat_component_names = timing_labels
+    n_gaussian_timing_coefficients = len(gaussian_design_labels)
 
     if all(
         count == 0
@@ -339,7 +328,7 @@ def build_discovery_linear_model(
             n_dm_fourier_modes,
             n_chromatic_fourier_modes,
             n_achromatic_robustness_fourier_modes,
-            n_timing_coefficients,
+            n_gaussian_timing_coefficients,
         )
     ):
         return DiscoveryLinearModel(
@@ -348,12 +337,14 @@ def build_discovery_linear_model(
             n_dm_fourier_modes=0,
             n_chromatic_fourier_modes=0,
             n_achromatic_robustness_fourier_modes=0,
-            timing_design_labels=(),
-            timing_design_units=(),
+            gaussian_design_labels=gaussian_design_labels,
+            gaussian_design_units=gaussian_design_units,
             coefficient_prior=None,
             _design_matrix=np.empty(
                 (timing_design_matrix.shape[0], 0), dtype=np.float64
             ),
+            improper_flat_design_matrix=improper_flat_design_matrix,
+            improper_flat_component_names=improper_flat_component_names,
         )
 
     gaussian_terms = []
@@ -377,7 +368,7 @@ def build_discovery_linear_model(
                 )
             )
 
-    if n_timing_coefficients:
+    if n_gaussian_timing_coefficients:
         fixed_timing_covariance = jnp.asarray(timing_covariance)
 
         def timing_covariance_function(parameters):
@@ -403,8 +394,10 @@ def build_discovery_linear_model(
         n_dm_fourier_modes=n_dm_fourier_modes,
         n_chromatic_fourier_modes=n_chromatic_fourier_modes,
         n_achromatic_robustness_fourier_modes=n_achromatic_robustness_fourier_modes,
-        timing_design_labels=timing_labels,
-        timing_design_units=timing_units,
+        gaussian_design_labels=gaussian_design_labels,
+        gaussian_design_units=gaussian_design_units,
         coefficient_prior=compound_gp.Phi,
         _design_matrix=compound_gp.F,
+        improper_flat_design_matrix=improper_flat_design_matrix,
+        improper_flat_component_names=improper_flat_component_names,
     )

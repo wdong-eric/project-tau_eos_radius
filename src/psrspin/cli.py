@@ -89,6 +89,9 @@ def _plot_corner(
     Imports are deferred so that parser/help use does not import the plotting stack.
     The immediate call loads the persisted posterior samples and delegates
     plotting to :func:`~psrspin.inference.plots.make_cornerplot`.
+    Each plotted coordinate uses its exact physical/linear prior or its sole
+    matching measurement declaration. Subset selection leaves other patterns
+    unused; resolving these priors never reconstructs the timing model.
 
     Examples
     --------
@@ -105,6 +108,7 @@ def _plot_corner(
 
     from psrspin.config import load_run_config
     from psrspin.inference.plots import PHYSICAL_LATEX_LABELS, make_cornerplot
+    from psrspin.parameters import match_parameter_pattern
 
     output_path = save_to.expanduser().resolve() if save_to is not None else None
     run_dir = run_directory.expanduser().resolve()
@@ -127,6 +131,12 @@ def _plot_corner(
     plot_idata.posterior = plot_idata.posterior[sampled_names]
 
     param_specs = local_config.parameter_specifications()
+    for name in sampled_names:
+        if name not in param_specs:
+            pattern = match_parameter_pattern(name, local_config.measurement.parameters)
+            param_specs[name] = local_config.measurement.parameters[
+                pattern
+            ].to_specification()
     prior_support = {
         name: (param_specs[name].low, param_specs[name].high) for name in sampled_names
     }

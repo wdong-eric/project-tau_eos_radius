@@ -114,14 +114,28 @@ class HybridModel:
             rows.size for rows in measurement_model.row_indices_by_block
         )
         # _flat_design_mat is parameter-independent
-        self._flat_design_mat = measurement_model.map_state_responses_to_design(
+        physical_flat_design = measurement_model.map_state_responses_to_design(
             physical_model.flat_state_responses
+        )
+        timing_flat_design = measurement_model.pad_row_responses(
+            linear_design_model.improper_flat_design_matrix
+        )
+        self._flat_design_mat = jnp.concatenate(
+            [physical_flat_design, timing_flat_design], axis=-1
+        )
+        self.improper_flat_component_names = (
+            physical_model.flat_parameter_names
+            + linear_design_model.improper_flat_component_names
         )
         self._kernel_product = linear_design_model.make_whitened_kernel_product(
             residual_key=self._Z_KEY,
             design_matrix_key=self._WHITENED_DESIGN_MATRIX_KEY,
             n_padded=n_padded,
         )
+
+    @property
+    def n_improper_flat_coeffs(self) -> int:
+        return self._flat_design_mat.shape[-1]
 
     def log_likelihood(self, parameters: Mapping[str, Scalar]):
         kf_inputs, proper_design = self.prepare(parameters)
@@ -211,9 +225,9 @@ class HybridModel:
         Returns:
             SimulationResult: The result of the simulation containing the simulated residuals and other relevant information.
         """
-        if flat_names := self.physical_model.flat_parameter_names:
+        if self.n_improper_flat_coeffs > 0:
             raise ValueError(
-                f"cannot simulate hybrid residuals with improper-flat physical parameters: {flat_names}; set them to `explicit_parameters`"
+                f"cannot simulate hybrid residuals with improper-flat components: {self.improper_flat_component_names}; use explicit parameters or proper priors for these components"
             )
 
         rng = np.random.default_rng(int(seed))

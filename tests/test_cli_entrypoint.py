@@ -95,6 +95,120 @@ def test_cli_dispatches_corner(monkeypatch, tmp_path):
     }
 
 
+@pytest.fixture
+def corner_run(tmp_path):
+    import arviz as az
+    import numpy as np
+
+    source = config_module.load_run_config(
+        Path(__file__).parents[1] / "configs" / "psrspin.example.toml"
+    )
+    declarations = dict(source.measurement.parameters)
+    declarations["*_log10_ecorr"] = config_module.FixedParameterConfig(
+        kind="fixed", value=-7.0
+    )
+    config = source.model_copy(
+        update={
+            "measurement": source.measurement.model_copy(
+                update={"parameters": declarations}
+            )
+        }
+    )
+    (tmp_path / "resolved_config.toml").write_text(
+        config_module.resolved_config_toml(config)
+    )
+    # Retain a small posterior subset to exercise both exact and patterned priors.
+    # Fixed ECORR has no posterior variable, although its pattern is still saved.
+    az.from_dict(
+        posterior={
+            "tau": np.linspace(1.0e4, 1.0e6, 100)[None, :],
+            "J1234+5678_A_efac": np.linspace(0.8, 1.2, 100)[None, :],
+            "J1234+5678_A_log10_t2equad": np.linspace(-8.0, -6.0, 100)[None, :],
+            "J1234+5678_dmGP_gamma": np.linspace(2.0, 4.0, 100)[None, :],
+        }
+    ).to_netcdf(tmp_path / "samples.nc")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [None, ["J1234+5678_A_efac"], ["J1234+5678_A_log10_t2equad", "tau"]],
+)
+def test_corner_resolves_saved_exact_and_patterned_priors_without_pint(
+    corner_run, monkeypatch, selection
+):
+    import arviz as az
+
+    from psrspin.inference import plots
+    from psrspin.observations import pint
+
+    captured = {}
+    monkeypatch.setattr(plots, "make_cornerplot", lambda **kwargs: captured.update(kwargs))
+
+    def unexpected_preprocessing(*args, **kwargs):
+        pytest.fail("corner must resolve saved priors without running PINT")
+
+    monkeypatch.setattr(pint, "load_spin_pulsar_from_pint", unexpected_preprocessing)
+    cli._plot_corner(
+        corner_run,
+        save_to=corner_run / "corner.png",
+        include_parameters=selection,
+    )
+
+    supports = {
+        "tau": (1.0e3, 1.0e8),
+        "J1234+5678_A_efac": (0.1, 10.0),
+        "J1234+5678_A_log10_t2equad": (-10.0, -3.0),
+        "J1234+5678_dmGP_gamma": (0.0, 7.0),
+    }
+    scales = {
+        "tau": "log",
+        "J1234+5678_A_efac": "log",
+        "J1234+5678_A_log10_t2equad": "linear",
+        "J1234+5678_dmGP_gamma": "linear",
+    }
+    expected_names = (
+        list(az.from_netcdf(corner_run / "samples.nc").posterior.data_vars)
+        if selection is None
+        else selection
+    )
+    assert list(captured["idata"].posterior.data_vars) == expected_names
+    assert captured["prior_support"] == {name: supports[name] for name in expected_names}
+    assert captured["prior_axis_scales"] == {name: scales[name] for name in expected_names}
+    assert captured["out_path"] == corner_run / "corner.png"
+
+
+@pytest.mark.parametrize(
+    ("conflict", "message"),
+    [(False, "no parameter pattern matches"), (True, "multiple parameter patterns match")],
+)
+def test_corner_rejects_uncovered_or_ambiguous_measurement_priors(
+    corner_run, conflict, message
+):
+    path = corner_run / "resolved_config.toml"
+    config = config_module.load_run_config(path)
+    declarations = dict(config.measurement.parameters)
+    if conflict:
+        declarations["J1234+5678_A_efac"] = declarations["*_efac"]
+    else:
+        declarations.pop("*_efac")
+    config = config.model_copy(
+        update={
+            "measurement": config.measurement.model_copy(
+                update={"parameters": declarations}
+            )
+        }
+    )
+    path.write_text(config_module.resolved_config_toml(config))
+
+    with pytest.raises(ValueError, match=message):
+        cli._plot_corner(
+            corner_run,
+            save_to=corner_run / "corner.png",
+            include_parameters=["J1234+5678_A_efac"],
+        )
+
+
 def test_pyproject_registers_psrspin_as_the_sole_software_identity():
     import tomllib
 

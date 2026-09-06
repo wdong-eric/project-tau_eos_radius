@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from psrspin.parameters import ParameterSpec
+from psrspin.parameters import ParameterSpec, match_parameter_pattern
 
 # Use nonnegative signed-64-bit seeds; nested resampling also uses ``seed + 1``.
 _MAX_SEED = 2**63 - 2
@@ -35,33 +35,7 @@ class _StrictModel(BaseModel):
 class PintInputConfig(_StrictModel):
     parfile: Path
     timfile: Path
-    ephem: StrictStr
-    include_bipm: StrictBool
-    bipm_version: StrictStr | None = None
-    planets: StrictBool
-    backend_flag: StrictStr
-    allow_reduced_precision: StrictBool
-
-    @model_validator(mode="after")
-    def validate_clock_settings(self):
-        if self.include_bipm != (self.bipm_version is not None):
-            raise ValueError(
-                "bipm_version is required exactly when include_bipm is true"
-            )
-        if not self.ephem.strip() or not self.backend_flag.strip():
-            raise ValueError("ephem and backend_flag must be nonblank")
-        return self
-
-
-class MeasurementConfig(_StrictModel):
-    """Record the fixed schema-v1 Discovery measurement conventions.
-
-    These literals are scientific declarations in the resolved configuration,
-    not selectors for alternate internal implementations.
-    """
-
-    equad_convention: Literal["t2equad"]
-    ecorr_convention: Literal["enterprise_false_singletons"]
+    allow_reduced_precision: StrictBool = False
 
 
 class TwoComponentPhysicalConfig(_StrictModel):
@@ -102,10 +76,11 @@ PhysicalConfig = Annotated[
 ]
 
 
-class TimingPriorConfig(_StrictModel):
+class GaussianTimingConfig(_StrictModel):
     labels: tuple[StrictStr, ...]
     units: tuple[StrictStr, ...]
     covariance: tuple[tuple[StrictFloat, ...], ...]
+    mode: Literal["gaussian_marginalized"] = "gaussian_marginalized"
 
     @model_validator(mode="after")
     def validate_coordinates(self):
@@ -129,11 +104,20 @@ class TimingPriorConfig(_StrictModel):
         return self
 
 
+class FlatTimingConfig(_StrictModel):
+    mode: Literal["improper_flat_marginalized"] = "improper_flat_marginalized"
+
+
+TimingPriorConfig = Annotated[
+    GaussianTimingConfig | FlatTimingConfig, Field(discriminator="mode")
+]
+
+
 class LinearComponentsConfig(_StrictModel):
     n_dm_fourier_modes: StrictInt = Field(ge=0)
     n_chromatic_fourier_modes: StrictInt = Field(ge=0)
     n_achromatic_robustness_fourier_modes: StrictInt = Field(ge=0)
-    timing_prior: TimingPriorConfig | None = None
+    timing: TimingPriorConfig = Field(default_factory=FlatTimingConfig)
 
 
 class FixedParameterConfig(_StrictModel):
@@ -178,6 +162,85 @@ ParameterConfig = Annotated[
 ]
 
 
+class MeasurementConfig(_StrictModel):
+    """Configure measurement groups and the EQUAD variance convention.
+
+    ``selection_flag`` names the exact row-aligned flag used for mutually
+    exclusive EFAC/EQUAD/ECORR groups. Within each group, EFAC is dimensionless,
+    while the nominal TOA uncertainty ``sigma_TOA`` and EQUAD are in seconds.
+    The diagonal variance, in seconds squared, follows ``equad_convention``:
+
+    ``t2equad``
+        ``EFAC**2 * (sigma_TOA**2 + EQUAD**2)``. EFAC scales both the nominal
+        TOA uncertainty and EQUAD. Discovery uses the ``_log10_t2equad`` suffix.
+    ``tnequad``
+        ``EFAC**2 * sigma_TOA**2 + EQUAD**2``. EFAC scales only the nominal
+        TOA uncertainty. Discovery uses the ``_log10_tnequad`` suffix.
+
+    Both logarithmic parameters represent ``log10(EQUAD / 1 second)``.
+    ECORR remains a separate correlated term with singleton epochs retained;
+    it is not included in either diagonal formula. This configuration validates
+    the declarations; Discovery constructs the covariance terms downstream.
+
+    ``parameters`` maps case-sensitive, whole-name glob patterns to validated
+    prior or fixed-value declarations. Keys are preserved verbatim in resolved
+    TOML. Matching occurs downstream against constructed measurement names.
+
+    Examples
+    --------
+    >>> measurement = MeasurementConfig(
+    ...     selection_flag="group", equad_convention="tnequad"
+    ... )
+    >>> measurement.equad_convention
+    'tnequad'
+    """
+
+    equad_convention: Literal["t2equad", "tnequad"]
+    selection_flag: StrictStr
+    parameters: dict[StrictStr, ParameterConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_settings(self):
+        if not self.selection_flag.strip():
+            raise ValueError("selection_flag must be nonblank")
+        return self
+
+    def parameter_specifications(
+        self, parameter_names: tuple[str, ...]
+    ) -> dict[str, ParameterSpec]:
+        """Expand declarations against the complete set of measurement names.
+
+        Every supplied name must match one pattern, and every pattern must be
+        used. The returned mapping follows ``parameter_names`` order; stored
+        declarations keep their original wildcard keys.
+
+        Examples
+        --------
+        >>> measurement = MeasurementConfig(
+        ...     selection_flag="be", equad_convention="t2equad",
+        ...     parameters={"*_efac": {"kind": "fixed", "value": 1.0}},
+        ... )
+        >>> specifications = measurement.parameter_specifications(
+        ...     ("J1234+5678_A_efac", "J1234+5678_B_efac")
+        ... )
+        >>> tuple(specifications)
+        ('J1234+5678_A_efac', 'J1234+5678_B_efac')
+        >>> specifications["J1234+5678_B_efac"].value
+        1.0
+        """
+        matched_patterns = {
+            name: match_parameter_pattern(name, self.parameters)
+            for name in parameter_names
+        }
+        unused = set(self.parameters) - set(matched_patterns.values())
+        if unused:
+            raise ValueError(f"unused measurement parameter patterns: {sorted(unused)}")
+        return {
+            name: self.parameters[pattern].to_specification()
+            for name, pattern in matched_patterns.items()
+        }
+
+
 class NUTSSamplerConfig(_StrictModel):
     backend: Literal["nuts"]
     seed: StrictInt = Field(ge=0, le=_MAX_SEED)
@@ -215,7 +278,7 @@ class OutputConfig(_StrictModel):
 
 
 class RunConfig(_StrictModel):
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     input: PintInputConfig | None = None
     measurement: MeasurementConfig
     physical: PhysicalConfig
@@ -228,7 +291,7 @@ class RunConfig(_StrictModel):
     @classmethod
     def validate_schema_version_type(cls, value):
         if type(value) is not int:
-            raise ValueError("schema_version must be the integer 1")
+            raise ValueError("schema_version must be the integer 2")
         return value
 
     @field_validator("parameters")

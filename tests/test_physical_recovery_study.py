@@ -1,5 +1,7 @@
+from copy import copy
 import importlib.util
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import arviz as az
@@ -20,7 +22,6 @@ SPEC.loader.exec_module(study_module)
 def _factored_dataset_specification():
     return {
         "pulsar_name": "J1234+5678",
-        "time_origin_mjd_tdb": "60000.0",
         "time_scale_s": 10.0,
         "normalized_epoch_times": [0.0, 0.5, 2.0],
         "epoch_uncertainty_scales": [1.0, 2.0, 0.5],
@@ -33,20 +34,20 @@ def _factored_dataset_specification():
 
 
 def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
-    dataset = study_module._synthetic_dataset(_factored_dataset_specification())
+    spin_pulsar = study_module._synthetic_pulsar(_factored_dataset_specification())
 
     np.testing.assert_array_equal(
-        dataset.state_time_s, [0.0, 0.0, 5.0, 5.0, 20.0, 20.0]
+        spin_pulsar.state_time_s, [0.0, 0.0, 5.0, 5.0, 20.0, 20.0]
     )
-    np.testing.assert_array_equal(dataset.ssb_toa_s, dataset.state_time_s)
+    np.testing.assert_array_equal(spin_pulsar.pulsar.toas, spin_pulsar.state_time_s)
     np.testing.assert_array_equal(
-        dataset.frequency_mhz, [800.0, 1400.0, 800.0, 1400.0, 800.0, 1400.0]
+        spin_pulsar.pulsar.freqs, [800.0, 1400.0, 800.0, 1400.0, 800.0, 1400.0]
     )
     np.testing.assert_array_equal(
-        dataset.nominal_uncertainty_s,
+        spin_pulsar.pulsar.toaerrs,
         [2.0e-6, 1.0e-6, 4.0e-6, 2.0e-6, 1.0e-6, 0.5e-6],
     )
-    np.testing.assert_array_equal(dataset.backend_flags, ["A"] * 6)
+    np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A"] * 6)
 
 
 @pytest.mark.parametrize(
@@ -78,7 +79,7 @@ def test_synthetic_dataset_rejects_invalid_epoch_channel_geometry(updates, messa
     specification = {**_factored_dataset_specification(), **updates}
 
     with pytest.raises(ValueError, match=message):
-        study_module._synthetic_dataset(specification)
+        study_module._synthetic_pulsar(specification)
 
 
 def test_study_dry_run_resolves_the_explicit_cadence_and_cases(tmp_path):
@@ -112,7 +113,7 @@ def test_study_dry_run_resolves_the_explicit_cadence_and_cases(tmp_path):
 
 def test_study_rejects_incomplete_injection_truth(tmp_path):
     study = study_module.load_study(MANIFEST, output_directory=tmp_path)
-    dataset = study_module._synthetic_dataset(study["dataset"])
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     case = next(
         case for case in study["cases"] if case["name"] == "stochastic_ratio_free"
     )
@@ -120,7 +121,7 @@ def test_study_rejects_incomplete_injection_truth(tmp_path):
     incomplete["truth"].pop("ratio")
 
     with pytest.raises(ValueError, match=r"truth must match.*missing=.*ratio"):
-        study_module._prepare_case(incomplete, dataset)
+        study_module._prepare_case(incomplete, spin_pulsar)
 
 
 def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
@@ -129,7 +130,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     study = study_module.load_study(
         FULL_IN_MEMORY_MANIFEST, output_directory=tmp_path / "full-output"
     )
-    dataset = study_module._synthetic_dataset(study["dataset"])
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     result = study_module.run_study(
         FULL_IN_MEMORY_MANIFEST,
         output_directory=tmp_path / "full-output",
@@ -141,17 +142,24 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     assert all(len(case["fit_config_sha256"]) == 64 for case in result["cases"])
     assert result["n_rows"] == 314
     assert result["baseline_s"] == pytest.approx(1092.0 * 86400.0)
-    np.testing.assert_array_equal(dataset.frequency_mhz[:4], [800, 1400] * 2)
-    np.testing.assert_array_equal(dataset.backend_flags, ["A"] * 314)
-    assert dataset.timing_design_matrix.shape == (314, 0)
-    assert np.min(dataset.nominal_uncertainty_s) == pytest.approx(0.64e-6)
-    assert np.max(dataset.nominal_uncertainty_s) == pytest.approx(1.44e-6)
+    np.testing.assert_array_equal(spin_pulsar.pulsar.freqs[:4], [800, 1400] * 2)
+    np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A"] * 314)
+    assert spin_pulsar.pulsar.Mmat.shape == (314, 0)
+    assert np.min(spin_pulsar.pulsar.toaerrs) == pytest.approx(0.64e-6)
+    assert np.max(spin_pulsar.pulsar.toaerrs) == pytest.approx(1.44e-6)
 
     injection_config = study_module.load_run_config(study["injection"]["config"])
-    injection_runtime = study_module.assemble_runtime(injection_config, dataset)
+    injection_runtime = study_module.assemble_runtime(injection_config, spin_pulsar)
     for case in study["cases"]:
         fit_config = study_module.load_run_config(case["fit_config"])
-        assert fit_config.measurement == injection_config.measurement
+        assert (
+            fit_config.measurement.selection_flag
+            == injection_config.measurement.selection_flag
+        )
+        assert (
+            fit_config.measurement.equad_convention
+            == injection_config.measurement.equad_convention
+        )
         assert fit_config.physical == injection_config.physical
         assert fit_config.linear_components == injection_config.linear_components
         ratio = fit_config.parameters["ratio"]
@@ -176,15 +184,18 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
         assert fit_config.sampler.num_samples_per_chain == 2000
         assert fit_config.sampler.target_accept == pytest.approx(0.95)
     truth = study["injection"]["truth"]
+    truth_runtime = study_module._fixed_truth_runtime(injection_runtime, truth)
+    assert truth_runtime.registry.sampled_names == ()
+    assert truth_runtime.registry.fixed_values == truth
     assert truth["Q_xitot"] == pytest.approx(1.0e-28)
-    kf_inputs, _ = injection_runtime.likelihood.prepare(truth)
+    kf_inputs, _ = injection_runtime.hybrid_model.prepare(truth)
     assert np.max(np.abs(np.asarray(kf_inputs.Q))) > 0.0
-    blocks = injection_runtime.likelihood.observation_model.row_indices_by_block
+    blocks = injection_runtime.hybrid_model.measurement_model.row_indices_by_block
     assert len(blocks) == 157
     assert {rows.size for rows in blocks} == {2}
-    assert injection_runtime.likelihood.linear_model.n_design_coeffs == 60
+    assert injection_runtime.hybrid_model.linear_design_model.n_design_coeffs == 60
     dm_design = np.asarray(
-        injection_runtime.likelihood.linear_model.evaluate_design_matrix(truth)
+        injection_runtime.hybrid_model.linear_design_model.evaluate_design_matrix(truth)
     )
     assert np.linalg.matrix_rank(dm_design) == 60
     np.testing.assert_allclose(
@@ -232,6 +243,108 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
         "Q_xitot",
         "J1234+5678_dmGP_log10_A",
     ) in {tuple(pair) for pair in cases["measurement_dm_free"]["correlation_pairs"]}
+
+
+@pytest.fixture
+def injection_artifact_case(tmp_path):
+    study = study_module.load_study(MANIFEST, output_directory=tmp_path / "study")
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
+    case = next(
+        case for case in study["cases"] if case["name"] == "stochastic_ratio_free"
+    )
+    _, _, truth_runtime, truth = study_module._prepare_case(case, spin_pulsar)
+    simulation = truth_runtime.hybrid_model.simulate_hybrid_residuals(
+        truth, seed=314
+    )
+    injected_pulsar = copy(spin_pulsar.pulsar)
+    injected_pulsar.residuals = simulation.residual_s
+    injected_runtime = study_module.assemble_runtime(
+        truth_runtime.config,
+        replace(spin_pulsar, pulsar=injected_pulsar),
+    )
+    np.testing.assert_array_equal(spin_pulsar.pulsar.residuals, 0.0)
+    assert injected_runtime.spin_pulsar.pulsar.residuals is simulation.residual_s
+    return injected_runtime, truth, simulation
+
+
+def test_injection_artifact_schema_v2_uses_simulated_physical_states(
+    tmp_path, injection_artifact_case
+):
+    runtime, truth, simulation = injection_artifact_case
+    output = tmp_path / "injection"
+
+    saved = study_module._save_injection_artifacts(
+        output,
+        runtime,
+        truth,
+        simulation,
+        simulation_seed=314,
+    )
+
+    summary = json.loads(
+        (output / saved["injection_summary"]).read_text(encoding="utf-8")
+    )
+    assert summary["schema_version"] == 2
+    with np.load(output / saved["injection_components"], allow_pickle=False) as data:
+        assert set(data.files) == {
+            "residual_s",
+            "simulated_physical_states",
+            "physical_residual_s",
+            "linear_component_residual_s",
+            "measurement_noise_s",
+            "latent_coefficients",
+            "pulsar_name",
+            "ssb_toa_s",
+            "state_time_s",
+            "nominal_uncertainty_s",
+            "frequency_mhz",
+            "backend_flags",
+            "omega_ref_rad_s",
+            "sky_position_icrs",
+            "timing_design_matrix",
+            "timing_design_labels",
+            "timing_design_units",
+        }
+        np.testing.assert_array_equal(
+            data["simulated_physical_states"], simulation.simulated_physical_states
+        )
+
+
+def test_reuse_identical_rejects_pre_v2_injection_artifacts(
+    tmp_path, injection_artifact_case
+):
+    runtime, truth, simulation = injection_artifact_case
+    output = tmp_path / "injection"
+    saved = study_module._save_injection_artifacts(
+        output,
+        runtime,
+        truth,
+        simulation,
+        simulation_seed=314,
+    )
+    components_path = output / saved["injection_components"]
+    with np.load(components_path, allow_pickle=False) as data:
+        arrays = {name: np.asarray(data[name]) for name in data.files}
+    arrays["physical_state_by_block"] = arrays.pop("simulated_physical_states")
+    np.savez_compressed(components_path, **arrays)
+
+    summary_path = output / saved["injection_summary"]
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["schema_version"] = 1
+    summary_path.write_text(
+        json.dumps(summary, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(FileExistsError, match="choose a fresh output directory"):
+        study_module._save_injection_artifacts(
+            output,
+            runtime,
+            truth,
+            simulation,
+            simulation_seed=314,
+            reuse_identical=True,
+        )
 
 
 @pytest.mark.parametrize(
@@ -292,14 +405,14 @@ def test_study_rejects_unknown_correlation_names_before_sampling(tmp_path):
     study = study_module.load_study(
         FULL_IN_MEMORY_MANIFEST, output_directory=tmp_path / "output"
     )
-    dataset = study_module._synthetic_dataset(study["dataset"])
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     case = {
         **study["cases"][0],
         "correlation_pairs": [["tau", "misspelled_parameter"]],
     }
 
     with pytest.raises(ValueError, match="contains unknown names"):
-        study_module._prepare_fit_case(case, dataset, study["injection"]["truth"])
+        study_module._prepare_fit_case(case, spin_pulsar, study["injection"]["truth"])
 
 
 def test_schema_v2_summary_merge_preserves_completed_runs():
@@ -339,11 +452,11 @@ def test_schema_v2_summary_merge_preserves_completed_runs():
 
 def test_recovery_summary_reports_native_and_derived_correlations(tmp_path):
     study = study_module.load_study(MANIFEST, output_directory=tmp_path)
-    dataset = study_module._synthetic_dataset(study["dataset"])
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     case = next(
         case for case in study["cases"] if case["name"] == "stochastic_ratio_free"
     )
-    _, runtime, _, truth = study_module._prepare_case(case, dataset)
+    _, runtime, _, truth = study_module._prepare_case(case, spin_pulsar)
 
     rng = np.random.default_rng(20260817)
     shape = (2, 100)
@@ -381,11 +494,11 @@ def test_recovery_summary_reports_native_and_derived_correlations(tmp_path):
 
 def test_recovery_cornerplot_uses_registry_order_and_writes_png(tmp_path, monkeypatch):
     study = study_module.load_study(MANIFEST, output_directory=tmp_path)
-    dataset = study_module._synthetic_dataset(study["dataset"])
+    spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     case = next(
         case for case in study["cases"] if case["name"] == "stochastic_ratio_free"
     )
-    _, runtime, _, truth = study_module._prepare_case(case, dataset)
+    _, runtime, _, truth = study_module._prepare_case(case, spin_pulsar)
 
     rng = np.random.default_rng(20260818)
     shape = (2, 64)

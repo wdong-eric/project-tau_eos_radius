@@ -1,7 +1,7 @@
 """Assemble and execute the canonical single-pulsar inference runtime.
 
 Assembly accepts one repository-owned
-:class:`~psrspin.observations.PreparedTimingData`, connects pinned Discovery
+:class:`~psrspin.observations.SpinPulsar`, connects pinned Discovery
 measurement and linear-model components to one physical state-space model, and
 creates the shared NumPyro model.  Execution is kept separate:
 :func:`run_configured_runtime` checks the pinned Discovery revision, dispatches
@@ -30,14 +30,11 @@ from psrspin.inference import (
 )
 from psrspin.io import atomic_destination
 from psrspin.observations import (
-    PreparedTimingData,
+    SpinPulsar,
     build_timing_observation_model,
-    load_pint_timing_dataset,
+    load_spin_pulsar_from_pint,
 )
-from psrspin.observations.design import (
-    TimingPrior,
-    build_discovery_linear_model,
-)
+from psrspin.observations.design import build_discovery_linear_model
 from psrspin.parameters import ParameterRegistry
 from psrspin.statespace import OneComponentTimingModel, TwoComponentTimingModel
 
@@ -50,7 +47,7 @@ logger = logging.getLogger(__name__)
 class RuntimeComponents:
     """Hold one fully assembled, parameter-ready inference problem.
 
-    The dataset and hybrid-model collaborators are established before sampling.
+    The pulsar and hybrid-model collaborators are established before sampling.
     Only sampled public values described by ``registry`` vary; fixed values are
     injected when ``numpyro_model`` evaluates ``hybrid_model.log_likelihood``.
     The same callable is passed unchanged to NUTS or local jaxns.
@@ -65,7 +62,7 @@ class RuntimeComponents:
         runtime = build_runtime(config)
         runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
         # True
-        runtime.dataset.n_rows
+        runtime.spin_pulsar.n_rows
         # 128
 
     The row count is illustrative; construction itself does not sample or
@@ -73,19 +70,19 @@ class RuntimeComponents:
     """
 
     config: RunConfig
-    dataset: PreparedTimingData
+    spin_pulsar: SpinPulsar
     hybrid_model: HybridModel
     registry: ParameterRegistry
     numpyro_model: Callable[[], None]
 
 
-def load_timing_dataset(config: RunConfig) -> PreparedTimingData:
+def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
     """Load owned timing products from the configured PINT input.
 
     The PINT input performs one timing evaluation and converts its products at
     the adapter boundary; no live PINT objects are returned to the sampler
     runtime.  Configurations without an input are reserved for callers that
-    supply an in-memory dataset directly to :func:`assemble_runtime`.
+    supply an in-memory pulsar directly to :func:`assemble_runtime`.
 
     Schematic example
     -----------------
@@ -93,52 +90,47 @@ def load_timing_dataset(config: RunConfig) -> PreparedTimingData:
 
     .. code-block:: python
 
-        dataset = load_timing_dataset(config)
-        (type(dataset).__name__, dataset.n_rows > 0)
-        # ('PreparedTimingData', True)
+        spin_pulsar = load_spin_pulsar(config)
+        (type(spin_pulsar).__name__, spin_pulsar.n_rows > 0)
+        # ('SpinPulsar', True)
 
-    The immediate result is the canonical dataset. Measurement blocks and the
+    The immediate result is the canonical pulsar. Measurement blocks and the
     physical likelihood are assembled later.
     """
     source = config.input
     if source is None:
         raise ValueError(
-            "config.input is required to load a timing dataset; "
-            "use assemble_runtime(config, dataset) for an in-memory dataset"
+            "config.input is required to load a prepared pulsar; "
+            "use assemble_runtime(config, spin_pulsar) for an in-memory pulsar"
         )
-    return load_pint_timing_dataset(
+    return load_spin_pulsar_from_pint(
         source.parfile,
         source.timfile,
-        ephem=source.ephem,
-        include_bipm=source.include_bipm,
-        bipm_version=source.bipm_version,
-        planets=source.planets,
-        backend_flag=source.backend_flag,
         allow_reduced_precision=source.allow_reduced_precision,
     )
 
 
-def assemble_runtime(
-    config: RunConfig, dataset: PreparedTimingData
-) -> RuntimeComponents:
-    """Assemble every likelihood collaborator on an existing timing dataset.
+def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeComponents:
+    """Assemble every likelihood collaborator on an existing prepared pulsar.
 
     Discovery supplies the measurement-noise parameterization and marginalized
     linear components.  The observation layer combines Discovery's grouping
     information into physical measurement blocks, and the configured one- or
     two-component model supplies the state dynamics on those block times.
-    :class:`HybridModel` then owns their disjoint parameter partition,
-    which :class:`ParameterRegistry` checks against the configured prior
-    declarations before constructing the shared NumPyro model.
+    :class:`HybridModel` then owns their disjoint parameter partition.
+    Measurement patterns expand only against its measurement-owned names and
+    merge with the exact physical/linear declarations, rejecting overlap.
+    :class:`ParameterRegistry` checks the resulting exact specifications before
+    constructing the shared NumPyro model.
 
     Schematic example
     -----------------
-    Reusing an already loaded or simulated dataset avoids repeating PINT:
+    Reusing an already loaded or simulated pulsar avoids repeating PINT:
 
     .. code-block:: python
 
-        runtime = assemble_runtime(config, dataset)
-        runtime.dataset is dataset
+        runtime = assemble_runtime(config, spin_pulsar)
+        runtime.spin_pulsar is spin_pulsar
         # True
         runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
         # True
@@ -147,25 +139,21 @@ def assemble_runtime(
     runs and no output directory is touched.
     """
     measurement_model = build_timing_observation_model(
-        dataset.to_timing_observation_view(), dataset.to_discovery_measurement_view()
+        spin_pulsar.to_timing_observation_view(),
+        spin_pulsar.to_discovery_measurement_view(
+            selection_flag=config.measurement.selection_flag
+        ),
+        config=config.measurement,
     )
-    timing_config = config.linear_components.timing_prior
-    timing_prior = None
-    if timing_config is not None:
-        timing_prior = TimingPrior(
-            labels=timing_config.labels,
-            units=timing_config.units,
-            covariance=np.asarray(timing_config.covariance, dtype=np.float64),
-        )
     linear_design_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=config.linear_components.n_dm_fourier_modes,
         n_chromatic_fourier_modes=config.linear_components.n_chromatic_fourier_modes,
         n_achromatic_robustness_fourier_modes=(
             config.linear_components.n_achromatic_robustness_fourier_modes
         ),
-        timing_prior=timing_prior,
+        timing=config.linear_components.timing,
     )
 
     if config.physical.kind == "two_component":
@@ -181,13 +169,21 @@ def assemble_runtime(
         )
 
     hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
-    registry = ParameterRegistry.from_hybrid_model(
-        hybrid_model, config.parameter_specifications()
+    specifications = config.parameter_specifications()
+    measurement_specs = config.measurement.parameter_specifications(
+        hybrid_model.measurement_parameter_names
     )
+    overlap = specifications.keys() & measurement_specs.keys()
+    if overlap:
+        raise ValueError(
+            f"parameter specifications overlap between top-level and measurement configurations: {sorted(overlap)}"
+        )
+    specifications.update(measurement_specs)
+    registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     numpyro_model = registry.make_numpyro_model(hybrid_model)
     return RuntimeComponents(
         config=config,
-        dataset=dataset,
+        spin_pulsar=spin_pulsar,
         hybrid_model=hybrid_model,
         registry=registry,
         numpyro_model=numpyro_model,
@@ -195,12 +191,12 @@ def assemble_runtime(
 
 
 def build_runtime(config: RunConfig) -> RuntimeComponents:
-    """Load the configured dataset and assemble one inference runtime.
+    """Load the configured pulsar and assemble one inference runtime.
 
     This convenience function is exactly the composition of
-    :func:`load_timing_dataset` and :func:`assemble_runtime`, so ``config.input``
+    :func:`load_spin_pulsar` and :func:`assemble_runtime`, so ``config.input``
     must declare a PINT input.  Call :func:`assemble_runtime` directly when the
-    dataset already exists in memory.
+    pulsar already exists in memory.
 
     Schematic example
     -----------------
@@ -212,7 +208,7 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
 
     Sampling and artifact persistence remain downstream operations.
     """
-    return assemble_runtime(config, load_timing_dataset(config))
+    return assemble_runtime(config, load_spin_pulsar(config))
 
 
 def _run_nuts(runtime: RuntimeComponents, *, progress_bar: bool) -> az.InferenceData:
@@ -322,10 +318,21 @@ def run_configured_runtime(
         #  'sampler_diagnostics.json', 'samples.nc']
 
     A successful jaxns run also has ``evidence.json``, ``ns_results.json``, and
-    ``nested_checkpoint.json``.
+    ``nested_checkpoint.json``. With active improper-flat components, execution
+    logs a warning and still saves the computed evidence. Its absolute
+    normalization is arbitrary; comparisons require cancellation of the same
+    improper-prior measure and normalization conventions across models.
     """
     if not runtime.registry.sampled_names:
         raise ValueError("sampling requires at least one non-fixed parameter")
+    if (
+        runtime.config.sampler.backend == "jaxns"
+        and runtime.hybrid_model.n_improper_flat_coeffs > 0
+    ):
+        logger.warning(
+            "jaxns is running with improper-flat components %s. Absolute evidence is not uniquely defined: reported values depend on arbitrary improper-prior normalization. Evidence comparisons require the same improper-prior measure and normalization conventions to cancel; matching component names alone is insufficient.",
+            runtime.hybrid_model.improper_flat_component_names,
+        )
     output = runtime.config.output.directory
     output.mkdir(parents=True, exist_ok=True)
 
@@ -344,8 +351,8 @@ def run_configured_runtime(
         "linear components=%s; maximum block spans: state_time=%g s, "
         "unaveraged_ssb_time=%g s",
         discovery_revision,
-        runtime.dataset.pulsar_name,
-        runtime.dataset.n_rows,
+        runtime.spin_pulsar.pulsar.name,
+        runtime.spin_pulsar.n_rows,
         len(measurement_model.row_indices_by_block),
         runtime.hybrid_model.linear_design_model.component_counts,
         float(np.max(measurement_model.max_state_time_span_s)),
@@ -408,9 +415,6 @@ def run_configured_runtime(
                 "total_num_likelihood_evaluations"
             ],
         }
-        # TODO: Decide how to qualify jaxns evidence when physical coefficients
-        # use improper-flat marginalization, whose normalization contains an
-        # arbitrary prior-measure constant.
         evidence = {
             "converged": int(converged),
             "termination_reason": termination_reason,
@@ -444,6 +448,6 @@ __all__ = [
     "RuntimeComponents",
     "assemble_runtime",
     "build_runtime",
-    "load_timing_dataset",
+    "load_spin_pulsar",
     "run_configured_runtime",
 ]

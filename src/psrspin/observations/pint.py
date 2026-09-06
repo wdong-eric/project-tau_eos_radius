@@ -1,28 +1,27 @@
-"""One-shot PINT preprocessing for a canonical timing dataset.
+"""One-shot PINT preprocessing for a canonical prepared pulsar.
 
 PINT and the PINT-specific Astropy machinery are imported lazily inside the
 loader and its private helper functions.  The resulting
-:class:`~psrspin.observations.PreparedTimingData` contains only NumPy arrays and
-strings, so likelihood and sampler code neither imports nor calls PINT.
+:class:`~psrspin.observations.data.SpinPulsar` wraps a Discovery Pulsar and
+contains no live PINT objects, so likelihood and sampler code neither imports
+nor calls PINT.
 
 This boundary evaluates the supplied timing model once; it does not fit the
 model.  Exact ``Offset``, ``F0``, and ``F1`` design columns are removed because
 the physical state-space model owns those directions.  Other PINT timing
 columns that are included by ``incfrozen=False`` remain in their original
-labeled coordinates for a separate proper Gaussian prior.
+labeled coordinates for downstream Gaussian or improper-flat marginalization.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import numpy as np
 
-from psrspin.observations.data import PreparedTimingData
+from psrspin.observations.data import SpinPulsar
 
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
-_BIPM_RE = re.compile(r"^BIPM\d{4}$")
 
 
 def _unit_text(unit) -> str:
@@ -46,24 +45,22 @@ def _unit_text(unit) -> str:
     return text if text else "dimensionless"
 
 
-def _validate_scalar_narrowband_toas(toas, *, backend_flag: str) -> list[str]:
-    """Validate scalar narrowband row semantics and return backend labels.
+def _validate_scalar_narrowband_toas(toas) -> None:
+    """Validate scalar narrowband rows and pulse-number coverage.
 
     The adapter rejects ``pp_dm``/``pp_dme`` wideband rows, mixed pulse-number
-    coverage, and missing backend flags. All-or-none pulse-number coverage is
-    accepted, but pulse numbers are not returned by this boundary. Backend
-    identifiers are preserved exactly; their scalar scientific contract is
-    checked once by the completed :class:`PreparedTimingData`.
+    coverage, and accepts all-or-none pulse-number coverage. Measurement flag
+    selection and coverage are checked by the prepared pulsar's measurement
+    view after preprocessing.
 
     Schematic example
     -----------------
     .. code-block:: python
 
-        backend = _validate_scalar_narrowband_toas(toas, backend_flag="be")
-        assert backend == ["A", "B", "A"]
+        _validate_scalar_narrowband_toas(toas)
 
-    Here ``toas`` is a PINT ``TOAs`` object with one ``-be`` value on every
-    scalar narrowband row.  The returned list is row aligned with that object.
+    Here ``toas`` is a PINT ``TOAs`` object with scalar narrowband rows and
+    either complete or absent pulse numbers. The function returns ``None``.
     """
     n_rows = len(toas)
     wideband_rows = [
@@ -89,14 +86,6 @@ def _validate_scalar_narrowband_toas(toas, *, backend_flag: str) -> list[str]:
             "partial pulse-number coverage is ambiguous; provide pulse numbers "
             "for every TOA or for none"
         )
-
-    values, valid = toas.get_flag_value(backend_flag)
-    if len(valid) != n_rows:
-        missing = sorted(set(range(n_rows)).difference(valid))
-        raise ValueError(
-            f"backend flag -{backend_flag} is required on every TOA; missing rows {missing}"
-        )
-    return list(values)
 
 
 def _validate_fixed_model(model) -> None:
@@ -167,56 +156,46 @@ def _reject_legacy_scaled_error_commands(toas) -> None:
         )
 
 
-def _require_preprocessing_precision(*, allow_reduced_precision: bool) -> None:
-    """Require extended ``longdouble`` precision unless explicitly waived."""
-    if (
-        np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant
-        and not allow_reduced_precision
-    ):
-        raise RuntimeError(
-            "np.longdouble does not provide more precision than float64 on this "
-            "platform. Re-run only for an explicitly accepted diagnostic/test with "
-            "allow_reduced_precision=True; production timing preprocessing should "
-            "use an extended-precision platform."
-        )
-
-
-def load_pint_timing_dataset(
+def load_spin_pulsar_from_pint(
     parfile: str | Path,
     timfile: str | Path,
     *,
-    ephem: str,
-    include_bipm: bool,
-    bipm_version: str | None,
-    planets: bool,
-    backend_flag: str,
     allow_reduced_precision: bool = False,
-) -> PreparedTimingData:
-    """Evaluate a PINT model once and return row-aligned NumPy products.
+) -> SpinPulsar:
+    """Evaluate a PINT model once and return a row-aligned SpinPulsar.
 
-    The loader parses the ``.par`` and ``.tim`` inputs with explicit clock,
-    ephemeris, planetary-delay, and backend-grouping choices.  It rejects PINT
-    phase-offset and noise components, legacy timing-file error scaling,
-    wideband rows, and ambiguous pulse-number or backend metadata.  It then
-    evaluates unsubtracted ``modelF0`` residuals and the native PINT design
-    matrix without performing a fit.
+    The loader evaluates unweighted arithmetic-mean-centred ``modelF0``
+    residuals and the native PINT design matrix without performing a fit.
+    This centering defines the residual phase gauge; it does not change
+    the physical propagation epoch.
+
+    The adapter rejects PINT phase-offset and noise components, legacy
+    timing-file error scaling, wideband rows, and ambiguous pulse-number
+    coverage.
+
+    When comparing with an uncentred gauge, translate any explicit
+    ``delta_phic_0`` coordinate and its fixed value or bounded prior
+    consistently with the removed mean.
 
     Exact ``Offset``, ``F0``, and ``F1`` columns are removed from that design
     because the physical state model owns phase, spin, and spin-down.  Other
     unfrozen columns retain PINT's labels, units, numerical sign, and mutual
-    coordinate system for later proper-prior marginalization.
+    coordinate system for later Gaussian or improper-flat marginalization.
 
-    Two relative clocks are kept distinct: ``ssb_toa_s`` uses PINT's
+    Two relative clocks are kept distinct: ``pulsar.toas`` uses PINT's
     barycentric TOA before binary delays, while ``state_time_s`` subtracts the
     full timing-model delay and sets the physical propagation epoch.  Both are
     measured from the same internal long-double preprocessing origin, which is
     not stored in the returned data.
 
-    A single stable sort by ``state_time_s`` is applied to every row product.
+    A single stable sort by ``state_time_s`` is applied to every row product,
+    including every flag array. PINT's resolved flags are copied with missing
+    values represented by ``None``; PINT may already have consumed ``pn`` and
+    ``padd`` into phase columns. Measurement selection is applied downstream.
 
-    ``ephem``, ``include_bipm``, ``planets``, and ``backend_flag`` have no
-    defaults by design. ``bipm_version`` is mandatory exactly when BIPM
-    corrections are enabled and must otherwise be ``None``.
+    Timing-environment settings are resolved by PINT from the supplied
+    .par file and its ordinary defaults.
+    No timing-model fit is performed.
 
     Schematic example
     -----------------
@@ -225,39 +204,24 @@ def load_pint_timing_dataset(
 
     .. code-block:: python
 
-        dataset = load_pint_timing_dataset(
+        spin_pulsar = load_spin_pulsar_from_pint(
             "source.par",
             "source.tim",
-            ephem="DE440",
-            include_bipm=True,
-            bipm_version="BIPM2023",
-            planets=False,
-            backend_flag="be",
         )
-        assert dataset.residual_s.shape == (dataset.n_rows,)
-        assert np.all(np.diff(dataset.state_time_s) >= 0.0)
+        assert spin_pulsar.pulsar.residuals.shape == (spin_pulsar.n_rows,)
+        assert np.all(np.diff(spin_pulsar.state_time_s) >= 0.0)
 
-    The returned dataset is the immediate output.  Discovery covariance terms,
-    Kalman measurement blocks, and likelihood values are built downstream.
+    The returned SpinPulsar is the immediate output. Discovery covariance
+    terms, Kalman measurement blocks, and likelihood values are built downstream.
     """
-    if type(include_bipm) is not bool or type(planets) is not bool:
-        raise TypeError("include_bipm and planets must be explicit bool values")
-    if not isinstance(ephem, str) or not ephem.strip():
-        raise ValueError("ephem must be an explicit nonblank PINT ephemeris name")
-    if not isinstance(backend_flag, str) or not backend_flag.strip():
-        raise ValueError("backend_flag must be nonblank")
-    if include_bipm:
-        if (
-            not isinstance(bipm_version, str)
-            or _BIPM_RE.fullmatch(bipm_version) is None
-        ):
-            raise ValueError(
-                "bipm_version must be explicit and formatted BIPMYYYY when include_bipm=True"
-            )
-    elif bipm_version is not None:
-        raise ValueError("bipm_version must be None when include_bipm=False")
-
-    _require_preprocessing_precision(allow_reduced_precision=allow_reduced_precision)
+    # Require extended ``longdouble`` precision unless explicitly waived.
+    if (
+        np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant
+        and not allow_reduced_precision
+    ):
+        raise RuntimeError(
+            "np.longdouble does not provide more precision than float64 on this platform. Re-run only for an explicitly accepted diagnostic/test with allow_reduced_precision=True; production timing preprocessing should use an extended-precision platform."
+        )
     par_path = Path(parfile)
     tim_path = Path(timfile)
     if not par_path.is_file():
@@ -267,33 +231,27 @@ def load_pint_timing_dataset(
 
     # Keep every PINT import on this side of the fixed-data boundary.
     import astropy.units as u
+    from discovery.pulsar import Pulsar
     from pint.models import get_model_and_toas
     from pint.residuals import Residuals
 
     model, toas = get_model_and_toas(
         par_path,
         tim_path,
-        ephem=ephem,
-        include_bipm=include_bipm,
-        bipm_version=bipm_version,
-        planets=planets,
         usepickle=False,
         tdb_method="default",
         include_pn=True,
         limits="error",
         allow_tcb=False,
         allow_T2=False,
-        add_tzr_to_model=False,
     )
     _validate_fixed_model(model)
     _reject_legacy_scaled_error_commands(toas)
-    backend_values = _validate_scalar_narrowband_toas(toas, backend_flag=backend_flag)
+    _validate_scalar_narrowband_toas(toas)
 
-    residuals = Residuals(toas, model, subtract_mean=False)
+    residuals = Residuals(toas, model, subtract_mean=True, use_weighted_mean=False)
     residual_s = np.asarray(
-        residuals.calc_time_resids(calctype="modelF0", subtract_mean=False).to_value(
-            u.s
-        ),
+        residuals.calc_time_resids(calctype="modelF0").to_value(u.s),
         dtype=np.float64,
     )
     nominal_uncertainty_s = np.asarray(
@@ -342,34 +300,24 @@ def load_pint_timing_dataset(
         model.ssb_to_psb_xyz_ICRS().to_value(u.dimensionless_unscaled),
         dtype=np.float64,
     )
-    clock_info = dict(toas.clock_corr_info)
-    resolved_bipm = clock_info.get("bipm_version")
-    resolved_include_bipm = bool(clock_info.get("include_bipm"))
-    if resolved_include_bipm != include_bipm:
-        raise ValueError("PINT resolved include_bipm differently from the request")
-    if include_bipm and resolved_bipm != bipm_version:
-        raise ValueError(
-            "PINT resolved a different BIPM clock version from the request"
-        )
-    if bool(toas.planets) != planets:
-        raise ValueError("PINT resolved planets differently from the request")
 
-    timing_dataset = PreparedTimingData(
-        pulsar_name=model.PSR.value,
-        residual_s=residual_s[order],
-        ssb_toa_s=ssb_toa_s[order],
-        state_time_s=state_time_s[order],
-        nominal_uncertainty_s=nominal_uncertainty_s[order],
-        frequency_mhz=frequency_mhz[order],
-        backend_flags=np.asarray(backend_values)[order],
-        omega_ref_rad_s=omega_ref_rad_s,
-        sky_position_icrs=sky_position_icrs,
-        timing_design_matrix=retained_design[order],
-        timing_design_labels=retained_labels,
-        timing_design_units=retained_units,
+    discovery_psr = Pulsar()
+    discovery_psr.name = model.PSR.value
+    discovery_psr.residuals = residual_s[order]
+    discovery_psr.toas = ssb_toa_s[order]
+    discovery_psr.toaerrs = nominal_uncertainty_s[order]
+    discovery_psr.freqs = frequency_mhz[order]
+    discovery_psr.pos = sky_position_icrs
+    discovery_psr.Mmat = retained_design[order]
+    discovery_psr.fitpars = retained_labels
+    discovery_psr.flags = {
+        flag_name: np.asarray(toas.get_flag_value(flag_name)[0], dtype=object)[order]
+        for flag_name in sorted(toas.get_all_flags())
+    }
+
+    return SpinPulsar(
+        discovery_psr, state_time_s[order], omega_ref_rad_s, retained_units
     )
 
-    return timing_dataset
 
-
-__all__ = ["load_pint_timing_dataset"]
+__all__ = ["load_spin_pulsar_from_pint"]

@@ -6,9 +6,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.observations import PreparedTimingData
+from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+from psrspin.observations import SpinPulsar
 from psrspin.observations.design import (
-    TimingPrior,
     build_discovery_linear_model,
 )
 from psrspin.observations.measurement_noise import (
@@ -17,7 +17,9 @@ from psrspin.observations.measurement_noise import (
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
 
 
-def _dataset(*, retain_timing: bool = True) -> PreparedTimingData:
+def _spin_pulsar(*, retain_timing: bool = True) -> SpinPulsar:
+    from discovery.pulsar import Pulsar
+
     if retain_timing:
         timing_design_matrix = np.array(
             [[0.0, 1.0], [1.0, 0.5], [2.0, -0.5], [3.0, -1.0]]
@@ -28,18 +30,20 @@ def _dataset(*, retain_timing: bool = True) -> PreparedTimingData:
         timing_design_matrix = np.empty((4, 0))
         timing_labels = ()
         timing_units = ()
-    return PreparedTimingData(
-        pulsar_name="J1234+5678",
-        residual_s=np.array([1.0, -2.0, 3.0, -4.0]) * 1.0e-6,
-        ssb_toa_s=np.array([0.0, 0.0, 10.0, 20.0]),
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.array([1.0, -2.0, 3.0, -4.0]) * 1.0e-6
+    pulsar.toas = np.array([0.0, 0.0, 10.0, 20.0])
+    pulsar.toaerrs = np.array([1.0, 1.5, 2.0, 2.5]) * 1.0e-6
+    pulsar.freqs = np.array([700.0, 1400.0, 900.0, 1600.0])
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = timing_design_matrix
+    pulsar.fitpars = timing_labels
+    pulsar.flags = {"be": np.array(["A", "A", "B", "B"])}
+    return SpinPulsar(
+        pulsar=pulsar,
         state_time_s=np.array([0.0, 0.0, 10.0, 20.0]),
-        nominal_uncertainty_s=np.array([1.0, 1.5, 2.0, 2.5]) * 1.0e-6,
-        frequency_mhz=np.array([700.0, 1400.0, 900.0, 1600.0]),
-        backend_flags=np.array(["A", "A", "B", "B"]),
         omega_ref_rad_s=2.0 * np.pi * 100.0,
-        sky_position_icrs=np.array([1.0, 0.0, 0.0]),
-        timing_design_matrix=timing_design_matrix,
-        timing_design_labels=timing_labels,
         timing_design_units=timing_units,
     )
 
@@ -57,22 +61,22 @@ def _parameters(linear_model):
     }
 
 
-def _timing_prior(dataset, covariance):
-    return TimingPrior(
-        labels=dataset.timing_design_labels,
-        units=dataset.timing_design_units,
+def _timing_prior(spin_pulsar, covariance):
+    return GaussianTimingConfig(
+        labels=spin_pulsar.pulsar.fitpars,
+        units=spin_pulsar.timing_design_units,
         covariance=covariance,
     )
 
 
-def _direct_discovery_gp(dataset, timing_covariance):
+def _direct_discovery_gp(spin_pulsar, timing_covariance):
     from discovery import matrix, signals
 
     proxy = SimpleNamespace(
-        name=dataset.pulsar_name,
-        toas=dataset.ssb_toa_s,
-        freqs=dataset.frequency_mhz,
-        pos=dataset.sky_position_icrs,
+        name=spin_pulsar.pulsar.name,
+        toas=spin_pulsar.pulsar.toas,
+        freqs=spin_pulsar.pulsar.freqs,
+        pos=spin_pulsar.pulsar.pos,
     )
     gps = [
         signals.makegp_fourier(
@@ -106,27 +110,22 @@ def _direct_discovery_gp(dataset, timing_covariance):
     gps.append(
         matrix.VariableGP(
             matrix.NoiseMatrix2D_var(timing_prior),
-            dataset.timing_design_matrix,
+            spin_pulsar.pulsar.Mmat,
         )
     )
     return matrix.CompoundGP(gps)
 
 
 def test_linear_model_containers_are_shallow_frozen_identity_objects():
-    dataset = _dataset()
-    prior = _timing_prior(dataset, np.eye(2))
-    assert prior == prior
-    assert prior != replace(prior)
-    with pytest.raises(FrozenInstanceError):
-        prior.labels = tuple(reversed(prior.labels))
-
+    spin_pulsar = _spin_pulsar()
+    prior = _timing_prior(spin_pulsar, np.eye(2))
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=prior,
+        timing=prior,
     )
     assert linear_model == linear_model
     assert linear_model != replace(linear_model)
@@ -135,17 +134,17 @@ def test_linear_model_containers_are_shallow_frozen_identity_objects():
 
 
 def test_linear_model_matches_discovery_design_and_full_coefficient_covariance():
-    dataset = _dataset()
+    spin_pulsar = _spin_pulsar()
     timing_covariance = np.array([[4.0, 0.6], [0.6, 2.0]])
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=2,
         n_chromatic_fourier_modes=1,
         n_achromatic_robustness_fourier_modes=1,
-        timing_prior=_timing_prior(dataset, timing_covariance),
+        timing=_timing_prior(spin_pulsar, timing_covariance),
     )
-    direct = _direct_discovery_gp(dataset, timing_covariance)
+    direct = _direct_discovery_gp(spin_pulsar, timing_covariance)
     parameters = _parameters(linear_model)
     direct_design_matrix = direct.F(parameters)
     direct_covariance = direct.Phi.getN(parameters)
@@ -166,7 +165,7 @@ def test_linear_model_matches_discovery_design_and_full_coefficient_covariance()
         "J1234+5678_dmGP_log10_A",
     )
     assert linear_model.n_design_coeffs == 10
-    assert linear_model.n_rows == dataset.n_rows
+    assert linear_model.n_rows == spin_pulsar.n_rows
     assert linear_model.component_counts == {
         "n_dm_fourier_modes": 2,
         "n_chromatic_fourier_modes": 1,
@@ -186,14 +185,14 @@ def test_linear_model_calls_the_three_named_discovery_fourier_factories(monkeypa
         return original(proxy, prior, components, **kwargs)
 
     monkeypatch.setattr(signals, "makegp_fourier", capture)
-    dataset = _dataset(retain_timing=False)
+    spin_pulsar = _spin_pulsar(retain_timing=False)
     build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=2,
         n_chromatic_fourier_modes=3,
         n_achromatic_robustness_fourier_modes=4,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
 
     assert calls == [
@@ -209,42 +208,134 @@ def test_linear_model_calls_the_three_named_discovery_fourier_factories(monkeypa
 
 
 def test_timing_prior_stays_correlated_in_original_labeled_coordinates():
-    dataset = _dataset()
+    spin_pulsar = _spin_pulsar()
     timing_covariance = np.array([[4.0, 0.6], [0.6, 2.0]])
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=_timing_prior(dataset, timing_covariance),
+        timing=_timing_prior(spin_pulsar, timing_covariance),
     )
 
     design_matrix = linear_model.evaluate_design_matrix({})
     coefficient_covariance = linear_model.evaluate_coefficient_covariance({})
-    np.testing.assert_array_equal(design_matrix, dataset.timing_design_matrix)
+    np.testing.assert_array_equal(design_matrix, spin_pulsar.pulsar.Mmat)
     np.testing.assert_array_equal(coefficient_covariance, timing_covariance)
-    assert linear_model.timing_design_labels == ("A1", "DMX_0001")
-    assert linear_model.timing_design_units == ("1 / (Hz lsec)", "s / (pc / cm3)")
-    assert set(linear_model.timing_design_labels).isdisjoint({"Offset", "F0", "F1"})
+    assert linear_model.gaussian_design_labels == ("A1", "DMX_0001")
+    assert linear_model.gaussian_design_units == ("1 / (Hz lsec)", "s / (pc / cm3)")
+    assert set(linear_model.gaussian_design_labels).isdisjoint({"Offset", "F0", "F1"})
     assert linear_model.parameter_names == ()
+    assert linear_model.n_improper_flat_coefficients == 0
+    assert linear_model.improper_flat_design_matrix.shape == (spin_pulsar.n_rows, 0)
+    assert linear_model.improper_flat_component_names == ()
+
+
+@pytest.mark.parametrize("n_dm_modes", (0, 2), ids=("flat-only", "flat-and-dm"))
+@pytest.mark.parametrize("retain_units", (True, False), ids=("units", "no-units"))
+def test_flat_timing_preserves_columns_without_changing_proper_gp(
+    n_dm_modes, retain_units
+):
+    spin_pulsar = _spin_pulsar()
+    if not retain_units:
+        spin_pulsar = replace(spin_pulsar, timing_design_units=None)
+    linear_model = build_discovery_linear_model(
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
+        n_dm_fourier_modes=n_dm_modes,
+        n_chromatic_fourier_modes=0,
+        n_achromatic_robustness_fourier_modes=0,
+        timing=FlatTimingConfig(),
+    )
+    # Removing the retained timing columns must leave exactly the same proper
+    # Fourier process. Flat coefficients carry no proper covariance in Phi.
+    reference_pulsar = _spin_pulsar(retain_timing=False)
+    reference = build_discovery_linear_model(
+        reference_pulsar.to_discovery_det_timing_design_view(),
+        reference_pulsar.to_discovery_fourier_view(),
+        n_dm_fourier_modes=n_dm_modes,
+        n_chromatic_fourier_modes=0,
+        n_achromatic_robustness_fourier_modes=0,
+        timing=FlatTimingConfig(),
+    )
+    parameters = _parameters(linear_model)
+    assert linear_model.parameter_names == reference.parameter_names
+    np.testing.assert_array_equal(
+        linear_model.evaluate_design_matrix(parameters),
+        reference.evaluate_design_matrix(parameters),
+    )
+    np.testing.assert_array_equal(
+        linear_model.evaluate_coefficient_covariance(parameters),
+        reference.evaluate_coefficient_covariance(parameters),
+    )
+    assert linear_model.n_design_coeffs == 2 * n_dm_modes
+    assert linear_model.gaussian_design_labels == ()
+    assert linear_model.gaussian_design_units == ()
+    assert linear_model.component_counts["n_timing_coefficients"] == 0
+    assert linear_model.n_improper_flat_coefficients == 2
+    assert linear_model.improper_flat_design_matrix is spin_pulsar.pulsar.Mmat
+    assert linear_model.improper_flat_component_names == spin_pulsar.pulsar.fitpars
+
+
+@pytest.mark.parametrize("n_dm_modes", (0, 2))
+def test_flat_mode_without_retained_timing_columns_is_a_no_op(n_dm_modes):
+    spin_pulsar = _spin_pulsar(retain_timing=False)
+    linear_model = build_discovery_linear_model(
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
+        n_dm_fourier_modes=n_dm_modes,
+        n_chromatic_fourier_modes=0,
+        n_achromatic_robustness_fourier_modes=0,
+        timing=FlatTimingConfig(),
+    )
+    parameters = _parameters(linear_model)
+    n_proper = 2 * n_dm_modes
+    assert linear_model.evaluate_design_matrix(parameters).shape == (4, n_proper)
+    assert linear_model.evaluate_coefficient_covariance(parameters).shape == (
+        n_proper, n_proper
+    )
+    assert linear_model.n_improper_flat_coefficients == 0
+    assert linear_model.improper_flat_design_matrix.shape == (4, 0)
+    assert linear_model.improper_flat_component_names == ()
+
+
+@pytest.mark.parametrize("missing", ("columns", "units"))
+def test_gaussian_mode_requires_matching_retained_columns_and_units(missing):
+    spin_pulsar = _spin_pulsar()
+    timing = _timing_prior(spin_pulsar, np.eye(2))
+    if missing == "columns":
+        spin_pulsar = _spin_pulsar(retain_timing=False)
+    else:
+        spin_pulsar = replace(spin_pulsar, timing_design_units=None)
+
+    with pytest.raises(ValueError, match="must match retained PINT"):
+        build_discovery_linear_model(
+            spin_pulsar.to_discovery_det_timing_design_view(),
+            spin_pulsar.to_discovery_fourier_view(),
+            n_dm_fourier_modes=0,
+            n_chromatic_fourier_modes=0,
+            n_achromatic_robustness_fourier_modes=0,
+            timing=timing,
+        )
 
 
 def test_coeval_rows_keep_distinct_unaveraged_frequency_responses():
-    dataset = _dataset(retain_timing=False)
+    spin_pulsar = _spin_pulsar(retain_timing=False)
     measurement = build_discovery_measurement_adapter(
-        dataset.to_discovery_measurement_view()
+        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
+        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
     )
     layout = build_timing_measurement_block_layout(
-        dataset.to_timing_observation_view(), measurement
+        spin_pulsar.to_timing_observation_view(), measurement
     )
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=1,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     design_matrix = linear_model.evaluate_design_matrix(_parameters(linear_model))
 
@@ -255,14 +346,14 @@ def test_coeval_rows_keep_distinct_unaveraged_frequency_responses():
 
 
 def test_chromatic_design_and_powerlaw_covariance_are_jittable_and_differentiable():
-    dataset = _dataset(retain_timing=False)
+    spin_pulsar = _spin_pulsar(retain_timing=False)
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=2,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     alpha_name = "J1234+5678_chromaticGP_alpha"
     amplitude_name = "J1234+5678_chromaticGP_log10_A"
@@ -286,28 +377,19 @@ def test_chromatic_design_and_powerlaw_covariance_are_jittable_and_differentiabl
 
 
 def test_timing_prior_alignment_and_component_choices_are_explicit():
-    dataset = _dataset()
-    with pytest.raises(ValueError, match="required for retained timing"):
-        build_discovery_linear_model(
-            dataset.to_discovery_det_timing_design_view(),
-            dataset.to_discovery_fourier_view(),
-            n_dm_fourier_modes=0,
-            n_chromatic_fourier_modes=0,
-            n_achromatic_robustness_fourier_modes=0,
-            timing_prior=None,
-        )
+    spin_pulsar = _spin_pulsar()
     for prior, message in (
         (
-            TimingPrior(
-                labels=tuple(reversed(dataset.timing_design_labels)),
-                units=dataset.timing_design_units,
+            GaussianTimingConfig(
+                labels=tuple(reversed(spin_pulsar.pulsar.fitpars)),
+                units=spin_pulsar.timing_design_units,
                 covariance=np.eye(2),
             ),
             "labels",
         ),
         (
-            TimingPrior(
-                labels=dataset.timing_design_labels,
+            GaussianTimingConfig(
+                labels=spin_pulsar.pulsar.fitpars,
                 units=("wrong", "units"),
                 covariance=np.eye(2),
             ),
@@ -316,21 +398,21 @@ def test_timing_prior_alignment_and_component_choices_are_explicit():
     ):
         with pytest.raises(ValueError, match=message):
             build_discovery_linear_model(
-                dataset.to_discovery_det_timing_design_view(),
-                dataset.to_discovery_fourier_view(),
+                spin_pulsar.to_discovery_det_timing_design_view(),
+                spin_pulsar.to_discovery_fourier_view(),
                 n_dm_fourier_modes=0,
                 n_chromatic_fourier_modes=0,
                 n_achromatic_robustness_fourier_modes=0,
-                timing_prior=prior,
+                timing=prior,
             )
-    empty_dataset = _dataset(retain_timing=False)
+    empty_spin_pulsar = _spin_pulsar(retain_timing=False)
     empty = build_discovery_linear_model(
-        empty_dataset.to_discovery_det_timing_design_view(),
-        empty_dataset.to_discovery_fourier_view(),
+        empty_spin_pulsar.to_discovery_det_timing_design_view(),
+        empty_spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=0,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     assert empty.parameter_names == ()
     assert empty.n_design_coeffs == 0
@@ -343,14 +425,14 @@ def test_timing_prior_alignment_and_component_choices_are_explicit():
 
 
 def test_linear_model_checks_external_discovery_output_shapes():
-    dataset = _dataset(retain_timing=False)
+    spin_pulsar = _spin_pulsar(retain_timing=False)
     linear_model = build_discovery_linear_model(
-        dataset.to_discovery_det_timing_design_view(),
-        dataset.to_discovery_fourier_view(),
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
         n_dm_fourier_modes=1,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
-        timing_prior=None,
+        timing=FlatTimingConfig(),
     )
     parameters = _parameters(linear_model)
 

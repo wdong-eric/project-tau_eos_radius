@@ -1,29 +1,26 @@
-# Canonical single-pulsar schema-v1 example. Unknown keys and incompatible
-# scalar types are rejected. Replace paths, pulsar/backend-dependent Discovery
+# Canonical single-pulsar schema-v2 example. Unknown keys and incompatible
+# scalar types are rejected. Replace paths, pulsar-dependent linear-GP
 # parameter names, and the labeled timing covariance with values for your data.
-schema_version = 1
+schema_version = 2
 
 # PINT is evaluated once before sampling. Relative paths are resolved against
-# this TOML file. include_bipm and bipm_version must be enabled or disabled as
-# an explicit pair; allow_reduced_precision acknowledges platforms whose
-# np.longdouble has only float64 precision.
+# this TOML file. Ephemeris, clock corrections, and planetary Shapiro settings
+# come from the par file or PINT defaults. allow_reduced_precision acknowledges
+# platforms whose np.longdouble has only float64 precision.
 [input]
 parfile = "path/to/source.par"
 timfile = "path/to/source.tim"
-ephem = "DE440"
-include_bipm = true
-bipm_version = "BIPM2023"
-planets = false
-backend_flag = "be"
 allow_reduced_precision = false
 
-# These fixed literals document schema-v1 scientific conventions; they do not
-# select alternate implementations. Discovery constructs diagonal EFAC/T2EQUAD
-# variance and singleton-inclusive ECORR supports. The runtime places both terms
-# inside each KF measurement R_i.
+# The selected flag defines EFAC/EQUAD/ECORR groups. Diagonal variance is
+# t2equad: EFAC^2 * (sigma_TOA^2 + EQUAD^2)
+# tnequad: EFAC^2 * sigma_TOA^2 + EQUAD^2
+# sigma_TOA and EQUAD are in seconds; the corresponding parameter suffix is
+# _log10_t2equad or _log10_tnequad. ECORR remains separate, with singletons
+# retained. The runtime places both terms inside each KF measurement R_i.
 [measurement]
+selection_flag = "be"
 equad_convention = "t2equad"
-ecorr_convention = "enterprise_false_singletons"
 
 # The reduced physical state is (delta_phi_c, delta_omega_c, delta_omega_s).
 # Marginalized quantities must not also be declared under [parameters]. Switch
@@ -41,8 +38,11 @@ n_dm_fourier_modes = 30
 n_chromatic_fourier_modes = 0
 n_achromatic_robustness_fourier_modes = 0
 
-# Coordinates and covariance must exactly match the retained PINT design matrix.
-[linear_components.timing_prior]
+# Explicit Gaussian timing alternative. Omitting this table selects
+# improper_flat_marginalized, which needs no labels, units, or covariance.
+# Gaussian coordinates and covariance must match the retained PINT design matrix.
+[linear_components.timing]
+mode = "gaussian_marginalized"
 labels = ["A1"]
 units = ["1 / (Hz lsec)"]
 covariance = [[1.0e-12]]
@@ -71,7 +71,7 @@ low = 0.0
 high = 1.0
 
 # Equilibrium lag only locates the hidden superfluid-frequency coordinate in
-# phase-only v1 inference; the crust timing likelihood cannot update it.
+# phase-only inference; the crust timing likelihood cannot update it.
 [parameters.lag]
 kind = "fixed"
 value = 0.0
@@ -96,18 +96,21 @@ value = 0.0
 # low = -1.0e-10
 # high = 1.0e-10
 
-# Quote exact Discovery names because they depend on pulsar and backend labels.
-[parameters."J1234+5678_A_efac"]
+# Case-sensitive full-name patterns apply only to measurement parameters.
+# Each constructed name must match exactly one pattern, and every pattern must
+# be used. Exact names are also allowed; overlapping declarations are errors.
+# Resolved TOML retains these patterns. Use *_log10_tnequad when selecting tnequad.
+[measurement.parameters."*_efac"]
 kind = "log_uniform"
 low = 0.1
 high = 10.0
 
-[parameters."J1234+5678_A_log10_t2equad"]
+[measurement.parameters."*_log10_t2equad"]
 kind = "uniform"
 low = -10.0
 high = -3.0
 
-[parameters."J1234+5678_A_log10_ecorr"]
+[measurement.parameters."*_log10_ecorr"]
 kind = "uniform"
 low = -10.0
 high = -3.0
