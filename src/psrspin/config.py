@@ -120,48 +120,6 @@ class LinearComponentsConfig(_StrictModel):
     timing: TimingPriorConfig = Field(default_factory=FlatTimingConfig)
 
 
-class FixedParameterConfig(_StrictModel):
-    kind: Literal["fixed"]
-    value: StrictFloat
-
-    def to_specification(self) -> ParameterSpec:
-        return ParameterSpec("fixed", value=self.value)
-
-
-class UniformParameterConfig(_StrictModel):
-    kind: Literal["uniform"]
-    low: StrictFloat
-    high: StrictFloat
-
-    @model_validator(mode="after")
-    def validate_bounds(self):
-        self.to_specification()
-        return self
-
-    def to_specification(self) -> ParameterSpec:
-        return ParameterSpec("uniform", low=self.low, high=self.high)
-
-
-class LogUniformParameterConfig(_StrictModel):
-    kind: Literal["log_uniform"]
-    low: StrictFloat
-    high: StrictFloat
-
-    @model_validator(mode="after")
-    def validate_bounds(self):
-        self.to_specification()
-        return self
-
-    def to_specification(self) -> ParameterSpec:
-        return ParameterSpec("log_uniform", low=self.low, high=self.high)
-
-
-ParameterConfig = Annotated[
-    FixedParameterConfig | UniformParameterConfig | LogUniformParameterConfig,
-    Field(discriminator="kind"),
-]
-
-
 class MeasurementConfig(_StrictModel):
     """Configure measurement groups and the EQUAD variance convention.
 
@@ -197,7 +155,7 @@ class MeasurementConfig(_StrictModel):
 
     equad_convention: Literal["t2equad", "tnequad"]
     selection_flag: StrictStr
-    parameters: dict[StrictStr, ParameterConfig] = Field(default_factory=dict)
+    parameters: dict[StrictStr, ParameterSpec] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_settings(self):
@@ -236,8 +194,7 @@ class MeasurementConfig(_StrictModel):
         if unused:
             raise ValueError(f"unused measurement parameter patterns: {sorted(unused)}")
         return {
-            name: self.parameters[pattern].to_specification()
-            for name, pattern in matched_patterns.items()
+            name: self.parameters[pattern] for name, pattern in matched_patterns.items()
         }
 
 
@@ -283,7 +240,7 @@ class RunConfig(_StrictModel):
     measurement: MeasurementConfig
     physical: PhysicalConfig
     linear_components: LinearComponentsConfig
-    parameters: dict[str, ParameterConfig]
+    parameters: dict[str, ParameterSpec]
     sampler: SamplerConfig
     output: OutputConfig
 
@@ -330,12 +287,6 @@ class RunConfig(_StrictModel):
             )
         return self
 
-    def parameter_specifications(self) -> dict[str, ParameterSpec]:
-        return {
-            name: declaration.to_specification()
-            for name, declaration in self.parameters.items()
-        }
-
 
 def _resolved(path: Path, base_directory: Path) -> Path:
     expanded = path.expanduser()
@@ -371,10 +322,8 @@ def resolved_config_toml(config: RunConfig) -> str:
 
 
 __all__ = [
-    "FixedParameterConfig",
     "JaxnsSamplerConfig",
     "LinearComponentsConfig",
-    "LogUniformParameterConfig",
     "MeasurementConfig",
     "NUTSSamplerConfig",
     "OneComponentPhysicalConfig",
@@ -384,7 +333,6 @@ __all__ = [
     "RunConfig",
     "TimingPriorConfig",
     "TwoComponentPhysicalConfig",
-    "UniformParameterConfig",
     "load_run_config",
     "resolved_config_toml",
 ]

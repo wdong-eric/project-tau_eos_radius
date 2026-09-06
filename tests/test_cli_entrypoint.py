@@ -5,6 +5,7 @@ import pytest
 
 from psrspin import cli
 from psrspin import config as config_module
+from psrspin.parameters import FixedParameterSpec
 
 
 @dataclass(frozen=True)
@@ -104,9 +105,7 @@ def corner_run(tmp_path):
         Path(__file__).parents[1] / "configs" / "psrspin.example.toml"
     )
     declarations = dict(source.measurement.parameters)
-    declarations["*_log10_ecorr"] = config_module.FixedParameterConfig(
-        kind="fixed", value=-7.0
-    )
+    declarations["*_log10_ecorr"] = FixedParameterSpec(value=-7.0)
     config = source.model_copy(
         update={
             "measurement": source.measurement.model_copy(
@@ -142,6 +141,9 @@ def test_corner_resolves_saved_exact_and_patterned_priors_without_pint(
     from psrspin.inference import plots
     from psrspin.observations import pint
 
+    source = config_module.load_run_config(corner_run / "resolved_config.toml")
+    original = source.model_dump()
+    monkeypatch.setattr(config_module, "load_run_config", lambda path: source)
     captured = {}
     monkeypatch.setattr(plots, "make_cornerplot", lambda **kwargs: captured.update(kwargs))
 
@@ -154,6 +156,7 @@ def test_corner_resolves_saved_exact_and_patterned_priors_without_pint(
         save_to=corner_run / "corner.png",
         include_parameters=selection,
     )
+    assert source.model_dump() == original
 
     supports = {
         "tau": (1.0e3, 1.0e8),

@@ -7,7 +7,12 @@ from psrspin.hybrid import HybridModel
 from psrspin.inference import run_numpyro_model_nuts, summarize_nuts_diagnostics
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import build_discovery_linear_model
-from psrspin.parameters import ParameterRegistry, ParameterSpec
+from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
+    ParameterRegistry,
+    UniformParameterSpec,
+)
 from psrspin.reference import materialize_state_space_observation_moments
 from psrspin.statespace import TwoComponentTimingModel
 
@@ -234,11 +239,14 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
         "tau": (4.0e3, 1.0e5),
     }
     specifications = {
-        name: ParameterSpec("fixed", value=value) for name, value in truth.items()
+        name: FixedParameterSpec(value=value) for name, value in truth.items()
     }
     for name, (low, high) in prior_bounds.items():
-        kind = "log_uniform" if name == "tau" else "uniform"
-        specifications[name] = ParameterSpec(kind, low=low, high=high)
+        specifications[name] = (
+            LogUniformParameterSpec(low=low, high=high)
+            if name == "tau"
+            else UniformParameterSpec(low=low, high=high)
+        )
 
     registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     assert registry.sampled_names == (

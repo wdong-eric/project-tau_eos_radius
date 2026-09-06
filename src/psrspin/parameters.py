@@ -5,6 +5,10 @@ sampler-specific vector.  :class:`ParameterRegistry` instead preserves the
 hybrid model's ordered public names, assigns each name to one model component,
 and records either one proper scalar prior or one fixed value.  The resulting
 registry constructs the same NumPyro model for NUTS and local jaxns.
+
+``ParameterSpec`` is a discriminated union used in type annotations and
+Pydantic validation. Construct declarations with :class:`FixedParameterSpec`,
+:class:`UniformParameterSpec`, or :class:`LogUniformParameterSpec`.
 """
 
 from __future__ import annotations
@@ -12,68 +16,96 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import jax.numpy as jnp
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 if TYPE_CHECKING:
     from psrspin.hybrid import HybridModel
 
-PriorKind = Literal["uniform", "log_uniform", "fixed"]
+
+class _StrictSpec(BaseModel):
+    """Keep prior declarations frozen, finite, and free of extra fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
-@dataclass(frozen=True)
-class ParameterSpec:
-    """Declare one proper scalar prior or fixed likelihood-coordinate value.
+class _BoundedParameterSpec(_StrictSpec):
+    """Own finite native-coordinate bounds and their strict ordering."""
 
-    ``uniform`` uses bounds in the parameter's native likelihood coordinate.
-    ``log_uniform`` also returns that native positive value to the likelihood,
-    but assigns a density uniform in its logarithm.  ``fixed`` injects its
-    value without creating a sampler site.
+    low: StrictFloat
+    high: StrictFloat
+
+    @model_validator(mode="after")
+    def validate_bounds(self):
+        if self.low >= self.high:
+            raise ValueError(
+                f"low must be less than high, got low={self.low}, high={self.high}"
+            )
+        return self
+
+
+class FixedParameterSpec(_StrictSpec):
+    """Declare one finite value in the parameter's native likelihood coordinate.
+
+    The registry inserts this value into the likelihood's parameter mapping
+    without creating a sampler site.
 
     Examples
     --------
-    >>> ParameterSpec("uniform", low=-0.1, high=0.1)
-    ParameterSpec(kind='uniform', low=-0.1, high=0.1, value=None)
-    >>> ParameterSpec("log_uniform", low=1.0, high=100.0)
-    ParameterSpec(kind='log_uniform', low=1.0, high=100.0, value=None)
-    >>> ParameterSpec("fixed", value=0.0)
-    ParameterSpec(kind='fixed', low=None, high=None, value=0.0)
+    >>> specification = FixedParameterSpec(value=0.0)
+    >>> specification.kind, specification.value
+    ('fixed', 0.0)
     """
 
-    kind: PriorKind
-    low: float | None = None
-    high: float | None = None
-    value: float | None = None
+    kind: Literal["fixed"] = "fixed"
+    value: StrictFloat
 
-    def __post_init__(self) -> None:
-        """Reject incomplete or invalid prior declarations."""
-        supplied = {
-            name: field
-            for name, field in (
-                ("low", self.low),
-                ("high", self.high),
-                ("value", self.value),
-            )
-            if field is not None
-        }
-        expected = {
-            "uniform": {"low", "high"},
-            "log_uniform": {"low", "high"},
-            "fixed": {"value"},
-        }
-        if self.kind not in expected:
-            raise ValueError(f"unsupported parameter specification kind {self.kind!r}")
-        if set(supplied) != expected[self.kind]:
-            raise ValueError(
-                f"{self.kind} requires exactly {sorted(expected[self.kind])}; "
-                f"received {sorted(supplied)}"
-            )
-        if self.kind in {"uniform", "log_uniform"}:
-            if not self.low < self.high:
-                raise ValueError("prior bounds must satisfy low < high")
-            if self.kind == "log_uniform" and self.low <= 0.0:
-                raise ValueError("log_uniform requires low > 0")
+
+class UniformParameterSpec(_BoundedParameterSpec):
+    """Declare a uniform density in the native likelihood coordinate.
+
+    The finite bounds must satisfy ``low < high``. The sampled native value
+    is passed directly to the likelihood.
+
+    Examples
+    --------
+    >>> specification = UniformParameterSpec(low=-0.1, high=0.1)
+    >>> specification.kind, specification.low, specification.high
+    ('uniform', -0.1, 0.1)
+    """
+
+    kind: Literal["uniform"] = "uniform"
+
+
+class LogUniformParameterSpec(_BoundedParameterSpec):
+    """Declare a density uniform in the logarithm of a positive native value.
+
+    The finite bounds must satisfy ``0 < low < high``. The registry passes
+    the sampled positive value to the likelihood in its native coordinate;
+    it does not replace the parameter with a logarithmic coordinate.
+
+    Examples
+    --------
+    >>> specification = LogUniformParameterSpec(low=1.0, high=100.0)
+    >>> specification.kind, specification.low, specification.high
+    ('log_uniform', 1.0, 100.0)
+    """
+
+    kind: Literal["log_uniform"] = "log_uniform"
+
+    @model_validator(mode="after")
+    def validate_positive_support(self):
+        if self.low <= 0.0:
+            raise ValueError("log_uniform requires low > 0")
+        return self
+
+
+ParameterSpec = Annotated[
+    FixedParameterSpec | UniformParameterSpec | LogUniformParameterSpec,
+    Field(discriminator="kind"),
+]
 
 
 def match_parameter_pattern(name: str, patterns: Iterable[str]) -> str:
@@ -111,7 +143,7 @@ class ParameterDomain:
 
     >>> positive = ParameterDomain(low=0.0, low_inclusive=False)
     >>> positive.validate(
-    ...     "tau", ParameterSpec("log_uniform", low=1.0, high=100.0)
+    ...     "tau", LogUniformParameterSpec(low=1.0, high=100.0)
     ... ) is None
     True
     """
@@ -136,7 +168,7 @@ class ParameterDomain:
         An open lower bound rejects a fixed value exactly on the boundary:
 
         >>> domain = ParameterDomain(low=0.0, low_inclusive=False)
-        >>> domain.validate("efac", ParameterSpec("fixed", value=0.0))
+        >>> domain.validate("efac", FixedParameterSpec(value=0.0))
         Traceback (most recent call last):
         ...
         ValueError: efac requires its prior support to be > 0.0
@@ -173,7 +205,7 @@ class ParameterEntry:
     Examples
     --------
     >>> entry = ParameterEntry(
-    ...     "tau", "physical", ParameterSpec("fixed", value=1.0)
+    ...     "tau", "physical", FixedParameterSpec(value=1.0)
     ... )
     >>> entry.name, entry.owner, entry.specification.kind
     ('tau', 'physical', 'fixed')
@@ -196,7 +228,7 @@ class ParameterRegistry:
     Examples
     --------
     >>> entry = ParameterEntry(
-    ...     "tau", "physical", ParameterSpec("fixed", value=10.0)
+    ...     "tau", "physical", FixedParameterSpec(value=10.0)
     ... )
     >>> registry = ParameterRegistry((entry,))
     >>> registry.parameter_names, registry.fixed_values
@@ -236,8 +268,10 @@ class ParameterRegistry:
         ...     },
         ... )
         >>> specifications = {
-        ...     "tau": ParameterSpec("log_uniform", low=1.0, high=100.0),
-        ...     "efac": ParameterSpec("fixed", value=1.0),
+        ...     "tau": LogUniformParameterSpec(
+        ...         low=1.0, high=100.0
+        ...     ),
+        ...     "efac": FixedParameterSpec(value=1.0),
         ... }
         >>> registry = ParameterRegistry.from_hybrid_model(
         ...     hybrid_model, specifications
@@ -371,10 +405,12 @@ class ParameterRegistry:
 
 
 __all__ = [
+    "FixedParameterSpec",
+    "LogUniformParameterSpec",
     "ParameterDomain",
     "ParameterEntry",
     "ParameterRegistry",
     "ParameterSpec",
-    "PriorKind",
+    "UniformParameterSpec",
     "match_parameter_pattern",
 ]

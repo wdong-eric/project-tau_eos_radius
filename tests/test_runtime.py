@@ -8,7 +8,8 @@ import jax
 import numpy as np
 import pytest
 
-from psrspin.config import RunConfig, UniformParameterConfig, load_run_config
+from psrspin.config import RunConfig, load_run_config
+from psrspin.parameters import UniformParameterSpec
 from psrspin.runtime import (
     assemble_runtime,
     build_runtime,
@@ -107,7 +108,13 @@ def test_measurement_patterns_preserve_exact_registry_and_likelihood(runtime):
     payload["measurement"]["parameters"]["*_efac"] = _parameter(
         "log_uniform", low=0.5, high=2.0
     )
-    patterned = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+    config = RunConfig.model_validate(payload)
+    original = config.model_dump()
+    patterned = assemble_runtime(config, runtime.spin_pulsar)
+    assert config.model_dump() == original
+    repeated = assemble_runtime(config, runtime.spin_pulsar)
+    assert repeated.registry.entries == patterned.registry.entries
+    assert config.model_dump() == original
     payload["measurement"]["parameters"] = {
         f"J1234+5678_{backend}_{suffix}": declaration
         for backend in ("A", "B")
@@ -348,9 +355,7 @@ def test_runtime_reports_exact_missing_configuration_parameter():
 def test_runtime_rejects_sampling_the_unidentifiable_equilibrium_lag():
     config = _config()
     parameters = dict(config.parameters)
-    parameters["lag"] = UniformParameterConfig(
-        kind="uniform", low=-1.0e-3, high=1.0e-3
-    )
+    parameters["lag"] = UniformParameterSpec(low=-1.0e-3, high=1.0e-3)
 
     with pytest.raises(ValueError, match=r"unidentifiable.*lag.*fixed"):
         build_runtime(config.model_copy(update={"parameters": parameters}))

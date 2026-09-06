@@ -130,13 +130,11 @@ def _plot_corner(
     plot_idata = local_idata.copy()
     plot_idata.posterior = plot_idata.posterior[sampled_names]
 
-    param_specs = local_config.parameter_specifications()
+    param_specs = local_config.parameters.copy()
     for name in sampled_names:
         if name not in param_specs:
             pattern = match_parameter_pattern(name, local_config.measurement.parameters)
-            param_specs[name] = local_config.measurement.parameters[
-                pattern
-            ].to_specification()
+            param_specs[name] = local_config.measurement.parameters[pattern]
     prior_support = {
         name: (param_specs[name].low, param_specs[name].high) for name in sampled_names
     }

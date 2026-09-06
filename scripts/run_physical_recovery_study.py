@@ -18,18 +18,18 @@ import arviz as az
 import numpy as np
 from scipy.stats import spearmanr
 
-from psrspin.config import FixedParameterConfig, load_run_config
+from psrspin.config import PintInputConfig, load_run_config
 from psrspin.inference import summarize_nuts_diagnostics
 from psrspin.inference.plots import PHYSICAL_LATEX_LABELS, make_cornerplot
 from psrspin.io import atomic_destination
-from psrspin.observations import SpinPulsar
+from psrspin.observations import SpinPulsar, load_spin_pulsar_from_pint
+from psrspin.parameters import FixedParameterSpec
 from psrspin.reference import (
     dense_hybrid_loglike,
     make_two_component_fqb_van_loan,
 )
 from psrspin.runtime import RuntimeComponents, assemble_runtime, run_configured_runtime
 
-_DERIVED_PARAMETER_NAMES = ("A_lag", "kappa1", "kappa2", "A_dot")
 _MAX_STUDY_SEED = 2**63 - 2
 _INJECTION_ARTIFACT_SCHEMA_VERSION = 2
 
@@ -231,6 +231,21 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
         "dataset": dict(study["dataset"]),
         "cases": cases,
     }
+    dataset = resolved["dataset"]
+    if dataset.get("kind", "synthetic") == "pint":
+        source_config = PintInputConfig.model_validate(
+            {name: value for name, value in dataset.items() if name != "kind"}
+        )
+        dataset.update(source_config.model_dump(mode="json"))
+        for name in ("parfile", "timfile"):
+            dataset[name] = str(_resolved(dataset[name], base))
+    elif dataset.get("kind", "synthetic") != "synthetic":
+        raise ValueError("dataset.kind must be synthetic or pint")
+    dense_validation_blocks = study.get("dense_validation_blocks")
+    if dense_validation_blocks is not None:
+        if type(dense_validation_blocks) is not int or dense_validation_blocks < 2:
+            raise ValueError("dense_validation_blocks must be an integer >= 2")
+        resolved["dense_validation_blocks"] = dense_validation_blocks
     if schema_version == 2:
         if "injection" not in study:
             raise ValueError(
@@ -241,8 +256,26 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
             raise ValueError("injection must declare both config and truth")
         injection["config"] = _resolved(injection["config"], base)
         injection["truth"] = _normalize_truth(injection["truth"], owner="injection")
+        injection["flat_coefficients"] = _normalize_truth(
+            injection.get("flat_coefficients", {}), owner="injection flat coefficients"
+        )
         resolved["injection"] = injection
     return resolved
+
+
+def _load_study_pulsar(dataset: dict) -> SpinPulsar:
+    if dataset.get("kind", "synthetic") == "synthetic":
+        return _synthetic_pulsar(dataset)
+    spin_pulsar = load_spin_pulsar_from_pint(
+        dataset["parfile"],
+        dataset["timfile"],
+        allow_reduced_precision=dataset["allow_reduced_precision"],
+    )
+    # PINT supplies geometry and derivatives only. The real residuals are not
+    # part of the injection, and the declared injection gauge needs no centering.
+    pulsar = copy(spin_pulsar.pulsar)
+    pulsar.residuals = np.zeros(spin_pulsar.n_rows)
+    return replace(spin_pulsar, pulsar=pulsar)
 
 
 def _validate_truth(runtime, truth: dict, *, owner: str) -> None:
@@ -288,7 +321,7 @@ def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
     fit_runtime = assemble_runtime(fit_config, spin_pulsar)
     _validate_truth(fit_runtime, truth, owner=f"case {case['name']!r}")
     available_correlations = set(fit_runtime.registry.sampled_names).union(
-        _DERIVED_PARAMETER_NAMES
+        _derived_parameters(truth, float(spin_pulsar.state_time_s[-1]))
     )
     for pair in case["correlation_pairs"]:
         if (
@@ -310,8 +343,7 @@ def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
 
 def _fixed_truth_runtime(runtime: RuntimeComponents, truth: dict):
     specifications = {
-        name: FixedParameterConfig(kind="fixed", value=value)
-        for name, value in truth.items()
+        name: FixedParameterSpec(value=value) for name, value in truth.items()
     }
     measurement_names = set(runtime.hybrid_model.measurement_parameter_names)
     truth_config = runtime.config.model_copy(
@@ -343,7 +375,30 @@ def _prepare_case(case: dict, spin_pulsar: SpinPulsar):
     return fit_config, fit_runtime, truth_runtime, truth
 
 
-def _injection_preflight(runtime, truth: dict, simulation) -> dict:
+def _dense_validation_runtime(runtime: RuntimeComponents, n_blocks: int | None):
+    """Keep complete, evenly spaced blocks for an explicitly reduced oracle.
+
+    The first and last blocks are retained, preserving the propagation origin
+    and Fourier baseline. All row products, including native timing columns,
+    use the same selection. Full-data simulation and inference are unaffected.
+    """
+    blocks = runtime.hybrid_model.measurement_model.row_indices_by_block
+    if n_blocks is None or n_blocks >= len(blocks):
+        return runtime, np.arange(runtime.spin_pulsar.n_rows)
+    selected = np.linspace(0, len(blocks) - 1, n_blocks, dtype=int)
+    rows = np.sort(np.concatenate([blocks[index] for index in selected]))
+    source = runtime.spin_pulsar
+    pulsar = copy(source.pulsar)
+    for name in ("residuals", "toas", "toaerrs", "freqs", "Mmat"):
+        setattr(pulsar, name, getattr(source.pulsar, name)[rows])
+    pulsar.flags = {name: values[rows] for name, values in source.pulsar.flags.items()}
+    subset = replace(source, pulsar=pulsar, state_time_s=source.state_time_s[rows])
+    return assemble_runtime(runtime.config, subset), rows
+
+
+def _injection_preflight(
+    runtime, truth: dict, simulation, *, dense_validation_blocks=None
+) -> dict:
     component_arrays = {
         "physical": np.asarray(simulation.physical_residual_s, dtype=np.float64),
         "linear": np.asarray(simulation.linear_component_residual_s, dtype=np.float64),
@@ -366,18 +421,45 @@ def _injection_preflight(runtime, truth: dict, simulation) -> dict:
     )
     np.testing.assert_array_equal(component_arrays["total"], reconstructed)
 
-    kf_inputs, design_matrix = runtime.hybrid_model.prepare(truth)
+    full_loglike = float(runtime.hybrid_model.log_likelihood(truth))
+    if not np.isfinite(full_loglike):
+        raise ValueError("full-data injection likelihood must be finite")
+    validation_runtime, validation_rows = _dense_validation_runtime(
+        runtime, dense_validation_blocks
+    )
+    validation_model = validation_runtime.hybrid_model
+    kf_inputs, design_matrix = validation_model.prepare(truth)
     linear_design_parameters = {
-        name: truth[name] for name in runtime.hybrid_model.linear_design_parameter_names
+        name: truth[name] for name in validation_model.linear_design_parameter_names
     }
     coefficient_covariance = (
-        runtime.hybrid_model.linear_design_model.evaluate_coefficient_covariance(
+        validation_model.linear_design_model.evaluate_coefficient_covariance(
             linear_design_parameters
         )
     )
-    production_loglike = float(runtime.hybrid_model.log_likelihood(truth))
+    production_loglike = (
+        full_loglike
+        if validation_runtime is runtime
+        else float(validation_model.log_likelihood(truth))
+    )
+    flat_design = np.concatenate(
+        [
+            validation_model.measurement_model.map_state_responses_to_design(
+                validation_model.physical_model.flat_state_responses
+            ),
+            validation_model.measurement_model.pad_row_responses(
+                validation_model.linear_design_model.improper_flat_design_matrix
+            ),
+        ],
+        axis=-1,
+    )
     dense_loglike = float(
-        dense_hybrid_loglike(kf_inputs, design_matrix, coefficient_covariance)
+        dense_hybrid_loglike(
+            kf_inputs,
+            design_matrix,
+            coefficient_covariance,
+            flat_design_matrix=flat_design,
+        )
     )
     np.testing.assert_allclose(
         production_loglike,
@@ -391,13 +473,17 @@ def _injection_preflight(runtime, truth: dict, simulation) -> dict:
         reference_F, reference_Q, reference_B = make_two_component_fqb_van_loan(
             np.diff(
                 np.asarray(
-                    runtime.hybrid_model.measurement_model.state_time_s,
+                    validation_model.measurement_model.state_time_s,
                     dtype=np.float64,
                 )
             ),
             tau=truth["tau"],
             lag=truth["lag"],
-            omgc_dot=truth["delta_omgc_dot"],
+            omgc_dot=(
+                0.0
+                if runtime.config.physical.marginalize_phase_spin_spindown
+                else truth["delta_omgc_dot"]
+            ),
             ratio=truth["ratio"],
             Q_xitot=truth["Q_xitot"],
             p_xic=truth["p_xic"],
@@ -442,15 +528,23 @@ def _injection_preflight(runtime, truth: dict, simulation) -> dict:
     if runtime.config.physical.kind == "two_component":
         x_s = truth["ratio"] / (1.0 + truth["ratio"])
         physical_design = {
-            "baseline_over_tau": float(runtime.spin_pulsar.state_time_s[-1] / truth["tau"]),
-            "A_lag_rad_s": float(x_s * truth["delta_lag_0"]),
-            "lag_exponential_phase_scale_s": float(
+            "baseline_over_tau": float(
+                runtime.spin_pulsar.state_time_s[-1] / truth["tau"]
+            ),
+            "initial_delta_lag": runtime.config.physical.initial_delta_lag,
+        }
+        if "delta_lag_0" in truth:
+            physical_design["A_lag_rad_s"] = float(x_s * truth["delta_lag_0"])
+            physical_design["lag_exponential_phase_scale_s"] = float(
                 truth["tau"]
                 * x_s
                 * abs(truth["delta_lag_0"])
                 / runtime.spin_pulsar.omega_ref_rad_s
-            ),
-        }
+            )
+        else:
+            physical_design["initial_state_covariance"] = np.asarray(
+                kf_inputs.P0
+            ).tolist()
     return {
         "component_scales": component_scales,
         "physical_design": physical_design,
@@ -461,7 +555,10 @@ def _injection_preflight(runtime, truth: dict, simulation) -> dict:
             "production": production_loglike,
             "dense_reference": dense_loglike,
             "difference": production_loglike - dense_loglike,
+            "n_rows": validation_runtime.spin_pulsar.n_rows,
+            "row_indices": validation_rows.tolist(),
         },
+        "full_data_log_likelihood": full_loglike,
         "two_component_van_loan_agreement": dynamics_agreement,
     }
 
@@ -474,9 +571,14 @@ def _save_injection_artifacts(
     *,
     simulation_seed: int,
     reuse_identical: bool = False,
+    flat_coefficients=None,
+    dense_validation_blocks=None,
 ) -> dict:
     run_directory.mkdir(parents=True, exist_ok=True)
-    preflight = _injection_preflight(runtime, truth, simulation)
+    flat_coefficients = {} if flat_coefficients is None else flat_coefficients
+    preflight = _injection_preflight(
+        runtime, truth, simulation, dense_validation_blocks=dense_validation_blocks
+    )
     components_name = "injection_components.npz"
     component_arrays = {
         "residual_s": np.asarray(simulation.residual_s),
@@ -512,7 +614,16 @@ def _save_injection_artifacts(
         "truth": truth,
         "components": components_name,
         "preflight": preflight,
+        "flat_coefficients": flat_coefficients,
     }
+    if flat_coefficients:
+        flat_names = runtime.hybrid_model.improper_flat_component_names
+        component_arrays["flat_coefficient_names"] = np.asarray(
+            flat_names, dtype=np.str_
+        )
+        component_arrays["flat_coefficients"] = np.asarray(
+            [flat_coefficients[name] for name in flat_names], dtype=np.float64
+        )
     summary_name = "injection_summary.json"
     components_path = run_directory / components_name
     summary_path = run_directory / summary_name
@@ -532,6 +643,7 @@ def _save_injection_artifacts(
                 existing_summary.get("schema_version") == summary["schema_version"]
                 and existing_summary.get("simulation_seed") == simulation_seed
                 and existing_summary.get("truth") == truth
+                and existing_summary.get("flat_coefficients", {}) == flat_coefficients
                 and existing_summary.get("components") == components_name
                 and isinstance(existing_summary.get("preflight"), dict)
             )
@@ -564,6 +676,9 @@ def _simulate_shared_injections(
     injection_truth_runtime,
     truth: dict,
     spin_pulsar: SpinPulsar,
+    *,
+    flat_coefficients=None,
+    dense_validation_blocks=None,
 ):
     simulation_seeds = dict.fromkeys(
         realization["simulation_seed"]
@@ -576,6 +691,7 @@ def _simulate_shared_injections(
         simulation = injection_truth_runtime.hybrid_model.simulate_hybrid_residuals(
             truth,
             seed=simulation_seed,
+            flat_coefficients=flat_coefficients,
         )
         injected_pulsar = copy(spin_pulsar.pulsar)
         injected_pulsar.residuals = simulation.residual_s
@@ -589,6 +705,8 @@ def _simulate_shared_injections(
             simulation,
             simulation_seed=simulation_seed,
             reuse_identical=True,
+            flat_coefficients=flat_coefficients,
+            dense_validation_blocks=dense_validation_blocks,
         )
         record = {
             "simulation_seed": simulation_seed,
@@ -665,31 +783,27 @@ def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.n
     }
     n_draws = next(iter(draws.values())).size
 
-    def values(name):
-        return draws.get(name, np.full(n_draws, truth[name], dtype=np.float64))
-
-    ratio = values("ratio")
-    p_xic = values("p_xic")
-    draws.update(
-        {
-            "A_lag": ratio / (1.0 + ratio) * values("delta_lag_0"),
-            "kappa1": p_xic * (1.0 + ratio) - 1.0,
-            "kappa2": p_xic * ratio**2 + (1.0 - p_xic),
-            "A_dot": 0.5 * values("delta_omgc_dot") * baseline_s**2,
-        }
-    )
+    values = {
+        name: draws[name] if name in draws else np.full(n_draws, value)
+        for name, value in truth.items()
+    }
+    draws.update(_derived_parameters(values, baseline_s))
     return draws
 
 
-def _derived_truth(truth: dict, baseline_s: float) -> dict[str, float]:
+def _derived_parameters(truth: dict, baseline_s: float) -> dict:
+    """Evaluate covariance combinations and any explicit mean amplitudes."""
     ratio = truth["ratio"]
     p_xic = truth["p_xic"]
-    return {
-        "A_lag": ratio / (1.0 + ratio) * truth["delta_lag_0"],
+    derived = {
         "kappa1": p_xic * (1.0 + ratio) - 1.0,
         "kappa2": p_xic * ratio**2 + (1.0 - p_xic),
-        "A_dot": 0.5 * truth["delta_omgc_dot"] * baseline_s**2,
     }
+    if "delta_lag_0" in truth:
+        derived["A_lag"] = ratio / (1.0 + ratio) * truth["delta_lag_0"]
+    if "delta_omgc_dot" in truth:
+        derived["A_dot"] = 0.5 * truth["delta_omgc_dot"] * baseline_s**2
+    return derived
 
 
 def summarize_recovery(
@@ -702,13 +816,14 @@ def summarize_recovery(
 ) -> dict:
     baseline_s = float(runtime.spin_pulsar.state_time_s[-1])
     draws = _draws_with_derived(idata, truth, baseline_s)
-    truth_values = {**truth, **_derived_truth(truth, baseline_s)}
+    derived_truth = _derived_parameters(truth, baseline_s)
+    truth_values = {**truth, **derived_truth}
     specifications = {
         entry.name: entry.specification for entry in runtime.registry.entries
     }
     summary_names = (
         *runtime.registry.sampled_names,
-        *_DERIVED_PARAMETER_NAMES,
+        *derived_truth,
     )
     summaries = {}
     for name in summary_names:
@@ -798,11 +913,16 @@ def run_study(
     progress_bar=True,
     dry_run=False,
     simulate_only=False,
+    allow_reduced_precision=False,
 ) -> dict:
     if dry_run and simulate_only:
         raise ValueError("dry_run and simulate_only are mutually exclusive")
     study = load_study(manifest, output_directory=output_directory)
-    spin_pulsar = _synthetic_pulsar(study["dataset"])
+    if allow_reduced_precision:
+        if study["dataset"].get("kind") != "pint":
+            raise ValueError("allow_reduced_precision applies only to PINT datasets")
+        study["dataset"]["allow_reduced_precision"] = True
+    spin_pulsar = _load_study_pulsar(study["dataset"])
     selected = set(selected_cases)
     case_names = {case["name"] for case in study["cases"]}
     unknown = selected - case_names
@@ -822,6 +942,15 @@ def run_study(
         "baseline_s": float(spin_pulsar.state_time_s[-1]),
         "cases": [],
     }
+    if study["dataset"].get("kind") == "pint":
+        resolved["input_sha256"] = {
+            name: _sha256_file(Path(study["dataset"][name]))
+            for name in ("parfile", "timfile")
+        }
+        resolved["timing_design_labels"] = list(spin_pulsar.pulsar.fitpars)
+        resolved["timing_design_units"] = list(spin_pulsar.timing_design_units)
+    if "dense_validation_blocks" in study:
+        resolved["dense_validation_blocks"] = study["dense_validation_blocks"]
     injection_config = None
     injection_truth_runtime = None
     shared_truth = None
@@ -832,15 +961,22 @@ def run_study(
                 "in-memory physical-recovery injection configs must not declare [input]"
             )
         injection_runtime = assemble_runtime(injection_config, spin_pulsar)
+        flat_names = set(injection_runtime.hybrid_model.improper_flat_component_names)
+        supplied_flat = set(study["injection"]["flat_coefficients"])
+        if supplied_flat != flat_names:
+            raise ValueError(
+                "injection flat_coefficients must match marginalized names exactly: "
+                f"missing={sorted(flat_names - supplied_flat)}, "
+                f"unknown={sorted(supplied_flat - flat_names)}"
+            )
         shared_truth = study["injection"]["truth"]
         _validate_truth(injection_runtime, shared_truth, owner="injection")
-        injection_truth_runtime = _fixed_truth_runtime(
-            injection_runtime, shared_truth
-        )
+        injection_truth_runtime = _fixed_truth_runtime(injection_runtime, shared_truth)
         resolved["injection"] = {
             "config": str(study["injection"]["config"]),
             "config_sha256": _sha256_file(study["injection"]["config"]),
             "truth": shared_truth,
+            "flat_coefficients": study["injection"]["flat_coefficients"],
         }
 
     prepared_cases = []
@@ -848,7 +984,9 @@ def run_study(
     cases_to_resolve = study["cases"] if study["schema_version"] == 2 else cases
     for case in cases_to_resolve:
         if study["schema_version"] == 1:
-            fit_config, fit_runtime, truth_runtime, truth = _prepare_case(case, spin_pulsar)
+            fit_config, fit_runtime, truth_runtime, truth = _prepare_case(
+                case, spin_pulsar
+            )
         else:
             truth = shared_truth
             fit_config, fit_runtime = _prepare_fit_case(case, spin_pulsar, truth)
@@ -926,6 +1064,8 @@ def run_study(
             injection_truth_runtime,
             shared_truth,
             spin_pulsar,
+            flat_coefficients=study["injection"]["flat_coefficients"],
+            dense_validation_blocks=study.get("dense_validation_blocks"),
         )
 
     output.mkdir(parents=True, exist_ok=True)
@@ -978,6 +1118,7 @@ def run_study(
                     truth,
                     simulation,
                     simulation_seed=simulation_seed,
+                    dense_validation_blocks=study.get("dense_validation_blocks"),
                 )
             run_identity = {
                 "case": case["name"],
@@ -1034,6 +1175,11 @@ def main() -> None:
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--dry-run", action="store_true")
     execution.add_argument("--simulate-only", action="store_true")
+    parser.add_argument(
+        "--allow-reduced-precision",
+        action="store_true",
+        help="Explicitly allow diagnostic PINT preprocessing without extended precision.",
+    )
     args = parser.parse_args()
     result = run_study(
         args.manifest,
@@ -1042,6 +1188,7 @@ def main() -> None:
         progress_bar=not args.no_progress,
         dry_run=args.dry_run,
         simulate_only=args.simulate_only,
+        allow_reduced_precision=args.allow_reduced_precision,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
 

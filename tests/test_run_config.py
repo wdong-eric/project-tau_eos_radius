@@ -9,7 +9,11 @@ from psrspin.config import (
     load_run_config,
     resolved_config_toml,
 )
-from psrspin.parameters import ParameterSpec
+from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
+    UniformParameterSpec,
+)
 
 
 def _toml(*, parameter='"J1234+5678_A_efac"'):
@@ -91,7 +95,7 @@ def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
     assert config.measurement.equad_convention == equad_convention
     assert "J1234+5678_A_efac" in config.measurement.parameters
-    assert config.parameter_specifications()["tau"].kind == "log_uniform"
+    assert config.parameters["tau"].kind == "log_uniform"
 
     round_trip = RunConfig.model_validate(__import__("tomllib").loads(resolved_config_toml(config)))
     assert round_trip == config
@@ -109,6 +113,49 @@ def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
 
     assert config.input is None
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
+
+
+@pytest.mark.parametrize(
+    "specification",
+    [
+        FixedParameterSpec(value=1.0),
+        UniformParameterSpec(low=0.1, high=10.0),
+        LogUniformParameterSpec(low=0.1, high=10.0),
+    ],
+)
+@pytest.mark.parametrize("section", ["parameters", "measurement"])
+def test_config_requires_raw_prior_kinds_and_serializes_constructor_defaults(
+    specification, section
+):
+    payload = __import__("tomllib").loads(_toml())
+    declarations = (
+        payload["parameters"]
+        if section == "parameters"
+        else payload["measurement"]["parameters"]
+    )
+    name = "tau" if section == "parameters" else "J1234+5678_A_efac"
+    declarations[name] = specification.model_dump(exclude={"kind"})
+
+    with pytest.raises(ValidationError, match="union_tag_not_found") as error:
+        RunConfig.model_validate(payload)
+    expected_location = (
+        ("parameters", name)
+        if section == "parameters"
+        else ("measurement", "parameters", name)
+    )
+    assert error.value.errors()[0]["loc"] == expected_location
+
+    declarations[name] = specification
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+    saved = (
+        resolved["parameters"]
+        if section == "parameters"
+        else resolved["measurement"]["parameters"]
+    )
+    assert resolved["schema_version"] == 2
+    assert saved[name] == specification.model_dump()
+    assert RunConfig.model_validate(resolved) == config
 
 
 def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip():
@@ -132,19 +179,21 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
     specifications = config.measurement.parameter_specifications(names)
 
     assert tuple(specifications) == names
-    assert specifications[names[0]] == specifications[names[2]] == ParameterSpec(
-        "log_uniform", low=0.1, high=10.0
+    assert specifications[names[0]] == specifications[names[2]] == LogUniformParameterSpec(
+        low=0.1, high=10.0
     )
-    assert specifications[names[1]] == specifications[names[5]] == ParameterSpec(
-        "uniform", low=-10.0, high=-3.0
+    assert specifications[names[1]] == specifications[names[5]] == UniformParameterSpec(
+        low=-10.0, high=-3.0
     )
-    assert specifications[names[3]] == specifications[names[4]] == ParameterSpec(
-        "fixed", value=-7.0
+    assert specifications[names[3]] == specifications[names[4]] == FixedParameterSpec(
+        value=-7.0
     )
     resolved = __import__("tomllib").loads(resolved_config_toml(config))
 
     assert resolved["measurement"]["parameters"] == declarations
     assert RunConfig.model_validate(resolved) == config
+    specifications.pop(names[0])
+    assert config.measurement.model_dump()["parameters"] == declarations
 
 
 @pytest.mark.parametrize(

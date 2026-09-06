@@ -13,6 +13,7 @@ MANIFEST = ROOT / "configs" / "studies" / "physical_recovery_5b1b" / "study.toml
 FULL_IN_MEMORY_MANIFEST = (
     ROOT / "configs" / "studies" / "in_memory_pta_recovery_v1" / "study.toml"
 )
+J0740_MANIFEST = ROOT / "configs/studies/j0740_residual_recovery_v1/study.toml"
 SCRIPT = ROOT / "scripts" / "run_physical_recovery_study.py"
 SPEC = importlib.util.spec_from_file_location("physical_recovery_study", SCRIPT)
 study_module = importlib.util.module_from_spec(SPEC)
@@ -48,6 +49,150 @@ def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
         [2.0e-6, 1.0e-6, 4.0e-6, 2.0e-6, 1.0e-6, 0.5e-6],
     )
     np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A"] * 6)
+
+
+def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_path):
+    study = study_module.load_study(J0740_MANIFEST)
+    old_study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
+    source = study_module._synthetic_pulsar(old_study["dataset"])
+    source.pulsar.name = "J0740+6620"
+    source.pulsar.residuals[:] = 42.0
+    source.pulsar.flags = {
+        "f": np.where(
+            np.arange(source.n_rows) < source.n_rows // 2,
+            "Rcvr1_2_GUPPI", "Rcvr_800_GUPPI",
+        )
+    }
+    labels = tuple(
+        name for name in study["injection"]["flat_coefficients"]
+        if not name.startswith("delta_")
+    )
+    source.pulsar.fitpars = labels
+    source.pulsar.Mmat = np.zeros((source.n_rows, len(labels)))
+    source.timing_design_units = ("native",) * len(labels)
+    calls = []
+
+    def load(parfile, timfile, *, allow_reduced_precision):
+        calls.append((parfile, timfile, allow_reduced_precision))
+        return source
+
+    monkeypatch.setattr(study_module, "load_spin_pulsar_from_pint", load)
+    prepared = study_module._load_study_pulsar(study["dataset"])
+    np.testing.assert_array_equal(source.pulsar.residuals, 42.0)
+    np.testing.assert_array_equal(prepared.pulsar.residuals, 0.0)
+    for name in ("toas", "freqs", "toaerrs", "Mmat"):
+        np.testing.assert_array_equal(
+            getattr(prepared.pulsar, name), getattr(source.pulsar, name)
+        )
+    np.testing.assert_array_equal(prepared.state_time_s, source.state_time_s)
+    np.testing.assert_array_equal(prepared.pulsar.flags["f"], source.pulsar.flags["f"])
+    result = study_module.run_study(
+        J0740_MANIFEST, output_directory=tmp_path / "new-study", dry_run=True
+    )
+    assert calls[-1][2] is False
+    assert [len(case["sampled_names"]) for case in result["cases"]] == [4, 10, 12]
+    assert result["timing_design_labels"] == list(labels)
+    assert len(result["injection"]["flat_coefficients"]) == 20
+    assert not (tmp_path / "new-study").exists()
+
+
+@pytest.fixture
+def marginalized_injection():
+    study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
+    spin = study_module._synthetic_pulsar(study["dataset"])
+    spin.pulsar.Mmat = np.sin(
+        2.0 * np.pi * spin.state_time_s / spin.state_time_s[-1]
+    )[:, None]
+    spin.pulsar.fitpars = ("PX",)
+    spin.timing_design_units = ("s / mas",)
+    config = study_module.load_run_config(study["injection"]["config"])
+    omitted = {"delta_phic_0", "delta_omgc_0", "delta_omgc_dot", "delta_lag_0"}
+    config = config.model_copy(
+        update={
+            "physical": config.physical.model_copy(
+                update={
+                    "initial_delta_lag": "stationary_marginalized",
+                    "phase_spin_spindown": "improper_flat_marginalized",
+                }
+            ),
+            "parameters": {k: v for k, v in config.parameters.items() if k not in omitted},
+        }
+    )
+    truth = {k: v for k, v in study["injection"]["truth"].items() if k not in omitted}
+    runtime = study_module.assemble_runtime(config, spin)
+    flat = dict.fromkeys(runtime.hybrid_model.improper_flat_component_names, 0.0)
+    simulation = runtime.hybrid_model.simulate_hybrid_residuals(
+        truth, seed=314, flat_coefficients=flat
+    )
+    pulsar = copy(spin.pulsar)
+    pulsar.residuals = simulation.residual_s
+    runtime = study_module.assemble_runtime(config, replace(spin, pulsar=pulsar))
+    return runtime, truth, flat, simulation
+
+
+def test_marginalized_preflight_preserves_whole_blocks_and_rows(marginalized_injection):
+    runtime, truth, _, simulation = marginalized_injection
+    reduced, rows = study_module._dense_validation_runtime(runtime, 16)
+    assert (rows[0], rows[-1]) == (0, runtime.spin_pulsar.n_rows - 1)
+    for block in runtime.hybrid_model.measurement_model.row_indices_by_block:
+        assert np.isin(block, rows).all() or not np.isin(block, rows).any()
+    assert reduced.spin_pulsar.n_rows == 32
+    np.testing.assert_array_equal(
+        reduced.spin_pulsar.pulsar.Mmat, runtime.spin_pulsar.pulsar.Mmat[rows]
+    )
+    np.testing.assert_array_equal(
+        reduced.spin_pulsar.pulsar.residuals, simulation.residual_s[rows]
+    )
+    result = study_module._injection_preflight(
+        runtime, truth, simulation, dense_validation_blocks=16
+    )
+    assert result["truth_log_likelihood"]["row_indices"] == rows.tolist()
+    assert abs(result["truth_log_likelihood"]["difference"]) < 1.0e-7
+    assert result["decomposition_max_abs_error_s"] == 0.0
+
+
+def test_marginalized_recovery_omits_integrated_quantities(marginalized_injection):
+    runtime, truth, _, _ = marginalized_injection
+    rng = np.random.default_rng(1234)
+    posterior = {
+        name: rng.uniform(0.9, 1.1, (2, 100)) * truth[name]
+        for name in runtime.registry.sampled_names
+    }
+    idata = az.from_dict(
+        posterior=posterior,
+        sample_stats={
+            "lp": np.zeros((2, 100)),
+            "diverging": np.zeros((2, 100), dtype=bool),
+        },
+    )
+    summary = study_module.summarize_recovery(
+        idata, runtime, truth, hdi_probability=0.94,
+        correlation_pairs=[["ratio", "p_xic"]],
+    )
+    assert set(summary["truth_and_recovery"]) == {
+        "tau", "ratio", "Q_xitot", "p_xic", "kappa1", "kappa2"
+    }
+
+
+def test_marginalized_injection_saves_declared_flat_coefficients(
+    tmp_path, marginalized_injection
+):
+    runtime, truth, flat, simulation = marginalized_injection
+    saved = study_module._save_injection_artifacts(
+        tmp_path, runtime, truth, simulation, simulation_seed=314,
+        flat_coefficients=flat, dense_validation_blocks=16,
+    )
+    summary = json.loads((tmp_path / saved["injection_summary"]).read_text())
+    assert summary["flat_coefficients"] == flat
+    with np.load(tmp_path / saved["injection_components"], allow_pickle=False) as data:
+        assert (
+            tuple(data["flat_coefficient_names"])
+            == runtime.hybrid_model.improper_flat_component_names
+        )
+        np.testing.assert_array_equal(
+            data["flat_coefficients"],
+            [flat[name] for name in data["flat_coefficient_names"]],
+        )
 
 
 @pytest.mark.parametrize(

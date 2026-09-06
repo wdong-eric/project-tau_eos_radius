@@ -19,7 +19,13 @@ from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
 )
-from psrspin.parameters import ParameterDomain, ParameterRegistry, ParameterSpec
+from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
+    ParameterDomain,
+    ParameterRegistry,
+    UniformParameterSpec,
+)
 from psrspin.runtime import _run_nuts
 from psrspin.statespace import TwoComponentTimingModel
 
@@ -116,15 +122,15 @@ def sampler_case():
 
     specifications = {
         name: (
-            ParameterSpec("uniform", low=0.0, high=0.04)
+            UniformParameterSpec(low=0.0, high=0.04)
             if name == "delta_phic_0"
-            else ParameterSpec("fixed", value=value)
+            else FixedParameterSpec(value=value)
         )
         for name, value in truth.items()
     }
     for name in measurement_model.parameter_names:
         if name.endswith("_efac"):
-            specifications[name] = ParameterSpec("uniform", low=0.5, high=1.5)
+            specifications[name] = UniformParameterSpec(low=0.5, high=1.5)
     registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     model = registry.make_numpyro_model(hybrid_model)
     return hybrid_model, registry, model
@@ -185,7 +191,7 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
     hybrid_model = _LogUniformHybridModel()
     registry = ParameterRegistry.from_hybrid_model(
         hybrid_model,
-        {"scale": ParameterSpec("log_uniform", low=1.0e3, high=1.0e7)},
+        {"scale": LogUniformParameterSpec(low=1.0e3, high=1.0e7)},
     )
     sampler = SimpleNamespace(
         seed=419,

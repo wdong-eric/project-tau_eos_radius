@@ -169,7 +169,7 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
         )
 
     hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
-    specifications = config.parameter_specifications()
+    specifications = config.parameters.copy()
     measurement_specs = config.measurement.parameter_specifications(
         hybrid_model.measurement_parameter_names
     )

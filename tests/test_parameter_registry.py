@@ -1,11 +1,15 @@
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
     ParameterDomain,
     ParameterRegistry,
     ParameterSpec,
+    UniformParameterSpec,
     match_parameter_pattern,
 )
 
@@ -58,10 +62,10 @@ class _HybridModel:
 
 def _specifications():
     return {
-        "tau": ParameterSpec("log_uniform", low=1.0, high=100.0),
-        "lag": ParameterSpec("uniform", low=-0.1, high=0.1),
-        "efac": ParameterSpec("fixed", value=1.0),
-        "log10_A": ParameterSpec("uniform", low=-20.0, high=-10.0),
+        "tau": LogUniformParameterSpec(low=1.0, high=100.0),
+        "lag": UniformParameterSpec(low=-0.1, high=0.1),
+        "efac": FixedParameterSpec(value=1.0),
+        "log10_A": UniformParameterSpec(low=-20.0, high=-10.0),
     }
 
 
@@ -88,27 +92,88 @@ def test_registry_rejects_missing_and_unknown_specifications():
     with pytest.raises(ValueError, match="unknown=.*extra"):
         ParameterRegistry.from_hybrid_model(
             _HybridModel(),
-            {**_specifications(), "extra": ParameterSpec("fixed", value=0.0)},
+            {**_specifications(), "extra": FixedParameterSpec(value=0.0)},
         )
 
 
-def test_parameter_spec_rejects_incomplete_or_invalid_distributions():
-    with pytest.raises(ValueError, match="requires exactly"):
-        ParameterSpec("uniform", low=0.0)
-    with pytest.raises(ValueError, match="low < high"):
-        ParameterSpec("uniform", low=1.0, high=1.0)
-    with pytest.raises(ValueError, match="low > 0"):
-        ParameterSpec("log_uniform", low=0.0, high=1.0)
+@pytest.mark.parametrize(
+    ("constructor", "kind", "fields"),
+    [
+        (FixedParameterSpec, "fixed", {"value": 1}),
+        (UniformParameterSpec, "uniform", {"low": -1, "high": 2}),
+        (LogUniformParameterSpec, "log_uniform", {"low": 1, "high": 100}),
+    ],
+)
+def test_prior_constructor_defaults_preserve_explicit_raw_discriminators(
+    constructor, kind, fields
+):
+    adapter = TypeAdapter(ParameterSpec)
+    specification = constructor(**fields)
+    declaration = {"kind": kind, **fields}
+
+    assert specification.model_dump() == declaration
+    assert adapter.validate_python(declaration) == specification
+    with pytest.raises(ValidationError, match="union_tag_not_found"):
+        adapter.validate_python(fields)
+    with pytest.raises(ValidationError, match="literal_error"):
+        constructor(kind="unsupported", **fields)
+    with pytest.raises(ValidationError, match="union_tag_invalid"):
+        adapter.validate_python({**declaration, "kind": "unsupported"})
+    with pytest.raises(ValidationError, match="frozen_instance"):
+        specification.kind = "unsupported"
+
+    for field in fields:
+        missing = {name: value for name, value in declaration.items() if name != field}
+        with pytest.raises(ValidationError, match="missing"):
+            constructor(**missing)
+        with pytest.raises(ValidationError, match="missing"):
+            adapter.validate_python(missing)
+        for invalid in (True, "1.0", None, np.nan, np.inf, -np.inf):
+            payload = {**declaration, field: invalid}
+            with pytest.raises(ValidationError):
+                constructor(**payload)
+            with pytest.raises(ValidationError):
+                adapter.validate_python(payload)
+
+    extra_field = "low" if kind == "fixed" else "value"
+    for extra in (extra_field, "unknown"):
+        payload = {**declaration, extra: None}
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            constructor(**payload)
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            adapter.validate_python(payload)
+
+
+@pytest.mark.parametrize(
+    ("constructor", "kind", "low", "high", "message"),
+    [
+        (UniformParameterSpec, "uniform", 1.0, 1.0, "low must be less than high"),
+        (UniformParameterSpec, "uniform", 2.0, 1.0, "low must be less than high"),
+        (LogUniformParameterSpec, "log_uniform", 1.0, 1.0, "low must be less than high"),
+        (LogUniformParameterSpec, "log_uniform", 2.0, 1.0, "low must be less than high"),
+        (LogUniformParameterSpec, "log_uniform", 0.0, 1.0, "low > 0"),
+        (LogUniformParameterSpec, "log_uniform", -1.0, 1.0, "low > 0"),
+    ],
+)
+def test_prior_support_validation_is_shared_by_constructors_and_parsing(
+    constructor, kind, low, high, message
+):
+    with pytest.raises(ValidationError, match=message):
+        constructor(low=low, high=high)
+    with pytest.raises(ValidationError, match=message):
+        TypeAdapter(ParameterSpec).validate_python(
+            {"kind": kind, "low": low, "high": high}
+        )
 
 
 def test_registry_rejects_priors_outside_model_domains():
     specifications = _specifications()
-    specifications["tau"] = ParameterSpec("uniform", low=0.0, high=10.0)
+    specifications["tau"] = UniformParameterSpec(low=0.0, high=10.0)
     with pytest.raises(ValueError, match=r"tau.*> 0.0"):
         ParameterRegistry.from_hybrid_model(_HybridModel(), specifications)
 
     specifications = _specifications()
-    specifications["efac"] = ParameterSpec("fixed", value=0.0)
+    specifications["efac"] = FixedParameterSpec(value=0.0)
     with pytest.raises(ValueError, match=r"efac.*> 0.0"):
         ParameterRegistry.from_hybrid_model(_HybridModel(), specifications)
 
@@ -121,7 +186,7 @@ def test_registry_requires_declared_unidentifiable_parameters_to_be_fixed():
         ParameterRegistry.from_hybrid_model(hybrid_model, _specifications())
 
     specifications = _specifications()
-    specifications["lag"] = ParameterSpec("fixed", value=0.03)
+    specifications["lag"] = FixedParameterSpec(value=0.03)
     registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     assert registry.fixed_values["lag"] == pytest.approx(0.03)
 
