@@ -163,7 +163,7 @@ def test_canonical_simulator_rejects_improper_flat_physical_parameters():
 
     with pytest.raises(
         ValueError,
-        match=r"improper-flat.*delta_phic_0.*delta_omgc_0.*delta_omgc_dot",
+        match=r"improper-flat.*delta_omgc_0.*delta_omgc_dot.*delta_phic_0",
     ):
         flat_model.simulate_hybrid_residuals(flat_parameters, seed=314)
 
@@ -205,3 +205,72 @@ def test_canonical_simulator_allows_flat_mode_without_retained_columns():
         simulation.physical_residual_s + simulation.measurement_noise_s,
     )
     assert np.all(np.isfinite(simulation.residual_s))
+
+
+@pytest.mark.parametrize("stationary_lag", (False, True))
+def test_conditional_flat_simulation_matches_explicit_physical_injection(stationary_lag):
+    template, parameters = _hybrid_model_and_parameters(flat_timing=True)
+    parameters.update(Q_xitot=1.0e-14, delta_omgc_0=1.0e-5, delta_omgc_dot=-3.0e-7)
+    if stationary_lag:
+        parameters.pop("delta_lag_0")
+    explicit = HybridModel(
+        TwoComponentTimingModel(
+            template.measurement_model.state_time_s,
+            marginalize_initial_delta_lag=stationary_lag,
+        ),
+        template.measurement_model,
+        template.linear_design_model,
+    )
+    marginalized = HybridModel(
+        TwoComponentTimingModel(
+            template.measurement_model.state_time_s,
+            marginalize_initial_delta_lag=stationary_lag,
+            marginalize_phase_spin_spindown=True,
+        ),
+        template.measurement_model,
+        template.linear_design_model,
+    )
+    flat = {
+        name: parameters[name] for name in marginalized.physical_model.flat_parameter_names
+    }
+    conditional_parameters = {
+        name: parameters[name] for name in marginalized.parameter_names
+    }
+    timing_value = 2.0e-5
+    reference = explicit.simulate_hybrid_residuals(
+        parameters, seed=314, flat_coefficients={"PX": timing_value}
+    )
+    simulation = marginalized.simulate_hybrid_residuals(
+        conditional_parameters, seed=314, flat_coefficients={**flat, "PX": timing_value}
+    )
+    np.testing.assert_allclose(
+        simulation.simulated_physical_states,
+        reference.simulated_physical_states,
+        rtol=1.0e-13,
+        atol=1.0e-17,
+    )
+    np.testing.assert_allclose(simulation.residual_s, reference.residual_s, rtol=1.0e-13)
+    np.testing.assert_array_equal(
+        simulation.measurement_noise_s, reference.measurement_noise_s
+    )
+    np.testing.assert_allclose(
+        simulation.linear_component_residual_s,
+        np.asarray(template.linear_design_model.improper_flat_design_matrix)[:, 0]
+        * timing_value,
+    )
+    if stationary_lag:
+        dynamics = marginalized.physical_model.prepare_dynamics(conditional_parameters)
+        initial_mean = np.asarray(dynamics.x0)
+        assert (
+            simulation.simulated_physical_states[0, 2]
+            != initial_mean[2] + flat["delta_omgc_0"]
+        )
+
+
+@pytest.mark.parametrize(
+    "coefficients", [{}, {"PX": 0.0, "unknown": 0.0}, {"PX": float("nan")}]
+)
+def test_conditional_flat_simulation_rejects_missing_unknown_or_nonfinite(coefficients):
+    model, parameters = _hybrid_model_and_parameters(flat_timing=True)
+    with pytest.raises(ValueError):
+        model.simulate_hybrid_residuals(parameters, seed=314, flat_coefficients=coefficients)

@@ -32,7 +32,7 @@ class SimulationResult:
     simulated_physical_states
         Simulated physical state at each measurement block. The first state is
         ``x0`` when ``P0`` is exactly zero and otherwise is drawn from
-        ``N(x0, P0)``.
+        ``N(x0, P0)``, before adding any declared flat physical responses.
     physical_residual_s
         Row-aligned response of the physical state, ``H_i x_i``, in seconds.
     linear_component_residual_s
@@ -40,7 +40,7 @@ class SimulationResult:
     measurement_noise_s
         Row-aligned Gaussian draw from each realized measurement block ``R_i``.
     latent_coefficients
-        One draw from the linear model's full coefficient covariance.
+        One draw from the linear model's proper coefficient covariance.
 
     Notes
     -----
@@ -217,18 +217,31 @@ class HybridModel:
         )
 
     def simulate_hybrid_residuals(
-        self, parameters: Mapping[str, Scalar], *, seed: int
+        self,
+        parameters: Mapping[str, Scalar],
+        *,
+        seed: int,
+        flat_coefficients: Mapping[str, float] | None = None,
     ) -> SimulationResult:
-        """
-        Simulate the hybrid residuals using the physical model, measurement model, and linear design model.
+        """Draw residuals conditional on declared timing nuisance coefficients.
 
-        Returns:
-            SimulationResult: The result of the simulation containing the simulated residuals and other relevant information.
+        ``flat_coefficients`` must give a finite value for every name in
+        ``improper_flat_component_names``. These are fixed injection values in
+        the native design coordinates, not draws from an improper prior.
+        Physical offsets are included in the returned states and physical
+        residuals; retained timing offsets enter the linear residuals. Proper
+        GP coefficients and any proper initial-state covariance are sampled.
         """
-        if self.n_improper_flat_coeffs > 0:
+        flat_coefficients = {} if flat_coefficients is None else flat_coefficients
+        expected = set(self.improper_flat_component_names)
+        if set(flat_coefficients) != expected:
             raise ValueError(
-                f"cannot simulate hybrid residuals with improper-flat components: {self.improper_flat_component_names}; use explicit parameters or proper priors for these components"
+                "simulation requires explicit coefficients for improper-flat components: "
+                f"missing={sorted(expected - set(flat_coefficients))}, "
+                f"unknown={sorted(set(flat_coefficients) - expected)}"
             )
+        if not all(np.isfinite(value) for value in flat_coefficients.values()):
+            raise ValueError("injected flat coefficients must be finite")
 
         rng = np.random.default_rng(int(seed))
         physical_params, measurement_params, linear_design_params = (
@@ -237,6 +250,16 @@ class HybridModel:
         # Step 1: Simulate the physical model
         simulated_physical_states = self.physical_model.simulate(
             physical_params, rng=rng
+        )
+        # Add the contributions from the injected improper-flat physical coefficients.
+        physical_coefficients = np.asarray(
+            [
+                flat_coefficients[name]
+                for name in self.physical_model.flat_parameter_names
+            ]
+        )
+        simulated_physical_states += (
+            np.asarray(self.physical_model.flat_state_responses) @ physical_coefficients
         )
 
         # Step 2: Simulate the design coefficients from the linear design model
@@ -254,6 +277,16 @@ class HybridModel:
             simulated_design_contributions[row_indices] = (
                 design_matrix[block_idx, :size] @ simulated_design_coeffs
             )
+        # Add the contributions from the injected improper-flat coefficients
+        timing_coefficients = np.asarray(
+            [
+                flat_coefficients[name]
+                for name in self.linear_design_model.improper_flat_component_names
+            ]
+        )
+        simulated_design_contributions += (
+            self.linear_design_model.improper_flat_design_matrix @ timing_coefficients
+        )
 
         # Step 3: Simulate the measurement model based on the physical simulation
         simulated_physical_residuals, simulated_measurement_noises = (
