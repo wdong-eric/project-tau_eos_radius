@@ -24,7 +24,7 @@
 %groupedaddress,
 %unsortedaddress,
 %runinaddress,
-%frontmatterverbose, 
+%frontmatterverbose,
 %preprint,
 %preprintnumbers,
 nofootinbib,
@@ -47,7 +47,7 @@ nofootinbib,
 %\usepackage[mathlines]{lineno}% Enable numbering of text and display math
 %\linenumbers\relax % Commence numbering lines
 
-%\usepackage[showframe,%Uncomment any one of the following lines to test 
+%\usepackage[showframe,%Uncomment any one of the following lines to test
 %%scale=0.7, marginratio={1:1, 2:3}, ignoreall,% default settings
 %%text={7in,10in},centering,
 %%margin=1.5in,
@@ -79,6 +79,7 @@ nofootinbib,
 \newcommand{\chol}{\operatorname{chol}}
 \newcommand{\ensavg}[1]{\langle #1 \rangle} % ensemble average
 % manuscript preparation
+\newcommand{\ncol}{\operatorname{ncol}}
 \newcommand{\todo}[1]{{\color{red}~\textsf{[{\bf TODO}: #1]}}} %todos
 \newcommand{\note}[1]{{\color{blue}~\textsf{[{\bf NOTE}: #1]}}} %note
 
@@ -92,9 +93,8 @@ nofootinbib,
 }
 \newtcolorbox{mybox}{
   colback=white,
-  colframe=black,
+  colframe=red,
   boxrule=0.5pt,
-  arc=1mm,
 }
 \numberwithin{equation}{section}  % number equations by section
 
@@ -115,13 +115,13 @@ nofootinbib,
 
 \begin{abstract}
 % An article usually includes an abstract, a concise summary of the work
-% covered at length in the main body of the article. 
+% covered at length in the main body of the article.
 % \begin{description}
 % \item[Usage]
 % Secondary publications and information retrieval purposes.
 % \item[Structure]
 % You may use the \texttt{description} environment to structure your abstract;
-% use the optional argument of the \verb+\item+ command to give the category of each item. 
+% use the optional argument of the \verb+\item+ command to give the category of each item.
 % \end{description}
 % Pulsar-timing analyses commonly describe stochastic residuals with a Gaussian
 % process (GP) and evaluate one joint covariance likelihood.  Two-component
@@ -144,7 +144,7 @@ nofootinbib,
                               %display desired
 \maketitle
 
-%% hide subsections in the table of contents, 
+%% hide subsections in the table of contents,
 \makeatletter
 \def\l@subsection#1#2{}
 \makeatother
@@ -157,28 +157,22 @@ nofootinbib,
 
 A general, linear, continuous-time stochastic model with state vector \(\bm{x}(t)\) is given by
 \begin{equation}
-  \text{d}\bm{x}(t) = \mathbf{A}\bm{x}(t)\,\text{d}t + \bm{b}(t)\,\text{d}t + \mathbf{D}\text{d}\bm{W}(t),
+  \text{d}\bm{x}(t) = \mathbf{A}\bm{x}(t)\,\text{d}t + \bm{b}(t)\,\text{d}t + \mathbf{\Upsilon}\text{d}\bm{w}(t),
   \label{eq:continuous_ssm}
 \end{equation}
-where \(\text{d}W(t)\) is the increment of a Wiener process with \(\ensavg{\text{d}W(t)} = 0\) and \(\ensavg{\text{d}W_i(t)\text{d}W_j(t')} = \mathbf{E}_{ij} \delta(t-t')\,\text{d}t\,\text{d}t'\).
+where \(\text{d}w(t)\) is the increment of a Wiener process with \(\ensavg{\text{d}w(t)} = 0\) and \(\ensavg{\text{d}w_i(t)\text{d}w_j(t')} = \mathbf{E}_{ij} \delta(t-t')\,\text{d}t\,\text{d}t'\).
 The angular brackets \(\ensavg{\ldots}\) denote the ensemble average over many random realizations.
 
 Discretizing \eqref{eq:continuous_ssm} at irregular observing times \(t_i\) gives the state transition and measurement equations
 \begin{align}
-  \bm{x}_i &= \mathbf{F}_i \bm{x}_{i-1} + \bm{B}_i + \bm{w}_i, 
+  \bm{x}_i &= \mathbf{F}_i \bm{x}_{i-1} + \bm{B}_i + \bm{w}_i,
   \label{eq:discrete_state} \\
-  \bm{y}_i &= \mathbf{H}_i \bm{x}_i + \bm{n}_i, 
+  \bm{y}_i &= \mathbf{H}_i \bm{x}_i + \bm{n}_i,
   \label{eq:discrete_measurement}
 \end{align}
-where \(\bm{w}_i \sim \mathcal{N}(0, \mathbf{Q}_i)\) and \(\bm{n}_i \sim \mathcal{N}(0, \mathbf{R}_i)\) are realizations of zero-mean Gaussian noise with covariances \(\mathbf{Q}_i\) and \(\mathbf{R}_i\) respectively, and \(\mathbf{F}_i, \mathbf{Q}_i\), and \(\mathbf{B}_i\) satisfy
-\begin{align}
-  \mathbf{F}_i &= \exp[\mathbf{A} (t_i-t_{i-1})], 
-  \label{eq:exact_F} \\
-  \mathbf{Q}_i &= \int_{t_{i-1}}^{t_i} \exp(\mathbf{A} t') \mathbf{D} \mathbf{E} \mathbf{D}^{\T} \exp(\mathbf{A}^{\T} t')\,dt', 
-  \label{eq:exact_Q} \\
-  \bm{B}_i &= \int_{t_{i-1}}^{t_i} \exp[\mathbf{A} (t_i-t')] \bm{b}(t')\,dt'.
-  \label{eq:exact_B}
-\end{align}
+where \(\bm{w}_i \sim \mathcal{N}(0, \mathbf{Q}_i)\) and \(\bm{n}_i \sim \mathcal{N}(0, \mathbf{R}_i)\) are realizations of zero-mean Gaussian noise with covariances \(\mathbf{Q}_i\) and \(\mathbf{R}_i\) respectively.
+The form of \(\mathbf{F}_i, \mathbf{Q}_i\), and \(\bm{B}_i\) can be derived from the exact solution of the linear stochastic differential equation, in terms of \(\mathbf{A}, \mathbf{\Upsilon}, \mathbf{E}\), and \(\bm{b}(t)\) in \eqref{eq:continuous_ssm}, and is given in Appendix~\ref{app:discretization}.
+The measurement matrix \(\mathbf{H}_i\) and measurement covariance \(\mathbf{R}_i\) are determined by the measurement process.
 Multiple observations at a single epoch can be accommodated by using a multi-row measurement matrix \(\mathbf{H}_i\) and a within-epoch measurement covariance \(\mathbf{R}_i\).
 
 The Kalman filter (KF) performs \textit{sequential} prediction and update steps to compute the optimal estimate of the state \(\bm{x}_i\) given all previous observations \(\bm{y}_{1:i}\).
@@ -223,21 +217,21 @@ For the application to our favorite two-component neutron-star model, see Refs.~
 \subsection{Gaussian process\label{subsec:gp}}
 
 Let \(\bm{t}_{\rm toas}\) denote the observed timing data, and let \(\bm{t}_{\rm det}(\bm{\beta})\) denote the times of arrival predicted by a deterministic timing model with parameters \(\bm{\beta}\).
-Conventional pulsar timing and pulsar timing array (PT/PTA) analyses often decompose the residuals \(\delta\bm{t} = \bm{t}_{\rm toas} - \bm{t}_{\rm det}(\bm{\beta}_0)\) as \cite{AgazieEtAl2023b}
+Conventional pulsar timing and pulsar timing array (PT/PTA) analyses often decompose the residuals \(\bm{r} = \bm{t}_{\rm toas} - \bm{t}_{\rm det}(\bm{\beta}_0)\) as \cite{AgazieEtAl2023b}
 \begin{align}
-  \delta\bm{t} &= \mathbf{M}\delta\bm{\beta} + \mathsf{F}\bm{a} + \bm{n}, 
+  \bm{r} &= \mathbf{M}\delta\bm{\beta} + \mathbf{\Psi}\bm{a} + \bm{n},
   \label{eq:gp_model}
 \end{align}
-where \(\mathbf{M}\) is the timing-model design matrix, \(\delta\bm{\beta}\) are small deviations from the best-fit \(\bm{\beta}_0\), \(\mathsf{F}\) is a Fourier design matrix composed of sine and cosine basis functions for red noise modeling, \(\bm{a}\) are the Fourier coefficients (amplitudes), and \(\bm{n}\) is the white noise component.
-For notational simplicity, we denote the whitened residuals as \(\widetilde{\delta\bm{t}} = \delta\bm{t} - \mathbf{M}\delta\bm{\beta} - \mathsf{F}\bm{a}\).
-In the end, \(\widetilde{\delta\bm{t}}\) is modeled as a Gaussian process (GP) with zero mean and measurement covariance \(\mathbf{R}\), with the likelihood
+where \(\mathbf{M}\) is the timing-model design matrix, \(\delta\bm{\beta}\) are small deviations from the best-fit \(\bm{\beta}_0\), \(\mathbf{\Psi}\) is a Fourier design matrix composed of sine and cosine basis functions for red noise modeling, \(\bm{a}\) are the Fourier coefficients (amplitudes), and \(\bm{n}\) is the white noise component.
+In the end, \(\bm{r} - \mathbf{M}\delta\bm{\beta} - \mathbf{\Psi}\bm{a}\) is modeled as a Gaussian process (GP) with zero mean and measurement covariance \(\mathbf{N}\), with the likelihood
 \begin{align}
-  &\log[p(\widetilde{\delta\bm{t}} \mid \delta\bm{\beta}, \bm{a})] \nonumber\\
-  &= -\frac{1}{2} \left[(\widetilde{\delta\bm{t}})^{\T} \mathbf{R}^{-1} (\widetilde{\delta\bm{t}}) - \log|\mathbf{R}| - n \log{2\pi}\right],
+  &\log[p(\bm{r} \mid \delta\bm{\beta}, \bm{a})] \nonumber\\
+  &= -\frac{1}{2} \left[(\bm{r} - \mathbf{M}\delta\bm{\beta} - \mathbf{\Psi}\bm{a})^{\T} \mathbf{N}^{-1} (\bm{r} - \mathbf{M}\delta\bm{\beta} - \mathbf{\Psi}\bm{a})\right. \nonumber \\
+  &\quad + \left.\log|\mathbf{N}| + n \log{2\pi}\right],
   \label{eq:gp_likelihood}
 \end{align}
 where \(n\) is the number of observations.
-Typically, one marginalizes over \(\delta\bm{\beta} \sim \mathcal{N}(0, \infty)\) and \(\bm{a} \sim \mathcal{N}(0, \mathbf{\Phi})\), where \(\mathbf{\Phi}\) is a diagonal matrix with the power spectral density (PSD) of the red noise on the diagonal.
+Typically, one marginalizes over \(\delta\bm{\beta} \sim\) improper flat prior and \(\bm{a} \sim \mathcal{N}(0, \mathbf{\Phi})\), where \(\mathbf{\Phi}\) is a diagonal matrix with the power spectral density (PSD) of the red noise on the diagonal.
 
 % \begin{clarification}{Useful identities for GP likelihood}
 % \begin{description}
@@ -251,8 +245,8 @@ Typically, one marginalizes over \(\delta\bm{\beta} \sim \mathcal{N}(0, \infty)\
 %   \end{align}
 %   \item[Marginalization over Gaussian]
 %   \begin{align}
-%   &\int \text{d}\bm{a} \, \mathcal{N}(\bm{y} \mid \mathsf{F}\bm{a}, \mathbf{\Sigma}) \mathcal{N}(\bm{a} \mid 0, \mathbf{\Phi}) \nonumber \\
-%   &\quad = \mathcal{N}(\bm{y} \mid 0, \mathbf{\Sigma} + \mathsf{F}\mathbf{\Phi}\mathsf{F}^{\T})
+%   &\int \text{d}\bm{a} \, \mathcal{N}(\bm{y} \mid \mathbf{\Psi}\bm{a}, \mathbf{\Sigma}) \mathcal{N}(\bm{a} \mid 0, \mathbf{\Phi}) \nonumber \\
+%   &\quad = \mathcal{N}(\bm{y} \mid 0, \mathbf{\Sigma} + \mathbf{\Psi}\mathbf{\Phi}\mathbf{\Psi}^{\T})
 %   \end{align}
 %   \item[Marginalization over flat prior]
 %   \begin{align}
@@ -280,7 +274,7 @@ One common misconception (aka my initial confusion) about the sequential likelih
 % Therefore, \(\mathbf{S}_i\) can be pre-computed, given the covariance of process noise and measurement noise are known.\footnote{In the current practice (at least in mine), we have been always pre-computing \(\mathbf{F}_i(\bm{\theta})\), \(\mathbf{Q}_i(\bm{\theta})\), and \(\mathbf{B}_i(\bm{\theta})\) for each sampled \(\bm{\theta}\), then run the KF sequentially to compute \(\mathbf{S}_i\) and \(\bm{v}_i\) for the likelihood.}
 
 Another apparent contradiction is that direct marginalization of the state-space model gives a dense covariance \(\mathbf{C}_{\SSM}\) for all observations, which is different from the covariance the KF uses for likelihood evaluation, namely \(\mathbf{S}_i\)s.
-We address this in Appendix~\ref{subsec:toy_2epoch} with a toy example with two epochs, and then generalize in Appendix~\ref{subsec:general_decomposition}.
+We address this in Appendix~\ref{app-subsec:toy_2epoch} with a toy example with two epochs, and then generalize in Appendix~\ref{app-subsec:general_decomposition}.
 
 
 
@@ -288,7 +282,7 @@ We address this in Appendix~\ref{subsec:toy_2epoch} with a toy example with two 
 
 \section{Connecting 2C with GP\label{sec:add_gp}}
 We first review a few different definitions of residuals in standard pulsar timing and two-component neutron-star models.
-As mentioned in Section~\ref{subsec:gp}, conventional PT/PTA analyses construct \(\delta \bm{t} = \bm{t}_{\rm toas} - \bm{t}_{\rm det}(\bm{\beta}_0)\), where \(\bm{t}_{\rm det}(\bm{\beta}_0)\) is the predicted TOAs from a typical deterministic timing model (with parameters \(\bm{\beta}\)) that is not the two-component model.
+As mentioned in Section~\ref{subsec:gp}, conventional PT/PTA analyses construct \(\bm{r} = \bm{t}_{\rm toas} - \bm{t}_{\rm det}(\bm{\beta}_0)\), where \(\bm{t}_{\rm det}(\bm{\beta}_0)\) is the predicted TOAs from a typical deterministic timing model (with parameters \(\bm{\beta}\)) that is not the two-component model.
 On the other hand, let us also define the two-component model residuals \(\delta\bm{t}_{\rm 2C} = \bm{t}_{\rm 2C} - \ensavg{\bm{t}}_{\rm 2C}\), where \(\ensavg{\bm{t}}_{\rm 2C} = (\ensavg{\bm{t}}_{\text{2C}, i}^{\T},\ldots,\ensavg{\bm{t}}_{\text{2C}, n}^{\T})^{\T}\) satisfies \eqref{eq:2c_mean_measurement} and is the mean evolution following the two-component model.
 
 In connecting the two-component model with the GP framework, we replace \(\bm{t}_{\rm 1C}\), the one-component rotational description of pulsar associated with \(\bm{t}_{\rm det}\) and \(\mathbf{M}\delta\bm{\beta}\), by \(\bm{t}_{\rm 2C}\).
@@ -296,137 +290,172 @@ We then have
 \begin{widetext}
 \begin{align}
   \bm{t}_{\rm toas}
-  =&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M} \delta\bm{\beta} + \mathsf{F}\bm{a} + \bm{n} \,,
+  =&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M} \delta\bm{\beta} + \mathbf{\Psi}\bm{a} + \bm{n} \,,
   \\
-  \mapsto&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M}\delta\bm{\beta} + \mathsf{F}\bm{a} - \bm{t}_{\rm 1C} + \bm{t}_{\rm 2C}, \label{eq:2c_gp_connection_1}
+  \mapsto&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M}\delta\bm{\beta} + \mathbf{\Psi}\bm{a} - \bm{t}_{\rm 1C} + \bm{t}_{\rm 2C} + \bm{n}, \label{eq:2c_gp_connection_1}
   \\
-  =&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M}_{\rm \neg 1C}\delta\bm{\beta}_{\rm \neg 1C} + \mathsf{F}\bm{a} + \ensavg{\bm{t}}_{\rm 2C}(\bm{\theta}_{\rm 2C}) - \widehat{\bm{t}}_{\rm 1C}(\bm{\beta}_{0}) + \delta\bm{t}_{\rm 2C}\,,
+  =&\, \bm{t}_{\rm det}(\bm{\beta}_0) + \mathbf{M}_{\rm \neg 1C}\delta\bm{\beta}_{\rm \neg 1C} + \mathbf{\Psi}\bm{a} + \ensavg{\bm{t}}_{\rm 2C}(\bm{\theta}_{\rm 2C}) - \widehat{\bm{t}}_{\rm 1C}(\bm{\beta}_{0}) + \delta\bm{t}_{\rm 2C}\,,
   \label{eq:2c_gp_connection_2}
 \end{align}
 \end{widetext}
-where \(\widehat{\bm{t}}_{\rm 1C}(\bm{\beta}_{0})\) denotes the best-fit deterministic one-component model evaluated at \(\bm{\beta}_0\), and \(\mathbf{M}_{\rm \neg 1C}\) and \(\delta\bm{\beta}_{\rm \neg 1C}\) are the timing-model design matrix and parameter deviations excluding \(\delta \bm{\beta}_{\rm 1C} = (\delta \phi_{\rm c,0}, \delta \Omega_{\rm c,0}, \delta \dot{\Omega}_{\rm c,0})^{\T}\), to avoid parameter ownership ambiguity with the two-component model.
-In \eqref{eq:2c_gp_connection_1} and \eqref{eq:2c_gp_connection_2}, the measurement noise \(\bm{n}\) is absorbed into \(\bm{t}_{\rm 2C}\) and \(\delta\bm{t}_{\rm 2C}\) by construction.
+where \(\widehat{\bm{t}}_{\rm 1C}(\bm{\beta}_{0})\) denotes the best-fit deterministic one-component model evaluated at \(\bm{\beta}_0\), and \(\mathbf{M}_{\rm \neg 1C}\) and \(\delta\bm{\beta}_{\rm \neg 1C}\) are the timing-model design matrix and parameter deviations excluding \(\delta \bm{\beta}_{\rm 1C} = (\delta \phi_{\rm c,0}, \delta \Omega_{\rm c,0}, \delta \dot{\Omega}_{\rm c})^{\T}\), to avoid parameter ownership ambiguity with the two-component model.
+In Eq.~\eqref{eq:2c_gp_connection_2}, the measurement noise \(\bm{n}\) is absorbed into \(\delta\bm{t}_{\rm 2C}\) by construction [via \(\mathbf{R}_i\) in \eqref{eq:discrete_measurement}].
+We will talk about treatment of intra-epoch correlations in \(\mathbf{R}_i\) in Section~\ref{subsec:white-noise}.
 
 Writing out the difference between the two-component model and the one-component model explicitly, we have
 \begin{align}
   &\left[\ensavg{\bm{t}}_{\rm 2C}(\bm{\theta}_{\rm 2C}) - \widehat{\bm{t}}_{\rm 1C}(\bm{\beta}_{0})\right]_{i} \nonumber\\
-  &= \frac{1}{\Omega_{\rm c,0}} \left[ \delta \phi_{\rm c,0} + \delta \Omega_{\rm c,0} (t_i - t_0) + \frac{1}{2} \delta \dot{\Omega}_{\rm c,0} (t_i - t_0)^2 \right. \nonumber\\
+  &= \frac{1}{\hat{\Omega}_{\rm c,0}} \left[ \delta \phi_{\rm c,0} + \delta \Omega_{\rm c,0} (t_i - t_0) + \frac{1}{2} \delta \dot{\Omega}_{\rm c} (t_i - t_0)^2 \right. \nonumber\\
   &\qquad + \left.\tau x_{\rm s} \delta\text{lag}_0 \left(e^{-\frac{t_i-t_0}{\tau}} - 1 + \frac{t_i-t_0}{\tau}\right)\right] \label{eq:2c_1c_difference_1} \\
-  &= \left(\mathbf{M}_{\rm 2C} \delta\bm{\beta}_{\rm 2C}\right)_{i} ,
+  &= \left(\mathbf{M}_{\rm 1C} \delta\bm{\beta}_{\rm 1C}\right)_{i} + \left(\mathbf{M}_{\rm 2C} \delta\beta_{\rm 2C}\right)_{i} ,
   \label{eq:2c_1c_difference_2}
 \end{align}
-where we denote \(\delta \bm{\beta}_{\rm 2C} = (\delta \phi_{\rm c,0}, \delta \Omega_{\rm c,0}, \delta \dot{\Omega}_{\rm c,0}, \delta\text{lag}_0)^{\T}\) with \(\delta \phi_{\rm c,0} = \phi_{\rm c,0} - \hat{\phi}_{\rm 1C,0}\), \(\delta \Omega_{\rm c,0} = \Omega_{\rm c,0} - \hat{\Omega}_{\rm 1C,0}\), \(\delta \dot{\Omega}_{\rm c,0} = \dot{\Omega}_{\rm c,0} - \hat{\dot{\Omega}}_{\rm 1C,0}\), and \(\delta\text{lag}_0 = \ensavg{\Omega_{\rm c} - \Omega_{\rm s}} - (\Omega_{\rm c,0} - \Omega_{\rm s,0})\).
-Combining \eqref{eq:2c_gp_connection_2} and \eqref{eq:2c_1c_difference_2}, we have 
+where we denote \(\delta \bm{\beta}_{\rm 1C} = (\delta \phi_{\rm c,0}, \delta \Omega_{\rm c,0}, \delta \dot{\Omega}_{\rm c})^{\T}\) and \(\delta \bm{\beta}_{\rm 2C} = (\delta\text{lag}_0)^{\T}\) with \(\delta \phi_{\rm c,0} = \phi_{\rm c,0} - \hat{\phi}_{\rm 1C,0}\), \(\delta \Omega_{\rm c,0} = \Omega_{\rm c,0} - \hat{\Omega}_{\rm 1C,0}\), \(\delta \dot{\Omega}_{\rm c} = \ensavg{\dot{\Omega}_{\rm c}} - \hat{\dot{\Omega}}_{\rm 1C,0}\), and \(\delta\text{lag}_0 = \ensavg{\Omega_{\rm c} - \Omega_{\rm s}} - (\Omega_{\rm c,0} - \Omega_{\rm s,0})\).
+% Note the definition of \(\delta\bm{\beta}_{\rm 1C}\) here is different from the usual definition of \(\delta\bm{\beta}_{\rm 1C}\) under Eq.~\eqref{eq:2c_gp_connection_2}, which is \(\delta\bm{\beta}_{\rm 1C} = (\delta \phi_{\rm c,0}, \delta \Omega_{\rm c,0}, \delta \dot{\Omega}_{\rm c})^{\T}\).
+Combining \eqref{eq:2c_gp_connection_2} and \eqref{eq:2c_1c_difference_2}, we have
 \begin{align}
-  \delta\bm{t}
-  &= \mathsf{F}\bm{a} + \mathbf{M}_{\rm \neg 1C}\delta\bm{\beta}_{\rm \neg 1C} + \mathbf{M}_{\rm 2C} \delta\bm{\beta}_{\rm 2C} + \delta\bm{t}_{\rm 2C} \,,
+  \bm{r}
+  &= \mathbf{\Psi}\bm{a} + \mathbf{M}\delta\bm{\beta} + \mathbf{M}_{\rm 2C} \delta\beta_{\rm 2C} + \delta\bm{t}_{\rm 2C} \,,
 \end{align}
 and equivalently
 \begin{align}
   \delta\bm{t}_{\rm 2C} (\bm{\theta}_{\rm 2C})
-  &= \delta\bm{t} - \mathsf{F}\bm{a} - \mathbf{M}_{\rm \neg 1C}\delta\bm{\beta}_{\rm \neg 1C} - \mathbf{M}_{\rm 2C} \delta\bm{\beta}_{\rm 2C} \,.
+  &= \bm{r} - \mathbf{\Psi}\bm{a} - \mathbf{M}\delta\bm{\beta} - \mathbf{M}_{\rm 2C} \delta\beta_{\rm 2C} \,.
   \label{eq:delta_t_2c}
 \end{align}
 The corresponding likelihood reads
 \begin{align}
-  \mathcal{P}(\delta\bm{t} \mid \bm{a}, \delta\bm{\beta}, \delta\text{lag}_0, \bm{\theta}_{\rm 2C})
-  &= \mathcal{N}[\delta\bm{t}_{\rm 2C} \mid 0, \mathbf{C}_{\SSM}(\bm{\theta}_{\rm 2C})] \\
-  &= \frac{\exp\left[-\frac{1}{2} \delta\bm{t}_{\rm 2C}^{\T} \mathbf{C}_{\SSM}^{-1} \delta\bm{t}_{\rm 2C}\right]}{\sqrt{(2\pi)^n |\mathbf{C}_{\SSM}|}} \,.
+  &\mathcal{P}(\bm{r} \mid \bm{a}, \delta\bm{\beta}, \delta\beta_{\rm 2C}, \bm{\theta}_{\rm 2C}) \nonumber \\
+  &\quad = \mathcal{N}[\delta\bm{t}_{\rm 2C} \mid 0, \mathbf{C}_{\SSM}(\bm{\theta}_{\rm 2C})] \\
+  &\quad = \frac{\exp\left[-\frac{1}{2} \delta\bm{t}_{\rm 2C}^{\T} \mathbf{C}_{\SSM}^{-1} \delta\bm{t}_{\rm 2C}\right]}{\sqrt{(2\pi)^n |\mathbf{C}_{\SSM}|}} \,.
 \end{align}
 
 Let us introduce a whitening matrix \(\mathbf{W}_{\rm KF} = \mathbf{L}_{\SSM}^{-1}\), where \(\mathbf{L}_{\SSM}\) is the lower-triangular Cholesky factor of \(\mathbf{C}_{\SSM}\) such that \(\mathbf{C}_{\SSM} = \mathbf{L}_{\SSM} \mathbf{L}_{\SSM}^{\T}\).
-We will see in Appendix~\ref{subsec:general_decomposition} that \(\mathbf{W}_{\rm KF}\) falls out naturally from how KF evaluates the likelihood, as well as \(|\mathbf{C}_{\SSM}| = \prod_{i=1}^n |\mathbf{S}_i|\).
+We will see in Appendix~\ref{app-subsec:general_decomposition} that \(\mathbf{W}_{\rm KF}\) falls out naturally from how KF evaluates the likelihood, as well as \(|\mathbf{C}_{\SSM}| = \prod_{i=1}^n |\mathbf{S}_i|\).
 
 \subsection{Marginalization\label{subsec:marginalization}}
-For notational convenience, we drop \(\rm \neg 1C\) from \(\mathbf{M}_{\rm \neg 1C}\) and \(\delta\bm{\beta}_{\rm \neg 1C}\) in the following.
 Making use of \(\mathbf{W}_{\rm KF}\), we can rewrite the likelihood as
 \begin{align}
-  \mathcal{P}(\delta\bm{t} \mid \bm{a}, \delta\bm{\beta}, \delta\text{lag}_0, \bm{\theta}_{\rm 2C})
-  &= \frac{\exp\left[-\frac{1}{2} (\widetilde{\delta\bm{t}}_{\rm 2C})^{\T} \mathbf{I} \widetilde{\delta\bm{t}}_{\rm 2C}\right]}{\sqrt{(2\pi)^n \prod_{i=1}^n |\mathbf{S}_i|}} \,,
+  \mathcal{P}(\bm{r} \mid \bm{a}, \delta\bm{\beta}, \delta\beta_{\rm 2C}, \bm{\theta}_{\rm 2C})
+  &= \frac{
+      \exp\left[-\frac{1}{2} (\widetilde{\delta\bm{t}}_{\rm 2C})^{\T} \mathbf{I} \widetilde{\delta\bm{t}}_{\rm 2C}\right]
+    }{
+      \sqrt{(2\pi)^n \prod_{i=1}^n |\mathbf{S}_i|}
+    } \,,
 \end{align}
-where 
+where
 \begin{align}
   \widetilde{\delta\bm{t}}_{\rm 2C} &= \mathbf{W}_{\rm KF} \delta\bm{t}_{\rm 2C} \\
-  &= \widetilde{\delta\bm{t}} - \widetilde{\mathsf{F}}\bm{a} - \widetilde{\mathbf{M}} \delta\bm{\beta} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\bm{\beta}_{\rm 2C}
+  &= \widetilde{\bm{r}} - \widetilde{\mathbf{\Psi}}\bm{a} - \widetilde{\mathbf{M}} \delta\bm{\beta} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\beta_{\rm 2C}
 \end{align}
-is the whitened innovation vector and \(\widetilde{\delta\bm{t}} = \mathbf{W}_{\rm KF} \delta\bm{t}\), \(\widetilde{\mathsf{F}} = \mathbf{W}_{\rm KF} \mathsf{F}\), \(\widetilde{\mathbf{M}} = \mathbf{W}_{\rm KF} \mathbf{M}\), and \(\widetilde{\mathbf{M}}_{\rm 2C} = \mathbf{W}_{\rm KF} \mathbf{M}_{\rm 2C}\) denote the \(\mathbf{W}_{\rm KF}\)-whitened versions of \(\delta\bm{t}\), \(\mathsf{F}\), \(\mathbf{M}\), and \(\mathbf{M}_{\rm 2C}\) respectively.
+is the whitened innovation vector and \(\widetilde{\bm{r}} = \mathbf{W}_{\rm KF} \bm{r}\), \(\widetilde{\mathbf{\Psi}} = \mathbf{W}_{\rm KF} \mathbf{\Psi}\), \(\widetilde{\mathbf{M}} = \mathbf{W}_{\rm KF} \mathbf{M}\), and \(\widetilde{\mathbf{M}}_{\rm 2C} = \mathbf{W}_{\rm KF} \mathbf{M}_{\rm 2C}\) denote the \(\mathbf{W}_{\rm KF}\)-whitened versions of \(\bm{r}\), \(\mathbf{\Psi}\), \(\mathbf{M}\), and \(\mathbf{M}_{\rm 2C}\) respectively.
+For notational convenience, we also define \(\widetilde{\bm{e}}_1 = \widetilde{\bm{r}} - \widetilde{\mathbf{M}} \delta\bm{\beta} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\beta_{\rm 2C}\) and \(\widetilde{\bm{e}}_2 = \widetilde{\bm{r}} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\beta_{\rm 2C}\) for later use.
+
 Marginalizing over \(\bm{a} \sim \mathcal{N}(0, \mathbf{\Phi} = \mathbf{L}_{\Phi}\mathbf{L}_{\Phi}^{\T})\) gives
 \begin{align}
-  &\mathcal{P}(\delta\bm{t} \mid \delta\bm{\beta}, \delta\text{lag}_0, \bm{\theta}_{\rm 2C}) \nonumber \\
-  &= \int \text{d}\bm{a} \, \mathcal{P}(\delta\bm{t} \mid \bm{a}, \delta\bm{\beta}, \delta\text{lag}_0, \bm{\theta}_{\rm 2C}) \mathcal{P}(\bm{a}) \\
-  &= \frac{\exp\left[-\frac{1}{2} (\ldots)^{\T} \widetilde{\mathbf{C}}^{-1} (\widetilde{\delta\bm{t}} - \widetilde{\mathbf{M}} \delta\bm{\beta} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\bm{\beta}_{\rm 2C})\right]}{\sqrt{(2\pi)^n |\widetilde{\mathbf{C}}| \prod_{i=1}^n |\mathbf{S}_i|}} \,,
+  &\mathcal{P}(\bm{r} \mid \delta\bm{\beta}, \delta\beta_{\rm 2C}, \bm{\theta}_{\rm 2C}) \nonumber \\
+  &\quad = \int \text{d}\bm{a} \, \mathcal{P}(\bm{r} \mid \bm{a}, \delta\bm{\beta}, \delta\beta_{\rm 2C}, \bm{\theta}_{\rm 2C}) \mathcal{P}(\bm{a}) \\
+  &\quad = \frac{
+      \exp\left[-\frac{1}{2} (\widetilde{\bm{e}}_1)^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\bm{e}}_1\right]
+    }{
+      \sqrt{(2\pi)^n |\widetilde{\mathbf{C}}_{e_1}| \prod_{i=1}^n |\mathbf{S}_i|}
+    } \,, \label{eq:likelihood_marginalized_a}
 \end{align}
-where \(\widetilde{\mathbf{C}} = \mathbf{I} + \widetilde{\mathbf{G}} \widetilde{\mathbf{G}}^{\T}\) with \(\widetilde{\mathbf{G}} = \widetilde{\mathsf{F}} \mathbf{L}_{\Phi}\).
-One can simplify \(\widetilde{\mathbf{C}}^{-1} = \mathbf{I}_{N_{\rm toas}} - \widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1} \widetilde{\mathbf{G}}^{\T}\) with \(\mathbf{\Sigma}_{\Phi} = \mathbf{I}_{2n_{\rm freq}} + \widetilde{\mathbf{G}}^{\T} \widetilde{\mathbf{G}}\) and \(|\widetilde{\mathbf{C}}| = |\mathbf{\Sigma}_{\Phi}|\) using the Woodbury and matrix determinant lemma.
-Marginalizing over \(\delta\bm{\beta} \sim\) improper flat prior gives
-\begin{align}
-  &\mathcal{P}(\delta\bm{t} \mid \delta\bm{\beta}_{\rm 2C}, \bm{\theta}_{\rm 2C}) \nonumber \\
-  &= \frac{\exp\left[-\frac{1}{2} (\ldots)^{\T} \widetilde{\mathbf{V}}(\widetilde{\delta\bm{t}} - \widetilde{\mathbf{M}}_{\rm 2C} \delta\bm{\beta}_{\rm 2C})\right]}{\sqrt{(2\pi)^n |\widetilde{\mathbf{C}}| \prod_{i=1}^n |\mathbf{S}_i|}} 
-\end{align}
-where \(\widetilde{\mathbf{V}} = \widetilde{\mathbf{C}}^{-1} - \widetilde{\mathbf{C}}^{-1} \widetilde{\mathbf{M}} (\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}^{-1} \widetilde{\mathbf{M}})^{-1} \widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}^{-1}\) is not a \(n\times n\) covariance matrix, as it is in general singular with rank(?) \(n - \dim(\delta\bm{\beta})\).
+where \(\widetilde{\mathbf{C}}_{e_1} = \mathbf{I} + \widetilde{\mathbf{G}} \widetilde{\mathbf{G}}^{\T}\) with \(\widetilde{\mathbf{G}} = \widetilde{\mathbf{\Psi}} \mathbf{L}_{\Phi}\).
+One can simplify \(\widetilde{\mathbf{C}}_{e_1}^{-1} = \mathbf{I}_{N_{\rm toas}} - \widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1} \widetilde{\mathbf{G}}^{\T}\) with \(\mathbf{\Sigma}_{\Phi} = \mathbf{I}_{2n_{\rm freq}} + \widetilde{\mathbf{G}}^{\T} \widetilde{\mathbf{G}}\) and \(|\widetilde{\mathbf{C}}_{e_1}| = |\mathbf{\Sigma}_{\Phi}|\) using the Woodbury and matrix determinant lemma.
 
-We do not marginalize over \(\bm{\beta}_{\rm 2C}\), because those initial conditions are used to set up the KF, and the marginalized form may not be trivial. \todo{Subtle point, need to think about this more carefully.}
-We sample over \(\delta\bm{\beta}_{\rm 2C}\) and marginalize in post-processing.
-% We assume, for example, a Gaussian prior
+Marginalizing over \(\delta\bm{\beta} \sim\) improper flat prior gives\footnote{
+  Because the prior is improper, the marginalized likelihood is only defined up to a multiplicative constant. Model comparison using Bayes factors becomes ill-defined, but parameter estimation (and shape of posterior) is still valid.
+}
+\begin{align}
+  \mathcal{P}(\bm{r} \mid \delta\beta_{\rm 2C}, \bm{\theta}_{\rm 2C})
+  \propto \frac{
+      \exp\left[-\frac{1}{2} (\widetilde{\bm{e}}_2)^{\T} \widetilde{\mathbf{V}} \widetilde{\bm{e}}_2\right]
+    }{
+      \sqrt{(2\pi)^{n-n_{\beta}} |\mathbf{\Sigma}_{\beta}| |\mathbf{\Sigma}_{\Phi}| \prod_{i=1}^n |\mathbf{S}_i|}
+    } \,, \label{eq:likelihood_marginalized_a_beta}
+\end{align}
+where \(\widetilde{\mathbf{V}} = \widetilde{\mathbf{C}}_{e_1}^{-1} - \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\mathbf{M}} \mathbf{\Sigma}_{\beta}^{-1} \widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1}\) is not an \(n\times n\) covariance matrix with \(\mathbf{\Sigma}_{\beta} = \widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\mathbf{M}}\), as \(\widetilde{\mathbf{V}}\) is in general singular with rank(?) \(n - \dim(\delta\bm{\beta})\).
+
+We do not marginalize over \(\delta\beta_{\rm 2C}\), because it is also the initial condition used to set up the KF, and the marginalization may be subtle. \todo{Subtle point, need to think about this more carefully.}
+We sample over \(\delta\beta_{\rm 2C}\) and marginalize after the sampling.
+
+
+
+\section{Implementations\label{sec:implementations}}
+\subsection{White noise\label{subsec:white-noise}}
+The white measurement noise covariance matrix \(\mathbf{N} = \blockdiag(\mathbf{R}_1, \ldots, \mathbf{R}_{n_{\rm ep}})\) is block diagonal, with \(\mathbf{R}_a\) being the intra-epoch covariance at epoch \(a\), matching the Kalman filter notation in Box~\ref{box:kalman_filter_steps}.
+The \(i,j\) component of \(\mathbf{R}_k\) is defined as
+\begin{align}
+  (\mathbf{R}_{k})_{ij} = \mathbf{D}_k + j_k^2 \bm{1}_{n_{{\rm ch},i}} \bm{1}_{n_{{\rm ch},i}}^{\T} \,,
+\end{align}
+with \((\mathbf{D}_k)_i = \mathcal{F}^2 (\sigma_{k, i}^2 + \mathcal{Q}^2)\), where \(\bm{1}_{n_{{\rm ch},i}}\) is an one vector of length \(n_{{\rm ch},i}\) and \(\sigma_{k, i}\) is the measurement uncertainty from the radiometer for the \(i\)-th sub-band at epoch \(k\), and \(\mathcal{F}\), \(\mathcal{Q}\), and \(j_k\) are the standard EFAC, EQUAD, and ECORR parameters respectively.\footnote{EFAC, EQUAD, and ECORR are also backend specific, but we drop the subscript for notational convenience.}
+
+For simplicity (and as a first pass), we assume that all TOAs within the \(k\)-th epoch correspond to the same state of the two-component model \(\bm{x}_k\).
+
+% We are interested in finding a whitening matrix \(\mathbf{W}_{\mathbf{R}_a}\) such that \(\mathbf{W}_{\mathbf{R}_a} \mathbf{R}_a \mathbf{W}_{\mathbf{R}_a}^{\T} = \mathbf{I}\).
+% % The whitening matrix can be constructed from the Cholesky factorization of \(\mathbf{R}_a^{-1} = \mathbf{W}_{\mathbf{R}_a}^{\T} \mathbf{W}_{\mathbf{R}_a}\).
+% Because \(\mathbf{R}_{k}\) is the sum of a diagonal and a rank-1 matrix, we can write \(\mathbf{W}_{\mathbf{R}_a}\) in the following closed form
 % \begin{align}
-%   \delta\text{lag}_0 \sim \mathcal{N}(0, \sigma_{\rm lag}^2),
+%   \mathbf{W}_{\mathbf{R}_a}
+%   &= \left[\mathbf{I} - \left(1 - \frac{1}{\sqrt{1 + \bm{u}_a^{\T} \bm{u}_a}}\right) \frac{\bm{u}_a \bm{u}_a^{\T}}{\bm{u}_a^{\T} \bm{u}_a} \right] \mathbf{D}_a^{-1/2} \\
+%   &= \left[\mathbf{I} - \frac{\bm{u}_a \bm{u}_a^{\T}}{\sqrt{1 + \bm{u}_a^{\T} \bm{u}_a} \left(\sqrt{1 + \bm{u}_a^{\T} \bm{u}_a} + 1\right)}\right] \mathbf{D}_a^{-1/2}
 % \end{align}
-% and obtain
-% \begin{align}
-%   \mathcal{P}(\delta\bm{t} \mid \bm{\theta}_{\rm 2C})
-%   &= \int \text{d}(\delta\text{lag}_0) \, \mathcal{P}(\delta\bm{t} \mid \bm{\theta}_{\rm 2C}, \delta\text{lag}_0) \mathcal{P}(\delta\text{lag}_0) \\
-% \end{align}
-% because \(\delta\text{lag}_0\) does not appear in \(\mathbf{W}_{\rm KF}\) or \(\mathbf{S}_i\).
-
-% \subsection{Explicit covariance route}
-
-% \subsection{Innovation-whitening route}
+% with \(\bm{u}_a = j_a \mathbf{D}_a^{-1/2} \bm{1}_{n_{{\rm ch},i}}\), and
+% \(\mathbf{D}_a^{-1/2}\) is the reciprocal of the square root of the diagonal matrix \(\mathbf{D}_a\).
+% The determinant follows \(\log|\mathbf{R}_a| = \log|\mathbf{D}_a| + \log(1 + \bm{u}_a^{\T} \bm{u}_a)\).
 
 
-% \section{Timing-model marginalization and PTA boundary\label{sec:timing_model}}
+\subsection{\(\mathbf{W}_{\rm KF}\) whitening\label{subsec:W_KF_implementation}}
+The \(\mathbf{W}_{\rm KF}\) whitened products \(\widetilde{\bm{e}}_{1,2}, \widetilde{\mathbf{M}}, \widetilde{\mathbf{\Psi}}\), etc.\ can be implemented in a streaming fashion, along with the Kalman recursion, without forming and storing entire \(\mathbf{W}_{\rm KF}\).
 
-\noindent \\
-\todo{Caveat: \(\mathbf{F}\) etc. are also functions of \(\Delta t\), and we seem to be using raw \(\Delta t\)... Expect corrections to be small?}
-
-
-
-\section{\(\mathbf{W}_{\rm KF}\) Whitening Implementation\label{sec:whitening_implementation}}
-The whitened products \(\widetilde{\delta\bm{t}}, \widetilde{\mathbf{M}}, \widetilde{\mathsf{F}}\), etc.\ can be implemented in a streaming fashion, along with the Kalman recursion, without forming and storing entire \(\mathbf{W}_{\rm KF}\).
-
-Referring to the details in Appendix~\ref{subsec:recursive_whitening}, we can construct, for example, \(\widetilde{\mathsf{F}}\) following the KF recursion:
+Referring to the details in Appendix~\ref{app-subsec:recursive_whitening}, we can construct whitened design matrices, for example, \(\widetilde{\mathbf{T}} = \mathbf{W}_{\rm KF} \mathbf{T} = (\widetilde{\mathbf{M}}, \widetilde{\mathbf{\Psi}}, \ldots)\) following the KF recursion:
 \begin{align}
-  \mathbf{X}_{i|i-1} &= \mathbf{F}_i \mathbf{X}_{i-1|i-1}, \\
-  \mathbf{\Delta}_{i} &= \mathsf{F}_{i} - \mathbf{H}_i \mathbf{X}_{i|i-1}, \\
-  \mathbf{X}_{i|i} &= \mathbf{X}_{i|i-1} + \mathbf{K}_i \mathbf{\Delta}_{i} ,
+  \mathbb{X}_{i|i-1} &= \mathbf{F}_i \mathbb{X}_{i-1|i-1}, \\
+  \mathbf{\Delta}_{i} &= \mathbf{T}_{i} - \mathbf{H}_i \mathbb{X}_{i|i-1}, \\
+  \mathbb{X}_{i|i} &= \mathbb{X}_{i|i-1} + \mathbf{K}_i \mathbf{\Delta}_{i} ,
 \end{align}
-where \(\mathbf{X}_{0} = \mathbf{0} \in \mathbb{R}^{n_{\rm state} \times 2 n_{\rm freq}}\).
-The rows corresponding to the \(i\)-th epoch of \(\widetilde{\mathsf{F}}\) are given by
+where \(\mathbb{X}_{0} = \mathbf{0} \in \mathbb{R}^{n_{\rm state} \times \ncol(\mathbf{T})}\), where \(\ncol(\mathbf{T})\) is the number of columns of \(\mathbf{T}\).
+For example, if \(\mathbf{T} = \mathbf{\Psi}\), then \(\ncol(\mathbf{T}) = 2 n_{\rm freq}\); if \(\mathbf{T} = (\mathbf{M}, \mathbf{\Psi})\), then \(\ncol(\mathbf{T}) = n_{\beta} + 2 n_{\rm freq}\).
+The rows corresponding to the \(i\)-th epoch of \(\widetilde{\mathbf{T}}\) are given by
 \begin{align}
-  \widetilde{\mathsf{F}}_{i} = \mathbf{S}_i^{-1/2} \mathbf{\Delta}_{i}.
+  \widetilde{\mathbf{T}}_{i} = \mathbf{L}_{\mathbf{S}_i}^{-1} \mathbf{\Delta}_{i},
 \end{align}
-If we do not marginalize over \(\delta\bm{\beta}\), the whitened residuals \(\mathbf{W}_{\rm KF} \left(\delta\bm{t} - \mathbf{M} \delta\bm{\beta} - \mathbf{M}_{\rm 2C} \delta\bm{\beta}_{\rm 2C}\right)\) is just the corresponding innovation vector \(\mathbf{S}_i^{-1/2} \bm{z}_i\) at each epoch \(i\).
-Similarly for \(\widetilde{\mathbf{M}}_{i}\)?
-\begin{align}
-  \widetilde{\mathbf{M}}_{i} = ?
-\end{align}
+where \(\mathbf{L}_{\mathbf{S}_i} \mathbf{L}_{\mathbf{S}_i}^{\T} = \mathbf{S}_i\) is the Cholesky factorization of \(\mathbf{S}_i\).
+If we do not marginalize over \(\delta\bm{\beta}\), the whitened residuals \((\widetilde{\bm{e}}_1)_i\) at each epoch \(i\) is just the corresponding innovation vector \(\mathbf{L}_{\mathbf{S}_i}^{-1} \bm{z}_i\).
 
 
 
 \section{Benchmark - to be completed\label{sec:benchmark}}
 \subsection{Computational complexity\label{subsec:complexity}}
-Denoting \(n_{\rm state}\) as the dimension of the state vector, 
-\(n_{\rm ep}\) as the number of observing epochs, 
-\(n_{{\rm ch}, i}\) as the number of channels at epoch \(i\), 
+Denoting \(n_{\rm state}\) as the dimension of the state vector,
+\(n_{\rm ep}\) as the number of observing epochs,
+\(n_{{\rm ch}, i}\) as the number of channels at epoch \(i\),
 \(n_{\rm freq}\) as the number of Fourier frequencies [hence \(2n_{\rm freq}\) sine and cosine coefficients],
 and \(n_{\beta} = \dim{\delta\bm{\beta}}\) as the number of deterministic timing-model parameters.
 The total number of TOAs is
 \begin{align}
-  N_{\rm toas} = \sum_{i=1}^{n_{\rm ep}} n_{{\rm ch}, i} ,
+  N_{\rm toas} = \sum_{i=1}^{n_{\rm ep}} n_{{\rm ch}, i} \,.
 \end{align}
-which equals \(n_{\rm ch} n_{\rm ep}\) if the number of observed channels is the same for all epochs.
+Typically, \(n_{\rm state} = 3\) for a two-component model, \(n_{\beta} \sim 10\) for a typical timing model, and \(n_{\rm freq} \lesssim 30\) for a typical PTA analysis.
+\begin{table}[ht]
+  \caption{\label{tab:example_pulsar_info}Example pulsar information
+  \footnote{
+    Epoch is identified by \(1\,{\rm s}\) gap (\texttt{Enterprise} default) between two consecutive TOAs.}
+  }
+  \begin{ruledtabular}
+  \begin{tabular}{lcccc}
+  Pulsar & \(N_{\rm toas}\) & \(n_{\rm ep}\) & \(\max{n_{{\rm ch}, i}}\) & \((\sum_{i=1}^{n_{\rm ep}} n_{{\rm ch}, i}^3)^{1/3}\) \\
+  \hline
+  J0437$-$4715 (parkes) & 11637 & 2075 & 31 & 11.5 \\
+  J0740$+$6620 (nanograv) & 13401 & 358 & 59 & 43 \\
+  \end{tabular}
+  \end{ruledtabular}
+\end{table}
+
 We summarize the dimensions of matrices in Table~\ref{tab:dimensions}.
 \begin{table}[ht]
-\caption{\label{tab:dimensions}Dimensions of vectors/matrices}
+\caption{\label{tab:dimensions}Dimensions of typical vectors/matrices}
 \begin{ruledtabular}
 \begin{tabular}{ll}
 Symbol & Dimension\\
@@ -441,19 +470,20 @@ Symbol & Dimension\\
 \(\mathbf{X}_{i|i-1}, \mathbf{X}_{i|i}\) & \((n_{\rm state}, 2 n_{\rm freq})\) \\
 \(\mathbf{\Delta}_i\) & \((n_{{\rm ch}, i}, 2 n_{\rm freq})\) \\
 \hline
-\(\mathsf{F},\widetilde{\mathsf{F}},\widetilde{\mathbf{G}}\) & \((N_{\rm toas}, 2 n_{\rm freq})\) \\
+\(\mathbf{\Psi},\widetilde{\mathbf{\Psi}},\widetilde{\mathbf{G}}\) & \((N_{\rm toas}, 2 n_{\rm freq})\) \\
 \(\bm{a}\) & \((2 n_{\rm freq}, 1)\) \\
-\(\mathbf{\Phi}, \mathbf{L}_{\Phi}\) & \((2 n_{\rm freq}, 2 n_{\rm freq})\) \\
+\(\mathbf{\Phi}, \mathbf{L}_{\Phi}, \mathbf{\Sigma}_{\Phi}\) & \((2 n_{\rm freq}, 2 n_{\rm freq})\) \\
 \(\mathbf{M}_{\rm 2C}\) & \((N_{\rm toas}, 4)\) \\
-\(\mathbf{M}\) & \((N_{\rm toas}, n_{\beta})\) \\
-\(\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}^{-1} \widetilde{\mathbf{M}}\) & \((n_{\beta}, n_{\beta})\) \\
-\((\mathbf{L}_{\rm KF})_{ij}\) & \((n_{\rm ch}, n_{\rm ch})\) \\
-\(\mathbf{W}_{\rm KF}, \mathbf{L}_{\rm KF}, \mathbf{C}_{\SSM}, \widetilde{\mathbf{C}}, \widetilde{\mathbf{G}}\) & \((N_{\rm toas}, N_{\rm toas})\) \\
+\(\mathbf{M}, \widetilde{\mathbf{M}}\) & \((N_{\rm toas}, n_{\beta})\) \\
+\(\widetilde{\mathbf{M}}_{\rm G}\) & \((2n_{\rm freq}, n_{\beta})\) \\
+\(\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\mathbf{M}}\) & \((n_{\beta}, n_{\beta})\) \\
+% \((\mathbf{L}_{\rm KF})_{ij}\) & \((n_{\rm ch}, n_{\rm ch})\) \\
+\(\mathbf{W}_{\rm KF}, \mathbf{L}_{\rm KF}, \mathbf{C}_{\SSM}, \widetilde{\mathbf{C}}_{e_{1,2}}\) & \((N_{\rm toas}, N_{\rm toas})\) \\
 \end{tabular}
 \end{ruledtabular}
 \end{table}
 
-% Box~ summarises arithmetic complexity of elementary operations.
+% Box~\ref{box:primitive_complexity} summarizes arithmetic complexity of elementary operations.
 % \begin{clarification}{Arithmetic complexity of elementary operations}
 % \label{box:primitive_complexity}
 % \begin{align}
@@ -482,13 +512,13 @@ build \(\mathbf{H}_i \mathbf{P}_{i|i-1} \mathbf{H}_i^{\T} \in \mathbf{S}_i\) & \
 solve \(\mathbf{K}_i = \mathbf{P}_{i|i-1} \mathbf{H}_i^{\T} \mathbf{S}_i^{-1}\) & \(\mathcal{O}(n_{\rm state}^2 n_{{\rm ch}, i} + n_{{\rm ch}, i}^3 + n_{\rm state} n_{{\rm ch}, i}^2)\) \\[1pt]
 % compute \(\mathbf{S}_i^{-1}\) & \(\mathcal{O}(n_{{\rm ch}, i}^3)\) \\[1pt]
 \hline
-build \(\mathbf{X}_{i|i-1} = \mathbf{F}_i \mathbf{X}_{i-1|i-1}\) & \(\mathcal{O}[n_{\rm state}^2 (2n_{\rm freq})]\) \\
-build \(\mathbf{H}_i \mathbf{X}_{i|i-1} \in \mathbf{\Delta}_i\) & \(\mathcal{O}[n_{{\rm ch}, i}\,n_{\rm state} (2n_{\rm freq})]\) \\
-build \(\mathbf{K}_i \mathbf{\Delta}_i \in \mathbf{X}_{i|i}\) & \(\mathcal{O}[n_{\rm state}\,n_{{\rm ch}, i} (2n_{\rm freq})]\) \\
-\(\chol\) solve \(\widetilde{\mathsf{F}}_i = \mathbf{S}_i^{-1/2} \mathbf{\Delta}_i\) & \(\mathcal{O}[n_{{\rm ch}, i}^2 (2n_{\rm freq})]\) \\[1pt]
+build \(\mathbf{X}_{i|i-1} = \mathbf{F}_i \mathbf{X}_{i-1|i-1}\) & \(\mathcal{O}[n_{\rm state}^2 \ncol(\mathbf{T})]\) \\
+build \(\mathbf{H}_i \mathbf{X}_{i|i-1} \in \mathbf{\Delta}_i\) & \(\mathcal{O}[n_{{\rm ch}, i}\,n_{\rm state} \ncol(\mathbf{T})]\) \\
+build \(\mathbf{K}_i \mathbf{\Delta}_i \in \mathbf{X}_{i|i}\) & \(\mathcal{O}[n_{\rm state}\,n_{{\rm ch}, i} \ncol(\mathbf{T})]\) \\
+\(\chol\) solve \(\widetilde{\mathbf{T}}_i = \mathbf{S}_i^{-1/2} \mathbf{\Delta}_i\) & \(\mathcal{O}[n_{{\rm ch}, i}^2 \ncol(\mathbf{T})]\) \\[1pt]
 \hline
-build \(\mathcal{T}_i = (\mathbf{I} - \mathbf{K}_i \mathbf{H}_i) \mathbf{F}_i\) & \(\mathcal{O}(n_{\rm state}^2 n_{{\rm ch}, i} + n_{\rm state}^3)\) \\
-build \((\mathbf{L}_{\rm KF})_{ij}\) & \(\mathcal{O}[n_{\rm state} n_{{\rm ch}, i}^2 + (i-j-1) n_{\rm state}^3]\) \\
+% build \(\mathcal{T}_i = (\mathbf{I} - \mathbf{K}_i \mathbf{H}_i) \mathbf{F}_i\) & \(\mathcal{O}(n_{\rm state}^2 n_{{\rm ch}, i} + n_{\rm state}^3)\) \\
+% build \((\mathbf{L}_{\rm KF})_{ij}\) & \(\mathcal{O}[n_{\rm state} n_{{\rm ch}, i}^2 + (i-j-1) n_{\rm state}^3]\) \\
 % build \(\mathbf{L}_{\rm KF}\) & \(\mathcal{O}(n_{\rm state} n_{{\rm ch}, i}^2 + n_{\rm ep} n_{\rm state}^3)\) \\
 \(\chol\) dense \(\mathbf{C}_{\SSM}\) & \(\mathcal{O}(N_{\rm toas}^3)\) \\
 \end{tabular}
@@ -497,23 +527,61 @@ build \((\mathbf{L}_{\rm KF})_{ij}\) & \(\mathcal{O}[n_{\rm state} n_{{\rm ch}, 
 % \end{widetext}
 
 Table~\ref{tab:complexity} summarizes the direct computational complexity of various operations in the Kalman filter.
-One could further obtain the total complexity of forming \(\prod_{i=1}^{n_{\rm ep}} |\mathbf{S}_i|\) and \(\widetilde{\mathsf{F}}\) sequentially through KF,
+One could further obtain the total complexity of forming \(\prod_{i=1}^{n_{\rm ep}} |\mathbf{S}_i|\) and \(\widetilde{\mathbf{T}}\) sequentially through KF,
 \begin{align}
   \mathcal{C}_{\rm KF, \mathbf{S}} &= \mathcal{O}\left[\sum_{i=1}^{n_{\rm ep}} \left(n_{\rm state}^3 + n_{\rm state}^2 n_{{\rm ch}, i} + n_{\rm state} n_{{\rm ch}, i}^2 + n_{{\rm ch}, i}^3\right)\right] \,,
   \label{eq:complexity_S_via_kf}
   \\
-  \mathcal{C}_{{\rm KF}, \widetilde{\mathsf{F}}} &= \mathcal{O}\left[2n_{\rm freq} \sum_{i=1}^{n_{\rm ep}} \left(n_{\rm state}^2 + 2n_{\rm state} n_{{\rm ch}, i} + n_{{\rm ch}, i}^2\right)\right] \,.
+  \mathcal{C}_{{\rm KF}, \widetilde{\mathbf{T}}} &= \mathcal{O}\left[\ncol(\mathbf{T}) \sum_{i=1}^{n_{\rm ep}} \left(n_{\rm state}^2 + 2n_{\rm state} n_{{\rm ch}, i} + n_{{\rm ch}, i}^2\right)\right] \,.
   \label{eq:complexity_WF_via_kf}
 \end{align}
-Once \(\widetilde{\mathsf{F}}\) is available, the complexity of forming \(\widetilde{\mathbf{G}}\), and hence \(\mathbf{\Sigma}_{\Phi}\), is \(\mathcal{O}[N_{\rm toas} (2 n_{\rm freq})^2]\).
-Complexity of Cholesky decomposition of \(\mathbf{\Sigma}_{\Phi}\) is \(\mathcal{O}[(2 n_{\rm freq})^3]\).
+The complexity of determinant evaluation \(|\mathbf{S}|\) is \(\mathcal{O}(\sum_{i=1}^{n_{\rm ep}} n_{{\rm ch}, i}) = \mathcal{O}(N_{\rm toas})\), given that \(\chol(\mathbf{S}_i)\) is already computed in the Kalman recursion.
+On the other hand, if we were to form \(\mathbf{L}_{\SSM}\) directly and compute \(|\mathbf{C}_{\SSM}|\) and \(\widetilde{\mathbf{T}}\), the complexity is \(\mathcal{O}[N_{\rm toas}^3 + N_{\rm toas}^2 \ncol(\mathbf{T}) + N_{\rm toas} \ncol(\mathbf{T})^2]\)...
 
-If we do not marginalize over \(\delta\bm{\beta}\), 
-instead of directly forming \(\widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1} \widetilde{\mathbf{G}}^{\T}\), we first project \(\widetilde{\mathbf{G}}^{\T}\) onto the \(N_{\rm toas}\times 1\) residual vector and perform triangular solve, which leads to a complexity \(\mathcal{O}[2 n_{\rm freq} N_{\rm toas} + (2 n_{\rm freq})^2]\).
-% \begin{align}
-%   \mathcal{C}_{\mathbf{\Sigma}_{\Phi}} &= \mathcal{O}[N_{\rm toas} (2 n_{\rm freq})^2] \,,
-%   \label{eq:complexity_Ctilde_via_kf}
-% \end{align}
+Once \(\widetilde{\mathbf{T}}\) is available, we follow the standard procedure of manipulating Gaussian processes in PT/PTA.
+
+\paragraph{If we sample over \(\delta\bm{\beta}\) instead of marginalizing over it:}
+The complexity of forming \(\widetilde{\mathbf{G}}\), and hence \(\mathbf{\Sigma}_{\Phi}\), is \(\mathcal{O}[N_{\rm toas} (2 n_{\rm freq})^2]\).
+Complexity of Cholesky decomposition of \(\mathbf{\Sigma}_{\Phi} = \mathbf{L}_{\Sigma_{\Phi}} \mathbf{L}_{\Sigma_{\Phi}}^{\T}\) is \(\mathcal{O}[(2 n_{\rm freq})^3]\).
+Instead of directly forming \(\widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1} \widetilde{\mathbf{G}}^{\T}\), we first project \(\widetilde{\mathbf{G}}^{\T}\) onto the \(N_{\rm toas}\times 1\) residual vector \(\widetilde{\bm{e}}_1\).
+The numerator of Eq.~\eqref{eq:likelihood_marginalized_a} evaluates to \(\exp[-\widetilde{\bm{e}}_1^{\T} \widetilde{\bm{e}}_1/2 + (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\bm{e}}_{\rm G1})^{\T} (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\bm{e}}_{\rm G1})/2]\) with \(\widetilde{\bm{e}}_{\rm G1} = \widetilde{\mathbf{G}}^{\T} \widetilde{\bm{e}}_1\).
+A triangular solve is then performed, and leads to a negligible complexity \(\mathcal{O}[2 n_{\rm freq} N_{\rm toas} + (2 n_{\rm freq})^2]\).
+The complexity of determinant evaluation \(|\mathbf{\Sigma}_{\Phi}|\) is \(\mathcal{O}[(2 n_{\rm freq})^3]\).
+Overall, the total complexity of likelihood evaluation is
+\begin{mybox}
+\begin{align}
+  \mathcal{C}_{\rm tot} &= \mathcal{C}_{\rm KF, \mathbf{S}} + \mathcal{C}_{{\rm KF}, \widetilde{\mathbf{T}}} + \mathcal{C}_{\rm GP, \mathbf{\Psi}} \,.
+  \label{eq:complexity_tot_via_kf}
+\end{align}
+\end{mybox}
+with \(\ncol(\mathbf{T}) = 2 n_{\rm freq}\) and
+\begin{align}
+  \mathcal{C}_{\rm GP, \mathbf{\Psi}} = \mathcal{O}[N_{\rm toas}(2 n_{\rm freq})^2 + (2 n_{\rm freq})^3] \,.
+\end{align}
+
+\paragraph{If we marginalize over \(\delta\bm{\beta}\):}
+Rewrite the numerator of Eq.~\eqref{eq:likelihood_marginalized_a_beta} as \(
+\exp[-\widetilde{\bm{e}}_2^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\bm{e}}_2/2
++ (\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\bm{e}}_2)^{\T} \mathbf{\Sigma}_{\beta}^{-1} (\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\bm{e}}_2)/2]
+\).
+We evaluate pieces, such as \(\widetilde{\bm{e}}_{\rm G2} = \widetilde{\mathbf{G}}^{\T} \widetilde{\bm{e}}_2\),
+\(\widetilde{\mathbf{M}}_{\rm G} = \widetilde{\mathbf{G}}^{\T} \widetilde{\mathbf{M}}\),
+and \(\mathbf{\Sigma}_{\beta} = \widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{M}} - (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\mathbf{M}}_{\rm G})^{\T} (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\mathbf{M}}_{\rm G}) = \mathbf{L}_{\Sigma_{\beta}} \mathbf{L}_{\Sigma_{\beta}}^{\T}\),
+and \(\widetilde{\mathbf{M}}^{\T} \widetilde{\mathbf{C}}_{e_1}^{-1} \widetilde{\bm{e}}_2 = \widetilde{\mathbf{M}}^{\T} \widetilde{\bm{e}}_2 - (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\mathbf{M}}_{\rm G})^{\T} (\mathbf{L}_{\Sigma_{\Phi}}^{-1} \widetilde{\bm{e}}_{\rm G2})\).
+The complexity turns out to be
+\begin{mybox}
+\begin{align}
+  \mathcal{C}_{\rm KF, tot}
+  &= \mathcal{C}_{\rm KF, \mathbf{S}} + \mathcal{C}_{{\rm KF}, \widetilde{\mathbf{T}}} + \mathcal{C}_{\rm GP, \mathbf{\Psi}} + \mathcal{C}_{\rm GP, \mathbf{M}} \,.
+\end{align}
+\end{mybox}
+with \(\ncol(\mathbf{T}) = 2 n_{\rm freq} + n_{\beta}\) and
+\begin{align}
+  \mathcal{C}_{\rm GP, \mathbf{M}} &= \mathcal{O}\left[2n_{\rm freq} n_{\beta} N_{\rm toas} + n_{\beta}^2 N_{\rm toas} + n_{\beta}(2 n_{\rm freq})^2\right. \nonumber\\
+    &\qquad\quad + \left.n_{\beta}^2(2 n_{\rm freq}) + n_{\beta}^3\right]
+\end{align}
+
+% For the example pulsars in Table~\ref{tab:example_pulsar_info}, \(\mathcal{C}_{\rm tot}\) is dominated by \(\mathcal{O}[N_{\rm toas} (n_{{\rm ch}, i}^2 + n_{{\rm ch}, i} \ncol(\mathbf{T}) + (2 n_{\rm freq})^2)]\).
 
 
 \subsection{Performance - to be completed\label{subsec:performance}}
@@ -525,6 +593,8 @@ instead of directly forming \(\widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1}
 \end{itemize}
 
 
+\section{TODOs for radius measurement\label{sec:radius_measurement_todos}}
+
 % \begin{acknowledgments}
 
 % \end{acknowledgments}
@@ -532,274 +602,41 @@ instead of directly forming \(\widetilde{\mathbf{G}} \mathbf{\Sigma}_{\Phi}^{-1}
 \clearpage
 \newpage
 \appendix
-\section{Lower triangular factorization of \(\mathbf{C}_{\SSM}\) through the Kalman filter\label{sec:L_decomposition_KF}}
 
-\subsection{A two-epoch scalar example\label{subsec:toy_2epoch}}
+\section{Discretization of state-space model\label{app:discretization}}
+The form of \(\mathbf{F}_i, \mathbf{Q}_i\), and \(\bm{B}_i\) satisfy
+\begin{align}
+  \mathbf{F}_i &= \exp[\mathbf{A} (t_i-t_{i-1})],
+  \label{eq:exact_F} \\
+  \mathbf{Q}_i &= \int_{t_{i-1}}^{t_i} \exp(\mathbf{A} t') \mathbf{\Upsilon} \mathbf{E} \mathbf{\Upsilon}^{\T} \exp(\mathbf{A}^{\T} t')\,dt',
+  \label{eq:exact_Q} \\
+  \bm{B}_i &= \int_{t_{i-1}}^{t_i} \exp[\mathbf{A} (t_i-t')] \bm{b}(t')\,dt'.
+  \label{eq:exact_B}
+\end{align}
+where \(\mathbf{A}, \mathbf{\Upsilon}, \mathbf{E}\), and \(\bm{b}(t)\) are defined in \eqref{eq:continuous_ssm}.
 
-Consider the following 1D Markov process with two epochs
-\begin{align}
-  y_1 &= x_1 + n_1, \label{eq:toy_model_eq1}\\
-  x_2 &= a_2 x_1 + w_2, \label{eq:toy_model_eq2} \\
-  y_2 &= x_2 + n_2, \label{eq:toy_model_eq3}
-\end{align}
-where \(n_{1,2}\) and \(w_{2}\) satisfy \(n_{1,2} \sim \mathcal{N}(0,R_{1,2})\), \(w_2 \sim \mathcal{N}(0,Q_2)\) and are mutually independent.
-In this example, \(x_1\) is the initial state.\footnote{
-  In Eqs.~\eqref{eq:toy_model_eq1}--\eqref{eq:toy_model_eq3}, we do not have a deterministic forcing term \(\bm{B}_i\), we will address this in Appendix~\ref{subsec:general_decomposition}.
-}
-For an Ornstein-Uhlenbeck process, we would have \(a_2 = e^{-(t_2-t_1)/\tau}\) and \(Q_2 = \ldots\) for a mean-reverting timescale \(\tau\).
-
-Suppose, before any observations, the state $x_1$ has a prior distribution \(x_1 \sim \mathcal{N}(0, V_1)\).\footnote{Though in practice, I personally sample the initial state from a uniform distribution}
-Marginalizing over the initial state \(x_1\) and the latent state \(x_2\) gives the joint distribution of \(\bm{y} = (y_1, y_2)\) with a two-epoch covariance \(\mathbf{C}_{\SSM}\) satisfying
-\begin{equation}
-  \mathbf{C}_{\SSM} = 
-  \begin{pmatrix}
-    V_1 + R_1 & a_2 V_1 \\
-    a_2 V_1 & a_2^2 V_1 + Q_2 + R_2
-  \end{pmatrix}\,.
-  \label{eq:toy_joint_cov_matrix}
-\end{equation}
-For notational convenience, we define \(C_{11} = V_1 + R_1\), \(C_{12} = C_{21} = a_2 V_1\), and \(C_{22} = a_2^2 V_1 + Q_2 + R_2\).
-
-Following Eqs.~\eqref{eq:kf_predict_x}--\eqref{eq:kf_update_cov}, after the first KF update, we have
-\begin{align}
-  S_1 &= P_{1|0} + R_1 = C_{11}, \label{eq:toy_S1} \\
-  K_1 &= \frac{P_{1|0}}{S_1} = \frac{V_1}{S_1}, \label{eq:toy_K1} \\
-  P_{1|1} &= P_{1|0} - K_1 S_1 K_1^{\T} = V_1 - \frac{V_1^2}{S_1},
-  \label{eq:toy_P11}
-\end{align}
-where we have used \(P_{1|0} = V_1\).
-After the second KF prediction, we have
-\begin{align}
-  z_2 &= y_2 - a_2 \hat{x}_{1|1} = y_2 - \frac{C_{21}}{C_{11}} y_1, \label{eq:toy_v2} \\
-  P_{2|1} &= a_2^2 P_{1|1} + Q_2, \label{eq:toy_P21} \\
-  S_2 &= P_{2|1} + R_2 = C_{22} - C_{21} C_{11}^{-1} C_{12}. \label{eq:toy_S2}
-\end{align}
-The measurement value \(y_1\) appears in \(v_2\), but not in \(S_2\).
-% It is evident from Eq.~\eqref{eq:toy_S2} that \(S_2\) differs from the unconditional variance \(C_{22}\); no surprise intuitively, because \(S_2 = \ensavg{v_2 v_2} \neq \ensavg{y_2 y_2}\) is the conditional variance of \(y_2\) given \(y_1\).
-
-It is by no surprise that the dense GP likelihood does not differ from the sum of KF likelihoods (and it shouldn't!), because one merely factorizes the joint probability \(p(y_1,y_2) = p(y_1) p(y_2 \mid y_1)\) into a product of two conditional probabilities.
-One can verify \(|\mathbf{C}_{\SSM}| = S_1 S_2\) and \(\bm{y}^{\T} \mathbf{C}_{\SSM}^{-1} \bm{y} = z_1^2 / S_1 + z_2^2 / S_2\) with \(z_1 = y_1\), by writing 
-\begin{align}
-  \begin{pmatrix}
-    z_1\\z_2
-  \end{pmatrix}
-  &= \begin{pmatrix}
-    1 & 0\\
-    -C_{21}C_{11}^{-1} & 1
-  \end{pmatrix}
-  \begin{pmatrix}
-    y_1\\y_2
-  \end{pmatrix}, \\
-  &= \mathbf{L} \begin{pmatrix}
-    y_1\\y_2
-  \end{pmatrix},
-\end{align}
-and verifying that
-\begin{align}
-  \mathbf{L} \mathbf{C}_{\SSM} \mathbf{L}^{\T} = \blockdiag(\mathbf{S}_1, \mathbf{S}_2) .
-\end{align}
-This is a ``heritage'' of the KF!
-The KF provides a structured (Cholesky/LDU) factorization of the dense \(\mathbf{C}_{\SSM}\) into a product of lower-triangular and diagonal matrices.
-The computational complexity is reduced from \(\mathcal{O}(N_{\rm toas}^3)\) to \(\mathcal{O}(N_{\rm toas} n_{\rm state}^3)\) for a state vector of dimension \(n_{\rm state}\).
-
-\subsection{Beyond 1D two-epoch example: general decomposition\label{subsec:general_decomposition}}
-In this section, we will be dealing with the residual state \(\delta\bm{x}_i = \bm{x}_i - \ensavg{\bm{x}}_{\text{2C}, i}\), where \(\ensavg{\bm{x}}_{\text{2C}, i}\) evolves according to the mean two-component model deterministically, i.e.\
-\begin{align}
-  \ensavg{\bm{x}}_{\text{2C}, i} &= \mathbf{F}_i \ensavg{\bm{x}}_{\text{2C}, i-1} + \bm{B}_i. \label{eq:2c_mean_state}
-\end{align}
-Similarly, we write the mean measurement as 
-\begin{align}
-  \ensavg{\bm{y}}_{\text{2C}, i} 
-  &= \mathbf{H}_i \ensavg{\bm{x}}_{\text{2C}, i} \\
-  &= \mathbf{H}_i \mathbf{F}_i \ensavg{\bm{x}}_{\text{2C}, i-1} + \mathbf{H}_i \bm{B}_i \,. \label{eq:2c_mean_measurement}
-\end{align}
-and associated residual as \(\delta\bm{y}_i = \bm{y}_i - \ensavg{\bm{y}}_{\text{2C}, i}\).\footnote{
-  This generalizes the two-epoch example in Appendix~\ref{subsec:toy_2epoch}, which has the likelihood calculated by \(\bm{y}^{\T} \mathbf{C}_{\SSM}^{-1} \bm{y}\).
-  In general, the likelihood reads \((\bm{y} - \ensavg{\bm{y}}_{\rm 2C})^{\T} \mathbf{C}_{\SSM}^{-1} (\bm{y} - \ensavg{\bm{y}}_{\rm 2C}) = \delta\bm{y}^{\T} \mathbf{C}_{\SSM}^{-1} \delta\bm{y}\).
-}
-% In the case of pulsar timing and two-component neutron-star models, \(\hat{\bm{x}}_{i, \rm ref}\) could be the best-fit rotational phase \(\phi(t)\) and angular velocity \(\Omega(t)\) of the standard pulsar timing model.
-With these definitions, \(\delta\bm{x}_i\) evolves according to
-\begin{align}
-  \delta\bm{x}_i &= \mathbf{F}_i \delta\bm{x}_{i-1} + \bm{w}_i, \label{eq:residual_evolution_x} \\
-  \delta\bm{y}_i &= \mathbf{H}_i \delta\bm{x}_i + \bm{n}_i.
-  \label{eq:residual_evolution_y}
-\end{align}
-The deterministic forcing \(\mathbf{B}_i\) disappears in Eq.~\eqref{eq:residual_evolution_x}!
-This means that our two-epoch example in Appendix~\ref{subsec:toy_2epoch} can be generalized to multiple epochs.
-
-% \subsubsection{Which covariance is which?\label{subsubsec:which_covariance}}
-
-To separate between the state estimate/covariance conditioned on the observations and the unconditional state estimate/covariance, we shall use barred symbols to denote the latter.
-Table~\ref{tab:covariances} collects the definitions of the various covariances in the state-space model (SSM) and their conditioning status.
-
-\begin{table}[ht]
-\caption{\label{tab:covariances}Meaning of covariances in the state-space model (SSM).}
-\begin{ruledtabular}
-\setlength{\extrarowheight}{2pt}
-\begin{tabular}{lll}
-Symbol & Definition & Condition on?\\
-\hline
-\((\mathbf{C}_{\SSM})_{ij}\) & \(\ensavg{\bm{y}_i \bm{y}_j^{\T}}\) & unconditional \\
-\(\bar{\mathbf{P}}_{ij}\) & \(\ensavg{\bm{x}_i \bm{x}_j^{\T}}\) & unconditional \\
-\(\mathbf{P}_{i|i-1}\) & \(\ensavg{\hat{\bm{x}}_{i|i-1} \hat{\bm{x}}_{i|i-1}}^{\T}\) & \(\ensavg{\bm{n}_{1:i-1} \bm{n}_{1:i-1}^{\T}}\) \\
-\(\mathbf{S}_i\) & \(\ensavg{\bm{v}_i \bm{v}_i^{\T}}\) & \(\ensavg{\bm{n}_{i} \bm{n}_{i}^{\T}}\) \text{and} \(\mathbf{P}_{i|i-1}\) \\
-\end{tabular}
-\end{ruledtabular}
-\end{table}
-
-% \subsubsection{Decomposition\label{subsubsec:decomposition}}
-We start from \(\delta\bm{x}_0 \sim \mathcal{N}(0, \bar{\mathbf{P}}_{00})\).
-Without conditioning on \(\bm{y}_i\), we propagate according to Eq.~\eqref{eq:kf_predict_cov} and obtain
-\begin{align}
-  \bar{\mathbf{P}}_{ii} 
-  =& \prod_{k=1}^{i} \mathbf{F}_k \bar{\mathbf{P}}_{00} \left(\prod_{k=1}^{i} \mathbf{F}_k\right)^{\T} \nonumber \\
-  &+ \sum_{j=1}^{i} \left( \prod_{k=j+1}^{i} \mathbf{F}_k \right) \mathbf{Q}_j \left( \prod_{k=j+1}^{i} \mathbf{F}_k^{\T} \right),
-  \label{eq:unconditional_cov}
-\end{align}
-and
-\begin{align}
-  \bar{\mathbf{P}}_{ij} &= \mathbf{F}_i \mathbf{F}_{i-1} \cdots \mathbf{F}_{j+1} \bar{\mathbf{P}}_{jj} \\
-  &= \prod_{k=j+1}^{i} \mathbf{F}_k \bar{\mathbf{P}}_{jj}
-  \label{eq:unconditional_state_cross_cov}
-\end{align}
-for \(i > j\).
-We also have \(\bar{\mathbf{P}}_{ji} = \bar{\mathbf{P}}_{ij}^{\T}\).
-Including the measurement model, we have
-\begin{align}
-  (\mathbf{C}_{\SSM})_{ij}
-  &= \mathbf{H}_i \bar{\mathbf{P}}_{ij} \mathbf{H}_j^{\T} + \delta_{ij} \mathbf{R}_i.
-  \label{eq:general_C_SSM}
-\end{align}
-
-\begin{clarification}{Direct decomposition with multivariate Gaussian}
-We write the innovations in a more compact form as
-  \begin{align}
-  \begin{pmatrix}
-    % \bm{z}_1\\\bm{z}_2\\\vdots\\\bm{z}_n
-    \bm{z}_{<n}\\\bm{z}_n
-  \end{pmatrix}
-  &= \mathbf{L} \begin{pmatrix}
-    % \delta\bm{y}_1\\\delta\bm{y}_2\\\vdots\\\delta\bm{y}_n
-    \delta\bm{y}_{<n}\\\delta\bm{y}_n
-  \end{pmatrix},
-\end{align}
-where we denote \(\bm{z}_{<n}^{\T} = (\bm{z}_1^{\T}, \ldots, \bm{z}_{n-1}^{\T})\), \(\delta\bm{y}_{<n}^{\T} = (\delta\bm{y}_1^{\T}, \ldots, \delta\bm{y}_{n-1}^{\T})\).
-Following from the LDU decomposition and the Schur complement\footnote{See \url{https://en.wikipedia.org/wiki/Schur_complement}.}, we have
-\begin{align}
-  \mathbf{L}
-  &= \begin{pmatrix}
-    \mathbf{I} & 0\\
-    -(\mathbf{C}_{\SSM})_{<n,n}(\mathbf{C}_{\SSM}^{-1})_{<n,<n} & \mathbf{I} \,,
-  \end{pmatrix}
-  \label{eq:general_innovation_transform_GP}
-\end{align}
-and
-\begin{align}
-  \mathbf{S}_i &= (\mathbf{C}_{\SSM})_{ii} - (\mathbf{C}_{\SSM})_{i,<i} (\mathbf{C}_{\SSM}^{-1})_{<i,<i} (\mathbf{C}_{\SSM})_{<i,i},
-  \label{eq:general_innovation_cov}
-\end{align}
-with \((\mathbf{C}_{\SSM})_{<n,n} = \ensavg{\delta \bm{y}_{<n} \delta \bm{y}_n^{\T}}\) and \((\mathbf{C}_{\SSM})_{<n,<n} = \ensavg{\delta \bm{y}_{<n} \delta \bm{y}_{<n}^{\T}}\).
-\end{clarification}
-
-On the other hand, the KF constructs the innovation \(\bm{z}_i = \delta\bm{y}_i - \mathbf{H}_i \delta\bm{x}_{i|i-1}\), which we know from our two-epoch example in Appendix~\ref{subsec:toy_2epoch} that can be expressed using a lower-triangular matrix \(\mathbf{L}_{\rm KF}\) as
-\begin{align}
-  \begin{pmatrix}
-    \bm{z}_1\\\bm{z}_2\\\vdots\\\bm{z}_n
-  \end{pmatrix}
-  &= \mathbf{L}_{\rm KF} \begin{pmatrix}
-    \delta\bm{y}_1\\\delta\bm{y}_2\\\vdots\\\delta\bm{y}_n
-  \end{pmatrix},
-\end{align}
-with
-\begin{align}
-  \mathbf{L}_{\text{KF},ij} = \begin{cases}
-    -\mathbf{H}_i \mathbf{F}_i \mathcal{T}_{i-1} \cdots \mathcal{T}_{j+1} \mathbf{K}_j, & i > j,\\
-    \mathbf{I}, & i = j,\\
-    0, & i < j.
-  \end{cases}
-  \label{eq:general_innovation_transform_KF}
-\end{align}
-In Eq.~\eqref{eq:general_innovation_transform_KF}, we define \(\mathbf{\mathcal{T}}_{i} = (\mathbf{I} - \mathbf{K}_i \mathbf{H}_i)\mathbf{F}_i\).
-
-We could further normalize \(\bm{z}_i\) by \(\mathbf{S}_i^{-1/2} = \chol(\mathbf{S}_i)^{-1}\) to obtain
-\begin{align}
-  \bm{z'}_i 
-  &= \mathbf{S}_i^{-1/2} \bm{z}_i, \\
-  &= \mathbf{W}_{\rm KF} \delta\bm{y}_i,
-\end{align}
-and
-\begin{align}
-  \mathbf{W}_{\rm KF} \mathbf{C}_{\SSM} \mathbf{W}_{\rm KF}^{\T} = \mathbf{I},
-\end{align}
-with \(\mathbf{W}_{\rm KF} = \text{diag}(\mathbf{S}_1^{-1/2}, \ldots, \mathbf{S}_n^{-1/2}) \mathbf{L}_{\rm KF}\).
-The whitening matrix \(\mathbf{W}_{\rm KF}\) transforms \(\delta\bm{y}\) into whitened innovations \(\bm{z'}_{\rm KF}\).
-
-
-\subsection{Recursive matrix whitening\label{subsec:recursive_whitening}}
-Let us now include the red noises \(\mathsf{F}\bm{a}\) into consideration, writing
-\begin{align}
-  \delta\bm{y}_i^{(a)} &= \delta\bm{y}_i^{(\rm 2C)} + \mathsf{F}_i \bm{a}.
-  \label{eq:delta_y^a}
-\end{align}
-Suppose we run KF twice, once with data \(\delta\bm{y}_i^{(a)}\) and once with data \(\delta\bm{y}_i^{(\rm 2C)} = (\delta \bm{t}_{\rm 2C})_i\) in Eq.~\eqref{eq:delta_t_2c}, using the same Kalman matrices \(\mathbf{F}_i, \mathbf{H}_i, \mathbf{K}_i\) and \(\mathbf{S}_i\) of the two-component model.
-We denote the corresponding quantities with superscripts \((a)\) and \((\rm 2C)\) respectively, and define
-\begin{align}
-  \Delta \bm{x}_{i|i-1} &= \bm{x}_{i|i-1}^{(a)} - \bm{x}_{i|i-1}^{(\rm 2C)} \\
-  \Delta \bm{x}_{i|i} &= \bm{x}_{i|i}^{(a)} - \bm{x}_{i|i}^{(\rm 2C)} \\
-  \Delta \bm{z}_i &= \bm{z}_i^{(a)} - \bm{z}_i^{(\rm 2C)} , \\
-  \Delta \bm{z'}_i &= \bm{z}^{\prime(a)}_i - \bm{z}^{\prime(\rm 2C)}_i .
-\end{align}
-Propagating with KF steps, we have
-\begin{align}
-  \Delta \bm{x}_{i|i-1} &= \mathbf{F}_i \Delta \bm{x}_{i-1|i-1} ,\label{eq:delta_xa_pred}\\
-  \Delta \bm{z}_i &= \mathsf{F}_i \bm{a} - \mathbf{H}_i \Delta \bm{x}_{i|i-1} ,\label{eq:delta_za}\\
-  \Delta \bm{x}_{i|i} &= \Delta \bm{x}_{i|i-1} + \mathbf{K}_i \Delta \bm{z}_i ,\label{eq:delta_xa_update}\\
-  \Delta \bm{z'}_i &= \mathbf{S}_i^{-1/2} \Delta \bm{z}_i \label{eq:delta_zprime_a}.
-\end{align}
-On the other hand, running KF is equivalent to applying the whitening matrix \(\mathbf{W}_{\rm KF}\) to the data, so we have
-\begin{align}
-  \Delta \bm{z'} &= \mathbf{W}_{\rm KF} (\delta\bm{y}^{(a)} - \delta\bm{y}^{(\rm 2C)}) \\
-  &= \mathbf{W}_{\rm KF} \mathsf{F} \bm{a} .
-\end{align}
-To factor out the red-noise amplitude \(\bm{a}\), we define \(\mathbf{X}_i\) such that 
-\begin{align}
-  \Delta \bm{x}_{i|i} &= \mathbf{X}_i \bm{a} .
-\end{align}
-Hence, denoting \(\Delta \bm{x}_{i|i-1} = \mathbf{X}_{i|i-1} \bm{a}\) and \(\Delta \bm{z}_i = \mathbf{\Delta}_i \bm{a}\), Eqs.~\eqref{eq:delta_xa_pred}--\eqref{eq:delta_zprime_a} are written as
-\begin{align}
-  \mathbf{X}_{i|i-1} &= \mathbf{F}_i \mathbf{X}_{i-1} ,\label{eq:X_pred}\\
-  \mathbf{\Delta}_i &= \mathsf{F}_i - \mathbf{H}_i \mathbf{X}_{i|i-1} ,\label{eq:Delta_i}\\
-  \mathbf{X}_i &= \mathbf{X}_{i|i-1} + \mathbf{K}_i \mathbf{\Delta}_i ,\label{eq:X_update}\\
-  (\mathbf{W}_{\rm KF} \mathsf{F})_i &= \mathbf{S}_i^{-1/2} \mathbf{\Delta}_i \label{eq:WF_in_Delta}.
-\end{align}
-We do not need to know the explicit form of \(\mathbf{X}_i\) as it is data-dependent, but Eqs~\eqref{eq:X_pred}--\eqref{eq:WF_in_Delta} provide a recursive way to compute it, knowing \(\mathbf{X}_0 = 0\) because \(\Delta \bm{x}_{0} = 0\) before any observations.
-\todo{Verify numerically!}
-The procedure can be applied recursively to any linear superposition in Eq.~\eqref{eq:delta_y^a}. \todo{Also verify for multiple linear superposition, e.g.\ \(\delta\bm{y}^{(a\beta)} = \delta\bm{y}^{(\rm 2C)} + \mathsf{F} \bm{a} + \mathbf{M}\delta\bm{\beta}\).}
-
-
-\section{Two-component model specifics\label{sec:2C_model_specifics}}
+\subsection{Two-component model specifics\label{app-subsec:2C_model_specifics}}
 \paragraph*{Recap:}
 The two-component model comprises a solid crust (labelled by the subscript `c') and a superfluid core (labelled by the subscript `s'), which rotate uniformly with angular velocities \(\Omega_{\rm c}\) and \(\Omega_{\rm s} > \Omega_{\rm c}\) respectively.
 The equations of motion for the crust and superfluid take the form
 \begin{align}
-    I_{\rm c} \frac{\mathrm{d}\Omega_{\rm c}}{\mathrm{d}t}
-    &= -\frac{I_{\rm c}}{\tau_{\rm c}} (\Omega_{\rm c} - \Omega_{\rm s}) + N_{\rm c} + \xi_{\rm c}(t) 
+    x_{\rm c} \frac{\mathrm{d}\Omega_{\rm c}}{\mathrm{d}t}
+    &= -\frac{x_{\rm c}}{\tau_{\rm c}} (\Omega_{\rm c} - \Omega_{\rm s}) + \frac{N_{\rm c}}{I_{\rm tot}} + \xi_{\rm c}(t)
     \label{eq:EOM_c}
     \\
-    I_{\rm s} \frac{\mathrm{d}\Omega_{\rm s}}{\mathrm{d}t}
-    &= -\frac{I_{\rm s}}{\tau_{\rm s}} (\Omega_{\rm s} - \Omega_{\rm c}) + N_{\rm s} + \xi_{\rm s}(t) ,
+    x_{\rm s} \frac{\mathrm{d}\Omega_{\rm s}}{\mathrm{d}t}
+    &= -\frac{x_{\rm s}}{\tau_{\rm s}} (\Omega_{\rm s} - \Omega_{\rm c}) + \frac{N_{\rm s}}{I_{\rm tot}} + \xi_{\rm s}(t) ,
     \label{eq:EOM_s}
 \end{align}
-where \(I_{\rm c}\) and \(I_{\rm s}\) denote effective moments of inertia, \(\tau_{\rm c}\) and \(\tau_{\rm s}\) are coupling time-scales related to friction coefficients, and \(N_{\rm c}\) and \(N_{\rm s}\) are deterministic external (e.g.\ electromagnetic) torques.
-The stochastic torques \(\xi_{\rm c}(t)\) and \(\xi_{\rm s}(t)\) are modelled as white noise processes with zero means, \(\ensavg{\xi_{\rm c,s}(t)} = 0\), and variances $\sigma_{\rm c}^2$ and $\sigma_{\rm s}^2$ respectively, satisfying
+where \(x_{\rm c}\) and \(x_{\rm s}\) are the fractional moments of inertia, \(\tau_{\rm c}\) and \(\tau_{\rm s}\) are coupling time-scales related to friction coefficients, \(N_{\rm c}\) and \(N_{\rm s}\) are deterministic external (e.g.\ electromagnetic) torques, and the total moment of inertia is given by \(I_{\rm tot} = I_{\rm c} + I_{\rm s}\).
+For \(\xi_{\rm c}(t)\) and \(\xi_{\rm s}(t)\), the stochastic torques divided by \(I_{\rm tot}\), \(\xi_{\rm c}(t)\) and \(\xi_{\rm s}(t)\) are modelled as white noise processes with zero means, \(\ensavg{\xi_{\rm c,s}(t)} = 0\), and variances $\sigma_{\rm c}^2$ and $\sigma_{\rm s}^2$ respectively, satisfying
 \begin{align}
-    \ensavg{\xi_{\rm c}(t) \xi_{\rm c}(t')} &= \sigma_{\rm c}^2 \delta(t-t') 
+    \ensavg{\xi_{\rm c}(t) \xi_{\rm c}(t')} &= \sigma_{\rm c}^2 \delta(t-t')
     \label{eq:xi_c_autocorr} \\
     \ensavg{\xi_{\rm s}(t) \xi_{\rm s}(t')} &= \sigma_{\rm s}^2 \delta(t-t') .
     \label{eq:xi_s_autocorr}
 \end{align}
 No cross-correlation between \(\xi_{\rm c}(t)\) and \(\xi_{\rm s}(t)\) is assumed as a first pass, i.e. \(\ensavg{\xi_{\rm c}(t) \xi_{\rm s}(t')} = 0\).
-For notation convenience, we define \(I_{\rm tot} = I_{\rm c} + I_{\rm s}, x_{\rm c} = I_{\rm c} / I_{\rm tot} = \tau_{\rm c} / (\tau_{\rm c} + \tau_{\rm s})\), and \(Q_{\rm s,c} = \sigma_{\rm s,c}^2 / I_{\rm tot}^2\).
 The effective coupling timescale \(\tau\) of the two-component system is given by
 \begin{align}
     \tau = \left(\frac{1}{\tau_{\rm c}} + \frac{1}{\tau_{\rm s}}\right)^{-1} .
@@ -817,7 +654,7 @@ Augmenting the state vector to include the rotational phase \(\phi_{\rm c}\), we
         0 & x_{\rm c}/\tau & -x_{\rm c}/\tau
     \end{pmatrix} ,
     \\
-    \mathbf{D} &= \begin{pmatrix}
+    \mathbf{\Upsilon} &= \begin{pmatrix}
         0 & 0 & 0 \\
         0 & x_{\rm c}^{-1} & 0 \\
         0 & 0 & x_{\rm s}^{-1}
@@ -825,19 +662,19 @@ Augmenting the state vector to include the rotational phase \(\phi_{\rm c}\), we
     \\
     \mathbf{E} &= \begin{pmatrix}
         0 & 0 & 0 \\
-        0 & Q_{\rm c} & 0 \\
-        0 & 0 & Q_{\rm s}
+        0 & \sigma_{\rm c}^2 & 0 \\
+        0 & 0 & \sigma_{\rm s}^2
     \end{pmatrix} .
 \end{align}
 
-For \(\bm{y}_i = \bm{t}_{i}\), the \(\mathbf{H}_i\) matrix is given, to first order approximation, by
+For \(\bm{y}_i = \delta\bm{t}_{{\rm 2C}, i}\), the \(\mathbf{H}_i\) matrix is given, to first order approximation, by
 \begin{align}
     \mathbf{H}_i = \begin{pmatrix}
-        1 / \Omega_{\rm c, t2} & 0 & 0
+        1 / \hat{\Omega}_{\rm ref} & 0 & 0
     \end{pmatrix} .
 \end{align}
-Here, \(\Omega_{\rm c, t2}\) is the best-fit value of \(\Omega_{\rm c}\) from the deterministic timing model.
-Other matrices \(\mathbf{F}_i, \mathbf{B}_i\), and \(\mathbf{Q}_i\) follow \citep{MeyersEtAl2021,ONeillEtAl2024}
+Here, \(\hat{\Omega}_{\rm ref}\) is the reference (best-fit) value of \(\Omega_{\rm c}\) from the deterministic timing model.
+Other matrices \(\mathbf{F}_i, \bm{B}_i\), and \(\mathbf{Q}_i\) follow \citep{MeyersEtAl2021,ONeillEtAl2024}
 \begin{align}
     \mathbf{F}_i &= \begin{pmatrix}
         1 & \tau\left[x_{\rm c} u + x_{\rm s}(1 - e^{-u})\right] & \tau x_{\rm s} \left[u - (1 - e^{-u})\right] \\
@@ -939,9 +776,44 @@ Other matrices \(\mathbf{F}_i, \mathbf{B}_i\), and \(\mathbf{Q}_i\) follow \cite
 %     K_{11} &= u .
 % \end{align}
 
-It is not difficult to verify that \(\mathbf{F}(\Delta t_i + \Delta t_{i-1}) = \mathbf{F}(\Delta t_i) \mathbf{F}(\Delta t_{i-1})\), and \(\mathbf{B}(\Delta t_i + \Delta t_{i-1}) = \mathbf{F}(\Delta t_i) \mathbf{B}(\Delta t_{i-1}) + \mathbf{B}(\Delta t_i)\).
+The steady-state spin-down rate \(\ensavg{\dot{\Omega}_{\rm c}}\) and the steady-state lag \(\ensavg{\Omega_{\rm c} - \Omega_{\rm s}}\) are given by \(\ensavg{\dot{\Omega}_{\rm c}} = (N_{\rm c} + N_{\rm s}) / I_{\rm tot}\) and \(\ensavg{\Omega_{\rm c} - \Omega_{\rm s}} = \tau (N_{\rm c} x_{\rm c}^{-1} - N_{\rm s} x_{\rm s}^{-1}) / I_{\rm tot}\).
 
-\subsection{One-component deterministic model specifics\label{subsec:1C_model_specifics}}
+It is not difficult to verify that \(\mathbf{F}(\Delta t_i + \Delta t_{i-1}) = \mathbf{F}(\Delta t_i) \mathbf{F}(\Delta t_{i-1})\), and \(\bm{B}(\Delta t_i + \Delta t_{i-1}) = \mathbf{F}(\Delta t_i) \bm{B}(\Delta t_{i-1}) + \bm{B}(\Delta t_i)\).
+
+
+\subsection{Priors and Kalman filter initialization\label{app-subsec:priors_and_KF_initialization}}
+In this appendix, we ignore other sources of noise and let the residual observation vector be \(\bm{r} = \mathbf{M}_{\rm ns} \delta\bm{\beta}_{\rm ns} + \mathbf{H} \bm{\chi} + \bm{n}\), with \(\bm{\chi}_i = \bm{x}_i - \ensavg{\bm{x}}_{\text{2C}, i}\) defined in Appendix~\ref{app-subsec:general_decomposition},
+\begin{align}
+  \mathbf{M}_{{\rm ns}, i} &= \frac{1}{\hat{\Omega}_{\rm ref}} \begin{bmatrix}
+    1 & \Delta t_i & \frac{1}{2} (\Delta t_i)^2 & \tau x_{\rm s} \left(e^{-\Delta t_i / \tau} - 1 + \frac{\Delta t_i}{\tau}\right)
+  \end{bmatrix},
+\end{align}
+and
+\begin{align}
+  \delta \bm{\beta}_{\rm ns}^{\T} &= \begin{pmatrix}
+    \delta \phi_{\rm c,0} & \delta \Omega_{\rm c,0} & \delta \dot{\Omega}_{\rm c} & \delta\text{lag}_0
+  \end{pmatrix}.
+\end{align}
+For implementation purposes, it is easier to separate \(\mathbf{M}_{\rm ns}\) and \(\delta \bm{\beta}_{\rm ns}\) into \((\mathbf{M}_{\rm 1C}, \mathbf{M}_{\rm 2C})\) and \((\delta \bm{\beta}_{\rm 1C}, \delta \bm{\beta}_{\rm 2C})\), where the subscript 2C refers to two-component model specific parameters, which are the last column of \(\mathbf{M}_{\rm ns}\) and the last element of \(\delta \bm{\beta}_{\rm ns}\).
+
+By convention, the prior for \(\delta \bm{\beta}_{\rm 1C}\) is an improper uniform prior as it does not depend on two-component model parameters.
+
+The parameter \(\delta \bm{\beta}_{\rm 2C} = \delta \text{lag}_0\) is the deviation of the initial lag from the lag at equilibrium.
+Assuming the neutron star follows a realization of the stationary stochastic process described by Eqs.~\eqref{eq:EOM_c} and \eqref{eq:EOM_s} without glitching, a reasonable prior for \(\delta \text{lag}_0 = \ensavg{\Omega_{\rm c} - \Omega_{\rm s}} - (\Omega_{\rm c,0} - \Omega_{\rm s,0})\) is a zero-mean Gaussian prior with variance
+\begin{align}
+  \sigma_{\rm lag}^2 = \frac{\tau}{2} \left(\frac{\sigma_{\rm c}^2}{x_{\rm c}^2} + \frac{\sigma_{\rm s}^2}{x_{\rm s}^2}\right),
+\end{align}
+which is determined from the equation of motion of \(\delta\text{lag} = \ensavg{\Omega_{\rm c} - \Omega_{\rm s}} - (\Omega_{\rm c} - \Omega_{\rm s})\) given by
+\begin{align}
+  \frac{\mathrm{d}}{\mathrm{d}t} \delta\text{lag} = -\frac{\delta\text{lag}}{\tau} + \frac{\xi_{\rm c}(t)}{x_{\rm c}} - \frac{\xi_{\rm s}(t)}{x_{\rm s}} .
+\end{align}
+
+
+By definition, we have \(\ensavg{\bm{\chi}_0} = 0\). We set \(\mathbf{P}_{0|0}= \ensavg{\bm{\chi}_0 \bm{\chi}_0^{\T}} = 0\) for the initial (residual) state covariance matrix, given the initial mean state \(\ensavg{\bm{x}}_{\text{2C}, 0}\).
+The uncertainty in the initial state \(\bm{x}_0\) (not \(\bm{\chi}_0\)) is absorbed into \(\delta \bm{\beta}_{\rm ns}\) and its prior.
+
+
+\subsection{One-component deterministic model specifics\label{app-subsec:1C_model_specifics}}
 It is straightforward to represent the one-component deterministic model in the state-space form, with the same state vector \(\bm{x}\), and the following matrices:
 \begin{align}
     \mathbf{F}_i &= \begin{pmatrix}
@@ -958,6 +830,256 @@ It is straightforward to represent the one-component deterministic model in the 
 \end{align}
 The third row of \(\mathbf{F}_i\) and \(\bm{B}_i\) is redundant, but we keep it for notational consistency with the two-component model.
 The third row of \(\bm{B}_i\) is set to \(\Delta t_i\) deliberately to ensure \(\Omega_{\rm s}\) rotates at the same rate as \(\Omega_{\rm c}\) in the one-component model, i.e. \(\Omega_{\rm s} = \Omega_{\rm c}\).
+
+
+% \section{Kalman filter with intra-epoch state propagation\label{sec:KF_intra_epoch}}
+
+\section{Lower triangular factorization through the Kalman filter\label{app:L_decomposition_KF}}
+
+\subsection{A two-epoch scalar example\label{app-subsec:toy_2epoch}}
+
+Consider the following 1D Markov process with two epochs
+\begin{align}
+  y_1 &= x_1 + n_1, \label{eq:toy_model_eq1}\\
+  x_2 &= a_2 x_1 + w_2, \label{eq:toy_model_eq2} \\
+  y_2 &= x_2 + n_2, \label{eq:toy_model_eq3}
+\end{align}
+where \(n_{1,2}\) and \(w_{2}\) satisfy \(n_{1,2} \sim \mathcal{N}(0,R_{1,2})\), \(w_2 \sim \mathcal{N}(0,Q_2)\) and are mutually independent.
+In this example, \(x_1\) is the initial state.\footnote{
+  In Eqs.~\eqref{eq:toy_model_eq1}--\eqref{eq:toy_model_eq3}, we do not have a deterministic forcing term \(\bm{B}_i\), we will address this in Appendix~\ref{app-subsec:general_decomposition}.
+}
+For an Ornstein-Uhlenbeck process, we would have \(a_2 = e^{-(t_2-t_1)/\tau}\) and \(Q_2 = \ldots\) for a mean-reverting timescale \(\tau\).
+
+Suppose, before any observations, the state $x_1$ has a prior distribution \(x_1 \sim \mathcal{N}(0, V_1)\).\footnote{Though in practice, I personally sample the initial state from a uniform distribution}
+Marginalizing over the initial state \(x_1\) and the latent state \(x_2\) gives the joint distribution of \(\bm{y} = (y_1, y_2)\) with a two-epoch covariance \(\mathbf{C}_{\SSM}\) satisfying
+\begin{equation}
+  \mathbf{C}_{\SSM} =
+  \begin{pmatrix}
+    V_1 + R_1 & a_2 V_1 \\
+    a_2 V_1 & a_2^2 V_1 + Q_2 + R_2
+  \end{pmatrix}\,.
+  \label{eq:toy_joint_cov_matrix}
+\end{equation}
+For notational convenience, we define \(C_{11} = V_1 + R_1\), \(C_{12} = C_{21} = a_2 V_1\), and \(C_{22} = a_2^2 V_1 + Q_2 + R_2\).
+
+Following Eqs.~\eqref{eq:kf_predict_x}--\eqref{eq:kf_update_cov}, after the first KF update, we have
+\begin{align}
+  S_1 &= P_{1|0} + R_1 = C_{11}, \label{eq:toy_S1} \\
+  K_1 &= \frac{P_{1|0}}{S_1} = \frac{V_1}{S_1}, \label{eq:toy_K1} \\
+  P_{1|1} &= P_{1|0} - K_1 S_1 K_1^{\T} = V_1 - \frac{V_1^2}{S_1},
+  \label{eq:toy_P11}
+\end{align}
+where we have used \(P_{1|0} = V_1\).
+After the second KF prediction, we have
+\begin{align}
+  z_2 &= y_2 - a_2 \hat{x}_{1|1} = y_2 - \frac{C_{21}}{C_{11}} y_1, \label{eq:toy_v2} \\
+  P_{2|1} &= a_2^2 P_{1|1} + Q_2, \label{eq:toy_P21} \\
+  S_2 &= P_{2|1} + R_2 = C_{22} - C_{21} C_{11}^{-1} C_{12}. \label{eq:toy_S2}
+\end{align}
+The measurement value \(y_1\) appears in \(v_2\), but not in \(S_2\).
+% It is evident from Eq.~\eqref{eq:toy_S2} that \(S_2\) differs from the unconditional variance \(C_{22}\); no surprise intuitively, because \(S_2 = \ensavg{v_2 v_2} \neq \ensavg{y_2 y_2}\) is the conditional variance of \(y_2\) given \(y_1\).
+
+It is by no surprise that the dense GP likelihood does not differ from the sum of KF likelihoods (and it shouldn't!), because one merely factorizes the joint probability \(p(y_1,y_2) = p(y_1) p(y_2 \mid y_1)\) into a product of two conditional probabilities.
+One can verify \(|\mathbf{C}_{\SSM}| = S_1 S_2\) and \((\bm{y} - \ensavg{\bm{y}}_{\rm 2C})^{\T} \mathbf{C}_{\SSM}^{-1} (\bm{y} - \ensavg{\bm{y}}_{\rm 2C}) = z_1^2 / S_1 + z_2^2 / S_2\) with \(z_1 = y_1\), by writing
+\begin{align}
+  \begin{pmatrix}
+    z_1\\z_2
+  \end{pmatrix}
+  &= \begin{pmatrix}
+    1 & 0\\
+    -C_{21}C_{11}^{-1} & 1
+  \end{pmatrix}
+  \begin{pmatrix}
+    y_1\\y_2
+  \end{pmatrix}, \\
+  &= \mathbf{L} \begin{pmatrix}
+    y_1\\y_2
+  \end{pmatrix},
+\end{align}
+and verifying that
+\begin{align}
+  \mathbf{L} \mathbf{C}_{\SSM} \mathbf{L}^{\T} = \blockdiag(\mathbf{S}_1, \mathbf{S}_2) .
+\end{align}
+This is a ``heritage'' of the KF!
+The KF provides a structured (Cholesky/LDU) factorization of the dense \(\mathbf{C}_{\SSM}\) into a product of lower-triangular and diagonal matrices.
+The computational complexity is reduced from \(\mathcal{O}(N_{\rm toas}^3)\) to \(\mathcal{O}(N_{\rm toas} n_{\rm state}^3)\) for a state vector of dimension \(n_{\rm state}\).
+
+\subsection{Beyond 1D two-epoch example: general decomposition\label{app-subsec:general_decomposition}}
+In this section, we will be dealing with the residual state \(\bm{\chi}_i = \bm{x}_i - \ensavg{\bm{x}}_{\text{2C}, i}\), where \(\ensavg{\bm{x}}_{\text{2C}, i}\) evolves according to the mean two-component model deterministically, i.e.\
+\begin{align}
+  \ensavg{\bm{x}}_{\text{2C}, i} &= \mathbf{F}_i \ensavg{\bm{x}}_{\text{2C}, i-1} + \bm{B}_i. \label{eq:2c_mean_state}
+\end{align}
+Similarly, we write the mean measurement as
+\begin{align}
+  \ensavg{\bm{y}}_{\text{2C}, i}
+  &= \mathbf{H}_i \ensavg{\bm{x}}_{\text{2C}, i} \\
+  &= \mathbf{H}_i \mathbf{F}_i \ensavg{\bm{x}}_{\text{2C}, i-1} + \mathbf{H}_i \bm{B}_i \,. \label{eq:2c_mean_measurement}
+\end{align}
+and associated residual as \(\delta\bm{y}_i = \bm{y}_i - \ensavg{\bm{y}}_{\text{2C}, i}\).\footnote{
+  This generalizes the two-epoch example in Appendix~\ref{app-subsec:toy_2epoch}, which has the likelihood calculated by \(\bm{y}^{\T} \mathbf{C}_{\SSM}^{-1} \bm{y}\).
+  In general, the likelihood reads \((\bm{y} - \ensavg{\bm{y}}_{\rm 2C})^{\T} \mathbf{C}_{\SSM}^{-1} (\bm{y} - \ensavg{\bm{y}}_{\rm 2C}) = \delta\bm{y}^{\T} \mathbf{C}_{\SSM}^{-1} \delta\bm{y}\).
+}
+% In the case of pulsar timing and two-component neutron-star models, \(\hat{\bm{x}}_{i, \rm ref}\) could be the best-fit rotational phase \(\phi(t)\) and angular velocity \(\Omega(t)\) of the standard pulsar timing model.
+With these definitions, \(\bm{\chi}_i\) evolves according to
+\begin{align}
+  \bm{\chi}_i &= \mathbf{F}_i \bm{\chi}_{i-1} + \bm{w}_i, \label{eq:residual_evolution_x} \\
+  \delta\bm{y}_i &= \mathbf{H}_i \bm{\chi}_i + \bm{n}_i.
+  \label{eq:residual_evolution_y}
+\end{align}
+The deterministic forcing \(\mathbf{B}_i\) disappears in Eq.~\eqref{eq:residual_evolution_x}!
+This means that our two-epoch example in Appendix~\ref{app-subsec:toy_2epoch} can be generalized to multiple epochs.
+
+% \subsubsection{Which covariance is which?\label{subsubsec:which_covariance}}
+
+To separate between the state estimate/covariance conditioned on the observations and the unconditional state estimate/covariance, we shall use barred symbols to denote the latter.
+Table~\ref{tab:covariances} collects the definitions of the various covariances in the state-space model (SSM) and their conditioning status.
+
+\begin{table}[ht]
+\caption{\label{tab:covariances}Meaning of covariances in the state-space model (SSM).}
+\begin{ruledtabular}
+\setlength{\extrarowheight}{2pt}
+\begin{tabular}{lll}
+Symbol & Definition & Condition on?\\
+\hline
+\((\mathbf{C}_{\SSM})_{ij}\) & \(\ensavg{\bm{y}_i \bm{y}_j^{\T}}\) & unconditional \\
+\(\bar{\mathbf{P}}_{ij}\) & \(\ensavg{\bm{x}_i \bm{x}_j^{\T}}\) & unconditional \\
+\(\mathbf{P}_{i|i-1}\) & \(\ensavg{\hat{\bm{x}}_{i|i-1} \hat{\bm{x}}_{i|i-1}}^{\T}\) & \(\ensavg{\bm{n}_{1:i-1} \bm{n}_{1:i-1}^{\T}}\) \\
+\(\mathbf{S}_i\) & \(\ensavg{\bm{v}_i \bm{v}_i^{\T}}\) & \(\ensavg{\bm{n}_{i} \bm{n}_{i}^{\T}}\) \text{and} \(\mathbf{P}_{i|i-1}\) \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+% \subsubsection{Decomposition\label{subsubsec:decomposition}}
+We start from \(\bm{\chi}_0 \sim \mathcal{N}(0, \bar{\mathbf{P}}_{00})\).
+Without conditioning on \(\bm{y}_i\), we propagate according to Eq.~\eqref{eq:kf_predict_cov} and obtain
+\begin{align}
+  \bar{\mathbf{P}}_{ii}
+  =& \left(\prod_{k=1}^{i} \mathbf{F}_k\right) \bar{\mathbf{P}}_{00} \left(\prod_{k=1}^{i} \mathbf{F}_k\right)^{\T} \nonumber \\
+  &+ \sum_{j=1}^{i} \left( \prod_{k=j+1}^{i} \mathbf{F}_k \right) \mathbf{Q}_j \left( \prod_{k=j+1}^{i} \mathbf{F}_k \right)^{\T},
+  \label{eq:unconditional_cov}
+\end{align}
+and
+\begin{align}
+  \bar{\mathbf{P}}_{ij} &= \mathbf{F}_i \mathbf{F}_{i-1} \cdots \mathbf{F}_{j+1} \bar{\mathbf{P}}_{jj} \\
+  &= \prod_{k=j+1}^{i} \mathbf{F}_k \bar{\mathbf{P}}_{jj}
+  \label{eq:unconditional_state_cross_cov}
+\end{align}
+for \(i > j\).
+We also have \(\bar{\mathbf{P}}_{ji} = \bar{\mathbf{P}}_{ij}^{\T}\).
+% In practice, we do not need to explicitly compute \(\prod_{k=j+1}^{i} \mathbf{F}_k\)...
+Including the measurement model, we have
+\begin{align}
+  (\mathbf{C}_{\SSM})_{ij}
+  &= \mathbf{H}_i \bar{\mathbf{P}}_{ij} \mathbf{H}_j^{\T} + \delta_{ij} \mathbf{R}_i.
+  \label{eq:general_C_SSM}
+\end{align}
+
+\begin{clarification}{Direct decomposition with multivariate Gaussian}
+We write the innovations in a more compact form as
+  \begin{align}
+  \begin{pmatrix}
+    % \bm{z}_1\\\bm{z}_2\\\vdots\\\bm{z}_n
+    \bm{z}_{<n}\\\bm{z}_n
+  \end{pmatrix}
+  &= \mathbf{L} \begin{pmatrix}
+    % \delta\bm{y}_1\\\delta\bm{y}_2\\\vdots\\\delta\bm{y}_n
+    \delta\bm{y}_{<n}\\\delta\bm{y}_n
+  \end{pmatrix},
+\end{align}
+where we denote \(\bm{z}_{<n}^{\T} = (\bm{z}_1^{\T}, \ldots, \bm{z}_{n-1}^{\T})\), \(\delta\bm{y}_{<n}^{\T} = (\delta\bm{y}_1^{\T}, \ldots, \delta\bm{y}_{n-1}^{\T})\).
+Following from the LDU decomposition and the Schur complement\footnote{See \url{https://en.wikipedia.org/wiki/Schur_complement}.}, we have
+\begin{align}
+  \mathbf{L}
+  &= \begin{pmatrix}
+    \mathbf{I} & 0\\
+    -(\mathbf{C}_{\SSM})_{<n,n}(\mathbf{C}_{\SSM}^{-1})_{<n,<n} & \mathbf{I} \,,
+  \end{pmatrix}
+  \label{eq:general_innovation_transform_GP}
+\end{align}
+and
+\begin{align}
+  \mathbf{S}_i &= (\mathbf{C}_{\SSM})_{ii} - (\mathbf{C}_{\SSM})_{i,<i} (\mathbf{C}_{\SSM}^{-1})_{<i,<i} (\mathbf{C}_{\SSM})_{<i,i},
+  \label{eq:general_innovation_cov}
+\end{align}
+with \((\mathbf{C}_{\SSM})_{<n,n} = \ensavg{\delta \bm{y}_{<n} \delta \bm{y}_n^{\T}}\) and \((\mathbf{C}_{\SSM})_{<n,<n} = \ensavg{\delta \bm{y}_{<n} \delta \bm{y}_{<n}^{\T}}\).
+\end{clarification}
+
+On the other hand, the KF constructs the innovation \(\bm{z}_i = \delta\bm{y}_i - \mathbf{H}_i \bm{\chi}_{i|i-1}\), which we know from our two-epoch example in Appendix~\ref{app-subsec:toy_2epoch} that can be expressed using a lower-triangular matrix \(\mathbf{L}_{\rm KF}\) as
+\begin{align}
+  \begin{pmatrix}
+    \bm{z}_1\\\bm{z}_2\\\vdots\\\bm{z}_n
+  \end{pmatrix}
+  &= \mathbf{L}_{\rm KF} \begin{pmatrix}
+    \delta\bm{y}_1\\\delta\bm{y}_2\\\vdots\\\delta\bm{y}_n
+  \end{pmatrix},
+\end{align}
+with
+\begin{align}
+  \mathbf{L}_{\text{KF},ij} = \begin{cases}
+    -\mathbf{H}_i \mathbf{F}_i \mathcal{T}_{i-1} \cdots \mathcal{T}_{j+1} \mathbf{K}_j, & i > j,\\
+    \mathbf{I}, & i = j,\\
+    0, & i < j.
+  \end{cases}
+  \label{eq:general_innovation_transform_KF}
+\end{align}
+In Eq.~\eqref{eq:general_innovation_transform_KF}, we define \(\mathbf{\mathcal{T}}_{i} = (\mathbf{I} - \mathbf{K}_i \mathbf{H}_i)\mathbf{F}_i\).
+
+We could further normalize \(\bm{z}_i\) by \(\mathbf{L}_{\mathbf{S}_i} = \chol(\mathbf{S}_i)\) to obtain
+\begin{align}
+  \widetilde{\bm{z}}_i
+  &= \mathbf{L}_{\mathbf{S}_i}^{-1} \bm{z}_i, \\
+  &= \mathbf{W}_{\rm KF} \delta\bm{y}_i,
+\end{align}
+and
+\begin{align}
+  \mathbf{W}_{\rm KF} \mathbf{C}_{\SSM} \mathbf{W}_{\rm KF}^{\T} = \mathbf{I},
+\end{align}
+with \(\mathbf{W}_{\rm KF} = \text{diag}(\mathbf{S}_1^{-1/2}, \ldots, \mathbf{S}_n^{-1/2}) \mathbf{L}_{\rm KF}\).
+The whitening matrix \(\mathbf{W}_{\rm KF}\) transforms \(\delta\bm{y}\) into whitened innovations \(\widetilde{\bm{z}}_{\rm KF}\).
+
+
+\subsection{Recursive matrix whitening\label{app-subsec:recursive_whitening}}
+Let us now include the red noises \(\mathbf{\Psi}\bm{a}\) into consideration, writing
+\begin{align}
+  \delta\bm{y}_i^{(a)} &= \delta\bm{y}_i^{(\rm 2C)} + \mathbf{\Psi}_i \bm{a}.
+  \label{eq:delta_y^a}
+\end{align}
+Suppose we run KF twice, once with data \(\delta\bm{y}_i^{(a)}\) and once with data \(\delta\bm{y}_i^{(\rm 2C)} = (\delta \bm{t}_{\rm 2C})_i\) in Eq.~\eqref{eq:delta_t_2c}, using the same Kalman matrices \(\mathbf{F}_i, \mathbf{H}_i, \mathbf{K}_i\) and \(\mathbf{S}_i\) of the two-component model.
+We denote the corresponding quantities with superscripts \((a)\) and \((\rm 2C)\) respectively, and define
+\begin{align}
+  \Delta \bm{x}_{i|i-1} &= \bm{x}_{i|i-1}^{(a)} - \bm{x}_{i|i-1}^{(\rm 2C)} \\
+  \Delta \bm{x}_{i|i} &= \bm{x}_{i|i}^{(a)} - \bm{x}_{i|i}^{(\rm 2C)} \\
+  \Delta \bm{z}_i &= \bm{z}_i^{(a)} - \bm{z}_i^{(\rm 2C)} , \\
+  \Delta \widetilde{\bm{z}}_i &= \widetilde{\bm{z}}_i^{(a)} - \widetilde{\bm{z}}_i^{(\rm 2C)} .
+\end{align}
+Propagating with KF steps, we have
+\begin{align}
+  \Delta \bm{x}_{i|i-1} &= \mathbf{F}_i \Delta \bm{x}_{i-1|i-1} ,\label{eq:delta_xa_pred}\\
+  \Delta \bm{z}_i &= \mathbf{\Psi}_i \bm{a} - \mathbf{H}_i \Delta \bm{x}_{i|i-1} ,\label{eq:delta_za}\\
+  \Delta \bm{x}_{i|i} &= \Delta \bm{x}_{i|i-1} + \mathbf{K}_i \Delta \bm{z}_i ,\label{eq:delta_xa_update}\\
+  \Delta \widetilde{\bm{z}}_i &= \mathbf{S}_i^{-1/2} \Delta \bm{z}_i \label{eq:delta_zprime_a}.
+\end{align}
+On the other hand, running KF is equivalent to applying the whitening matrix \(\mathbf{W}_{\rm KF}\) to the data, so we have
+\begin{align}
+  \Delta \widetilde{\bm{z}} &= \mathbf{W}_{\rm KF} (\delta\bm{y}^{(a)} - \delta\bm{y}^{(\rm 2C)}) \\
+  &= \mathbf{W}_{\rm KF} \mathbf{\Psi} \bm{a} .
+\end{align}
+To factor out the red-noise amplitude \(\bm{a}\), we define \(\mathbb{X}_i\) such that
+\begin{align}
+  \Delta \bm{x}_{i|i} &= \mathbb{X}_i \bm{a} .
+\end{align}
+Hence, denoting \(\Delta \bm{x}_{i|i-1} = \mathbb{X}_{i|i-1} \bm{a}\) and \(\Delta \bm{z}_i = \mathbf{\Delta}_i \bm{a}\), Eqs.~\eqref{eq:delta_xa_pred}--\eqref{eq:delta_zprime_a} are written as
+\begin{align}
+  \mathbb{X}_{i|i-1} &= \mathbf{F}_i \mathbb{X}_{i-1|i-1} ,\label{eq:X_pred}\\
+  \mathbf{\Delta}_i &= \mathbf{\Psi}_i - \mathbf{H}_i \mathbb{X}_{i|i-1} ,\label{eq:Delta_i}\\
+  \mathbb{X}_i &= \mathbb{X}_{i|i-1} + \mathbf{K}_i \mathbf{\Delta}_i ,\label{eq:X_update}\\
+  (\mathbf{W}_{\rm KF} \mathbf{\Psi})_i &= \mathbf{S}_i^{-1/2} \mathbf{\Delta}_i \label{eq:WF_in_Delta}.
+\end{align}
+We do not need to know the explicit form of \(\mathbb{X}_i\) as it is data-dependent, but Eqs~\eqref{eq:X_pred}--\eqref{eq:WF_in_Delta} provide a recursive way to compute it, knowing \(\mathbb{X}_0 = 0\) because \(\Delta \bm{x}_{0} = 0\) before any observations.
+\todo{Verify numerically!}
+The procedure can be applied recursively to any number of linear superposition in Eq.~\eqref{eq:delta_y^a}. For example, when \(\delta\bm{y}_i^{(a)} = \delta\bm{y}_i^{(\rm 2C)} + \mathbf{\Psi}_i \bm{a} + \mathbf{M}\delta\bm{\beta}\), we replace \(\mathbf{\Psi}_i\) in Eqs.~\eqref{eq:Delta_i} and \eqref{eq:WF_in_Delta} with \(\mathbf{T}_i = (\mathbf{M}_i, \mathbf{\Psi}_i)\).
+\todo{Also verify for this case numerically!}
+
 
 \clearpage
 \newpage
