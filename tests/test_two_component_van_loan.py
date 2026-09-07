@@ -19,17 +19,13 @@ PARAMS = {
 
 @pytest.mark.parametrize("tau", [0.02, 1234.5, 1.0e8])
 def test_projected_four_state_oracle_agrees_with_production(tau):
-    dts = tau * np.array(
-        [0.0, 1.0e-12, 2.0e-8, 3.0e-3, 0.07, 1.3, 40.0, 8.0e4]
+    dts = tau * np.array([0.0, 1.0e-12, 2.0e-8, 3.0e-3, 0.07, 1.3, 40.0, 8.0e4])
+    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, tau=tau, **PARAMS)
+    F_reference, Q_reference, B_reference = project_four_state_to_observed_three_state(
+        F4, Q4, B4
     )
-    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(
-        dts, tau=tau, **PARAMS
-    )
-    F_reference, Q_reference, B_reference = (
-        project_four_state_to_observed_three_state(F4, Q4, B4)
-    )
-    F_production, Q_production, B_production = (
-        two_component.make_KFmats_FQB_2C_xi3(dts=dts, tau=tau, **PARAMS)
+    F_production, Q_production, B_production = two_component.make_KFmats_FQB_2C_xi3(
+        dts=dts, tau=tau, **PARAMS
     )
 
     assert F4.shape == (dts.size, 4, 4)
@@ -46,12 +42,32 @@ def test_projected_four_state_oracle_agrees_with_production(tau):
     )
 
 
+@pytest.mark.parametrize("p_xic", [0.0, 1.0e-6, 0.61, 1.0 - 1.0e-6, 1.0])
+def test_process_covariance_matches_oracle_near_torque_endpoints(p_xic):
+    _PARAMS = {
+        "tau": 1e8,
+        "ratio": 1.0,
+        "Q_xitot": 1e-24,
+        "lag": 0.0,
+        "omgc_dot": 0.0,
+    }
+    switch = two_component.TAYLOR_THRESHOLD
+    u = np.array(
+        [1.0e-8, 9.9e-6, 1.01e-5, 0.99 * switch, 1.01 * switch, 0.099, 0.1, 0.101]
+    )
+    dts = u * _PARAMS["tau"]
+    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, p_xic=p_xic, **_PARAMS)
+    _, Q_ref, _ = project_four_state_to_observed_three_state(F4, Q4, B4)
+    _, Q_production, _ = two_component.make_KFmats_FQB_2C_xi3(
+        dts=dts, p_xic=p_xic, **_PARAMS
+    )
+    np.testing.assert_allclose(np.asarray(Q_production), Q_ref, rtol=1.0e-8, atol=0.0)
+
+
 def test_reduced_reference_is_exact_projection_of_full_oracle():
     dts = 73.0 * np.array([1.0e-7, 0.03, 2.0, 80.0])
     projected = project_four_state_to_observed_three_state(
-        *make_two_component_fqb_van_loan_four_state(
-            dts, tau=73.0, **PARAMS
-        )
+        *make_two_component_fqb_van_loan_four_state(dts, tau=73.0, **PARAMS)
     )
     reduced = make_two_component_fqb_van_loan(dts, tau=73.0, **PARAMS)
     for direct, expected in zip(reduced, projected):
