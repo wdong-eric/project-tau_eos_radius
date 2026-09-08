@@ -122,6 +122,56 @@ def test_parallel_likelihood_and_states_match_sequential_filter():
     np.testing.assert_allclose(P_parallel, sequential.P_filt)
 
 
+@pytest.mark.parametrize("process_variance", [0.0, 1.0])
+def test_parallel_filter_preserves_small_measurement_variance(process_variance):
+    measurement_variance = 1.0e-18
+    inputs = PreparedKFInputs(
+        y=np.array([[0.0], [2.0e-9]]),
+        H=np.ones((2, 1, 1)),
+        R=np.full((2, 1, 1), measurement_variance),
+        F=np.ones((1, 1, 1)),
+        B=np.zeros((1, 1)),
+        Q=np.full((1, 1, 1), process_variance),
+        x0=np.zeros(1),
+        P0=np.ones((1, 1)),
+        obs_dim_by_epoch=np.ones(2, dtype=np.int32),
+    )
+    kf = KalmanFilterStandard(inputs)
+    sequential = kf.run_skf()
+    x_parallel, P_parallel = kf.run_pkf()
+
+    # Scalar conditioning written without subtracting nearly equal variances.
+    first_variance = measurement_variance / (1.0 + measurement_variance)
+    second_prediction_variance = first_variance + process_variance
+    second_innovation_variance = second_prediction_variance + measurement_variance
+    second_gain = second_prediction_variance / second_innovation_variance
+    expected_mean = np.array([[0.0], [second_gain * 2.0e-9]])
+    expected_covariance = np.array(
+        [[[first_variance]], [[measurement_variance * second_gain]]]
+    )
+    expected_loglike = -0.5 * (
+        2.0 * np.log(2.0 * np.pi)
+        + np.log1p(measurement_variance)
+        + np.log(second_innovation_variance)
+        + (2.0e-9) ** 2 / second_innovation_variance
+    )
+
+    for mean, covariance in (
+        (sequential.x_filt, sequential.P_filt),
+        (x_parallel, P_parallel),
+    ):
+        np.testing.assert_allclose(mean, expected_mean, rtol=1.0e-13, atol=0.0)
+        np.testing.assert_allclose(
+            covariance, expected_covariance, rtol=1.0e-13, atol=0.0
+        )
+    np.testing.assert_allclose(
+        np.sum(sequential.loglike), expected_loglike, rtol=1.0e-13, atol=0.0
+    )
+    np.testing.assert_allclose(
+        kf.get_likelihood(use_pkf=True), expected_loglike, rtol=1.0e-13, atol=0.0
+    )
+
+
 def test_kf_likelihood_is_jax_traceable():
     kf = KalmanFilterStandard(_kf_inputs())
 

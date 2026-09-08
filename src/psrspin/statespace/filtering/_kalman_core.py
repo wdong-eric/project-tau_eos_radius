@@ -1,5 +1,7 @@
 """JAX/x64 numerical primitives for Kalman filtering."""
 
+from typing import TypeAlias
+
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -297,6 +299,13 @@ class JaxKalmanFilterBasics:
         return loglike, x_filt, P_filt, x_pred, P_pred
 
 
+# order: (A, b, C, J, eta)
+AssocOpType: TypeAlias = tuple[MatrixSxS, VectorS, MatrixSxS, MatrixSxS, VectorS]
+AssocOpByEpochType: TypeAlias = tuple[
+    MatrixSxSByEpoch, VectorSByEpoch, MatrixSxSByEpoch, MatrixSxSByEpoch, VectorSByEpoch
+]
+
+
 def first_filtering_element(
     F0: MatrixSxS,
     B0: VectorS,
@@ -306,7 +315,7 @@ def first_filtering_element(
     y0: VectorM,
     x0: VectorS,
     P0: MatrixSxS,
-):
+) -> AssocOpType:
     """Construct the first associative element using prior `(x0, P0)`."""
     x_pred0 = F0 @ x0 + B0
     P_pred0 = F0 @ P0 @ F0.T + Q0
@@ -317,7 +326,7 @@ def first_filtering_element(
 
     A1 = jnp.zeros_like(F0)
     b1 = x_pred0 + K0 @ (y0 - H0 @ x_pred0)
-    C1 = P_pred0 - K0 @ S0 @ K0.T
+    C1 = update_covariance(P_pred0, K0, H0, R0)
     eta1 = F0.T @ H0.T @ jsp.linalg.cho_solve((chol, lower), y0 - H0 @ B0)
     J1 = F0.T @ H0.T @ jsp.linalg.cho_solve((chol, lower), H0 @ F0)
     return A1, b1, C1, J1, eta1
@@ -325,7 +334,7 @@ def first_filtering_element(
 
 def generic_filtering_element(
     F: MatrixSxS, B: VectorS, H: MatrixMxS, Q: MatrixSxS, R: MatrixMxM, y: VectorM
-):
+) -> AssocOpType:
     """Construct an associative element for a non-initial time step."""
     S = H @ Q @ H.T + R
     chol, lower = jsp.linalg.cho_factor(S)
@@ -335,14 +344,14 @@ def generic_filtering_element(
 
     A = id_minus_KH @ F
     b = B + K @ innov
-    C = id_minus_KH @ Q
+    C = update_covariance(Q, K, H, R)
     eta = F.T @ H.T @ jsp.linalg.cho_solve((chol, lower), innov)
     J = F.T @ H.T @ jsp.linalg.cho_solve((chol, lower), H @ F)
     return A, b, C, J, eta
 
 
 @vmap
-def filtering_assoc_operator(elem_i, elem_j):
+def filtering_assoc_operator(elem_i: AssocOpType, elem_j: AssocOpType) -> AssocOpType:
     """Associative merge operator for filtering elements `(A, b, C, J, eta)`."""
     A1, b1, C1, J1, eta1 = elem_i
     A2, b2, C2, J2, eta2 = elem_j
@@ -359,7 +368,16 @@ def filtering_assoc_operator(elem_i, elem_j):
     return A, b, C, J, eta
 
 
-def make_associative_filtering_elements(Fs, Bs, Hs, Qs, Rs, ys, x0, P0):
+def make_associative_filtering_elements(
+    Fs: MatrixSxSByTransition,
+    Bs: VectorSByTransition,
+    Hs: MatrixMxSByEpoch,
+    Qs: MatrixSxSByTransition,
+    Rs: MatrixMxMByEpoch,
+    ys: VectorMByEpoch,
+    x0: VectorS,
+    P0: MatrixSxS,
+) -> AssocOpByEpochType:
     """Build parallel filtering scan elements consumed by ``jax.lax.associative_scan``."""
     first = first_filtering_element(
         jnp.eye(Fs.shape[-1], dtype=Fs.dtype),
