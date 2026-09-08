@@ -215,7 +215,7 @@ def test_completed_checkpoint_reuses_saved_results_json(monkeypatch, tmp_path):
 
     rerun = run_numpyro_model_nested(
         _toy_model,
-        num_samples=8,
+        num_samples=None,
         seed=0,
         constructor_kwargs={"max_samples": 500},
         termination_kwargs={"dlogZ": 0.1},
@@ -228,6 +228,8 @@ def test_completed_checkpoint_reuses_saved_results_json(monkeypatch, tmp_path):
     assert rerun.attrs["nested_resumed_from_checkpoint"] == 1
     assert rerun.attrs["termination_reason"] == 5
     assert rerun.attrs["converged"] == 1
+    assert rerun.posterior.sizes["draw"] > 0
+    assert rerun.attrs["posterior_resample_count"] == rerun.posterior.sizes["draw"]
 
 
 def test_checkpoint_compatibility_ignores_verbose(tmp_path):

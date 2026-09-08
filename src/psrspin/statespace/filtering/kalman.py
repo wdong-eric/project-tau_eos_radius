@@ -117,29 +117,14 @@ class KalmanFilterStandard:
             kf_inputs.obs_dim_by_epoch, dtype=jnp.int32
         )
 
-        n_transitions = self.n_epochs - 1
-        self.y: VectorMByEpoch = self._cast_array(kf_inputs.y).reshape(
-            (self.n_epochs, self.max_obs_dim)
-        )
-        self.H: MatrixMxSByEpoch = self._cast_array(kf_inputs.H).reshape(
-            (self.n_epochs, self.max_obs_dim, self.n_states)
-        )
-        self.R: MatrixMxMByEpoch = self._cast_array(kf_inputs.R).reshape(
-            (self.n_epochs, self.max_obs_dim, self.max_obs_dim)
-        )
-        self.F: MatrixSxSByTransition = self._cast_array(kf_inputs.F).reshape(
-            (n_transitions, self.n_states, self.n_states)
-        )
-        self.B: VectorSByTransition = self._cast_array(kf_inputs.B).reshape(
-            (n_transitions, self.n_states)
-        )
-        self.Q: MatrixSxSByTransition = self._cast_array(kf_inputs.Q).reshape(
-            (n_transitions, self.n_states, self.n_states)
-        )
-        self.x0: VectorS = self._cast_array(kf_inputs.x0).reshape((self.n_states,))
-        self.P0: MatrixSxS = self._cast_array(kf_inputs.P0).reshape(
-            (self.n_states, self.n_states)
-        )
+        self.y: VectorMByEpoch = self._cast_array(kf_inputs.y)
+        self.H: MatrixMxSByEpoch = self._cast_array(kf_inputs.H)
+        self.R: MatrixMxMByEpoch = self._cast_array(kf_inputs.R)
+        self.F: MatrixSxSByTransition = self._cast_array(kf_inputs.F)
+        self.B: VectorSByTransition = self._cast_array(kf_inputs.B)
+        self.Q: MatrixSxSByTransition = self._cast_array(kf_inputs.Q)
+        self.x0: VectorS = self._cast_array(kf_inputs.x0)
+        self.P0: MatrixSxS = self._cast_array(kf_inputs.P0)
 
     @staticmethod
     def _cast_array(values):

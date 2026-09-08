@@ -224,18 +224,18 @@ def _build_ns_execution_context_from_numpyro_model(
     prototype_trace = trace(seed(model_fn, rng_key)).get_trace(
         *model_args, **model_kwargs
     )
-    param_names = [
+    param_names = tuple(
         site["name"]
         for site in prototype_trace.values()
         if site["type"] == "sample"
         and not site["is_observed"]
         and site["infer"].get("enumerate", "") != "parallel"
-    ]
-    deterministics = [
+    )
+    deterministics = tuple(
         site["name"]
         for site in prototype_trace.values()
         if site["type"] == "deterministic"
-    ]
+    )
     reparam_model = reparam(
         model_fn, config={name: UniformReparam() for name in param_names}
     )
@@ -299,17 +299,19 @@ def _transform_results_samples(
     *,
     reparam_model,
     results: NestedSamplerResults,
-    param_names: list,
-    base_names: list,
-    deterministics: list,
+    param_names: tuple[str, ...],
+    base_names: tuple[str, ...],
+    deterministics: tuple[str, ...],
     rng_key: jax.Array,
     model_args: tuple[Any, ...],
     model_kwargs: Mapping[str, Any],
 ) -> NestedSamplerResults:
-    """Transform base samples back to original domains.
-    - Here we only transform the first valid num_samples samples. NB: the number of weighted samples obtained from jaxns is results.num_samples and only the first num_samples values of results.samples are valid.
+    """Transform unit-cube samples back to model coordinates.
+
+    The caller supplies results already trimmed by JAXNS with ``trim=True``.
+    Transform all supplied samples and evaluate the requested deterministic
+    sites through the reparameterized NumPyro model.
     """
-    # num_samples = results.total_num_samples
     samples = {
         f"{name}_base": results.samples[base_name]
         for name, base_name in zip(param_names, base_names)
@@ -317,7 +319,7 @@ def _transform_results_samples(
     predictive = Predictive(
         reparam_model,
         samples,
-        return_sites=list(param_names) + list(deterministics),
+        return_sites=param_names + deterministics,
     )
     samples = predictive(rng_key, *model_args, **model_kwargs)
     # replace base samples in jaxns results by transformed samples
@@ -560,7 +562,12 @@ def run_numpyro_model_nested(
     checkpoint_path: str | None = None,
     checkpoint_every: int = 250,
 ) -> az.InferenceData:
-    """Run NumPyro's nested sampler on an existing NumPyro model."""
+    """Run NumPyro's nested sampler on an existing NumPyro model.
+
+    ``num_samples`` controls the equal-weight posterior resample count.
+    If None, JAXNS chooses the count using Kish's effective sample size
+    computed from the posterior weights. Resampling uses replacement.
+    """
     numpyro.enable_x64()
     if checkpoint_every <= 0:
         raise ValueError(f"checkpoint_every must be > 0, got {checkpoint_every}.")
@@ -653,7 +660,7 @@ def run_numpyro_model_nested(
     idata.attrs["log_z_mean"] = float(results.log_Z_mean)
     idata.attrs["log_z_uncert"] = float(results.log_Z_uncert)
     idata.attrs["ess"] = float(results.ESS)
-    idata.attrs["posterior_resample_count"] = int(num_samples)
+    idata.attrs["posterior_resample_count"] = int(idata.posterior.sizes["draw"])
     # jaxns stores H_mean with the opposite sign from the conventional
     # posterior information E_post[log L] - log Z.
     idata.attrs["information"] = -float(results.H_mean)
@@ -682,11 +689,14 @@ def load_nested_results(results_path: str = "ns_results.json") -> NestedSamplerR
 def draw_from_nested_results(
     nested_results: NestedSamplerResults,
     *,
-    num_samples: int = 1000,
+    num_samples: int | None = 1000,
     seed: int = 0,
     group_by_chain: bool = True,
 ):
-    """Draw equal-weight posterior samples from saved weighted nested results."""
+    """Draw equal-weight posterior samples from saved weighted nested results.
+    ``num_samples`` controls the equal-weight posterior resample count.
+    If None, JAXNS chooses the count using Kish's effective sample size computed from the posterior weights. Resampling uses replacement.
+    """
     samples = resample(
         jax.random.PRNGKey(seed),
         nested_results.samples,

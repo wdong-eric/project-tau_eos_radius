@@ -352,8 +352,8 @@ class ParameterRegistry:
         likelihood coordinate.  Fixed values are inserted into the parameter
         mapping as JAX float64 scalars.  The supplied likelihood value is then
         registered once as the ``log_likelihood`` factor.  The returned model
-        also exposes ``_psrspin_sampled_param_names`` so sampler results retain
-        registry order.
+        also exposes ``_psrspin_sampled_param_names`` in registry order for NUTS
+        checkpoint compatibility checks.
 
         Schematic example
         -----------------

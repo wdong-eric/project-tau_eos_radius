@@ -167,8 +167,6 @@ def run_numpyro_model_nuts(
         checkpoint_every = num_samples_per_chain
 
     sampled_param_names = tuple(getattr(model_fn, "_psrspin_sampled_param_names", ()))
-    coords = {"param": list(sampled_param_names)} if sampled_param_names else None
-    dims = {"theta": ["param"]} if sampled_param_names else None
     metadata = NUTSCheckpointMetadata(
         num_warmup=num_warmup,
         num_samples_per_chain=num_samples_per_chain,
@@ -240,12 +238,7 @@ def run_numpyro_model_nuts(
                 init_params=None if continuing else prepared_init_params,
                 **model_kwargs,
             )
-            chunk_idata = az.from_numpyro(
-                sampler,
-                log_likelihood=False,
-                coords=coords,
-                dims=dims,
-            )
+            chunk_idata = az.from_numpyro(sampler, log_likelihood=False)
             idata = (
                 chunk_idata
                 if idata is None

@@ -266,17 +266,13 @@ class HybridModel:
         simulated_design_coeffs = self.linear_design_model.simulate_design_coeffs(
             linear_design_params, rng=rng
         )
-        design_matrix = self.measurement_model.pad_row_responses(
+        design_matrix = np.asarray(
             self.linear_design_model.evaluate_design_matrix(linear_design_params)
         )
-        simulated_design_contributions = np.empty(self.measurement_model.n_rows)
-        for block_idx, row_indices in enumerate(
-            self.measurement_model.row_indices_by_block
-        ):
-            size = row_indices.size
-            simulated_design_contributions[row_indices] = (
-                design_matrix[block_idx, :size] @ simulated_design_coeffs
-            )
+        simulated_design_contributions = design_matrix @ np.asarray(
+            simulated_design_coeffs
+        )
+
         # Add the contributions from the injected improper-flat coefficients
         timing_coefficients = np.asarray(
             [
