@@ -1,9 +1,21 @@
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.statespace import OneComponentTimingModel, TwoComponentTimingModel
+from psrspin.hybrid import _project_improper_flat
+from psrspin.reference import (
+    dense_hybrid_loglike,
+    materialize_state_space_observation_moments,
+)
+from psrspin.statespace import (
+    OneComponentTimingModel,
+    PreparedKFInputs,
+    TwoComponentTimingModel,
+    innovation_whiten,
+)
 
 
 def _two_component_params(**overrides):
@@ -58,7 +70,7 @@ def test_two_component_model_returns_reduced_jax_dynamics():
 def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance():
     model = TwoComponentTimingModel(
         np.asarray([0.0, 1.5, 5.0, 12.0]),
-        marginalize_initial_delta_lag=True,
+        initial_delta_lag="stationary_marginalized",
     )
     params = _two_component_params()
     params.pop("delta_lag_0")
@@ -84,6 +96,91 @@ def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance
         ],
     )
     np.testing.assert_allclose(P0, expected_P0)
+
+
+@pytest.mark.parametrize("multiplier", (0.0, 1.0, 100.0))
+@pytest.mark.parametrize("flat_timing", (False, True))
+def test_scaled_initial_lag_matches_external_gaussian_marginalization(
+    multiplier, flat_timing
+):
+    times = np.array([0.0, 1.5, 5.0, 12.0, 28.0, 60.0])
+    parameters = _two_component_params(delta_lag_0=0.0)
+    conditional_model = TwoComponentTimingModel(
+        times, marginalize_phase_spin_spindown=flat_timing
+    )
+    parameters = {
+        name: value
+        for name, value in parameters.items()
+        if name not in conditional_model.flat_parameter_names
+    }
+    conditional = conditional_model.prepare_dynamics(parameters)
+    parameters.pop("delta_lag_0")
+    stationary_model = TwoComponentTimingModel(
+        times,
+        initial_delta_lag="stationary_marginalized",
+        marginalize_phase_spin_spindown=flat_timing,
+    )
+    stationary = stationary_model.prepare_dynamics(parameters)
+    scaled_model = TwoComponentTimingModel(
+        times,
+        initial_delta_lag="scaled_stationary_marginalized",
+        marginalize_phase_spin_spindown=flat_timing,
+    )
+    scaled = scaled_model.prepare_dynamics(
+        {**parameters, "initial_lag_variance_multiplier": multiplier}
+    )
+    for actual, expected in zip(scaled[:4], conditional[:4], strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(scaled.P0, multiplier * stationary.P0)
+
+    omega_ref = 100.0
+    conditional_inputs = PreparedKFInputs(
+        y=jnp.array([0.3, -0.7, 0.2, 0.6, -0.5, 0.4])[:, None] * 1.0e-4,
+        H=jnp.tile(jnp.array([[[-1.0 / omega_ref, 0.0, 0.0]]]), (times.size, 1, 1)),
+        R=jnp.full((times.size, 1, 1), 1.0e-8),
+        obs_dim_by_epoch=np.ones(times.size, dtype=np.int32),
+        **conditional._asdict(),
+    )
+    scaled_inputs = replace(conditional_inputs, **scaled._asdict())
+    x_c = 1.0 / (1.0 + parameters["ratio"])
+    x_s = parameters["ratio"] * x_c
+    tau = parameters["tau"]
+    prior_variance = multiplier * tau * parameters["Q_xitot"] / 2.0 * (
+        parameters["p_xic"] / x_c**2 + (1.0 - parameters["p_xic"]) / x_s**2
+    )
+    # Independently propagate uncertainty in the analytic initial-lag mean.
+    lag_response = -x_s / omega_ref * (times + tau * np.expm1(-times / tau))
+    conditional_moments = materialize_state_space_observation_moments(conditional_inputs)
+    scaled_moments = materialize_state_space_observation_moments(scaled_inputs)
+    np.testing.assert_allclose(
+        scaled_moments.covariance,
+        conditional_moments.covariance + prior_variance * np.outer(lag_response, lag_response),
+        rtol=2.0e-12,
+        atol=1.0e-20,
+    )
+    flat_design = jnp.einsum(
+        "nms,nsd->nmd", scaled_inputs.H, scaled_model.flat_state_responses
+    )
+    expected_loglike = dense_hybrid_loglike(
+        conditional_inputs,
+        lag_response[:, None, None],
+        jnp.array([[prior_variance]]),
+        flat_design_matrix=flat_design,
+    )
+    residuals, whitened_flat, logdet = innovation_whiten(scaled_inputs, flat_design)
+    n_flat = flat_design.shape[-1]
+    projected, _, flat_logdet = _project_improper_flat(
+        residuals.reshape(-1),
+        jnp.empty((times.size, 0)),
+        whitened_flat.reshape(times.size, n_flat),
+    )
+    actual_loglike = -0.5 * (
+        projected @ projected
+        + logdet
+        + 2.0 * flat_logdet
+        + (times.size - n_flat) * jnp.log(2.0 * jnp.pi)
+    )
+    np.testing.assert_allclose(actual_loglike, expected_loglike, rtol=0.0, atol=2.0e-10)
 
 
 @pytest.mark.parametrize(

@@ -83,9 +83,12 @@ class HybridModel:
         )
 
         self.parameter_domains = {
-            **physical_model.PARAMETER_DOMAINS,
-            **measurement_model.parameter_domains,
+            name: domain
+            for name, domain in physical_model.PARAMETER_DOMAINS.items()
+            if name in self.physical_parameter_names
         }
+        self.parameter_domains.update(**measurement_model.parameter_domains)
+
         self.required_fixed_parameter_names = tuple(
             sorted(physical_model.required_fixed_parameter_keys)
         )

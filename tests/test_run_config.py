@@ -322,6 +322,74 @@ def test_physical_modes_require_explicit_and_forbid_marginalized_parameters(
 
 
 @pytest.mark.parametrize(
+    ("initial_delta_lag", "declarations", "message"),
+    [
+        (
+            "explicit_parameter",
+            {"initial_lag_variance_multiplier": FixedParameterSpec(value=100.0)},
+            "initial_lag_variance_multiplier requires",
+        ),
+        (
+            "stationary_marginalized",
+            {"initial_lag_variance_multiplier": FixedParameterSpec(value=100.0)},
+            "initial_lag_variance_multiplier requires",
+        ),
+        (
+            "scaled_stationary_marginalized",
+            {},
+            "missing explicit parameters=.*initial_lag_variance_multiplier",
+        ),
+        (
+            "scaled_stationary_marginalized",
+            {
+                "initial_lag_variance_multiplier": FixedParameterSpec(value=100.0),
+                "delta_lag_0": FixedParameterSpec(value=0.0),
+            },
+            "declared marginalized parameters=.*delta_lag_0",
+        ),
+    ],
+    ids=("explicit-forbids", "stationary-forbids", "scaled-requires", "scaled-forbids-lag"),
+)
+def test_initial_lag_mode_owns_multiplier_declaration(
+    initial_delta_lag, declarations, message
+):
+    payload = __import__("tomllib").loads(_toml())
+    payload["physical"]["initial_delta_lag"] = initial_delta_lag
+    if initial_delta_lag != "explicit_parameter":
+        payload["parameters"].pop("delta_lag_0")
+    payload["parameters"].update(declarations)
+
+    with pytest.raises(ValidationError, match=message):
+        RunConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "specification",
+    [
+        FixedParameterSpec(value=100.0),
+        LogUniformParameterSpec(low=1.0, high=1.0e4),
+    ],
+    ids=("fixed", "sampled"),
+)
+def test_scaled_initial_lag_mode_and_prior_survive_resolved_toml(specification):
+    payload = __import__("tomllib").loads(_toml())
+    payload["physical"]["initial_delta_lag"] = "scaled_stationary_marginalized"
+    payload["parameters"].pop("delta_lag_0")
+    payload["parameters"]["initial_lag_variance_multiplier"] = specification
+    config = RunConfig.model_validate(payload)
+
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["physical"]["initial_delta_lag"] == "scaled_stationary_marginalized"
+    assert (
+        resolved["parameters"]["initial_lag_variance_multiplier"]
+        == specification.model_dump()
+    )
+    assert "delta_lag_0" not in resolved["parameters"]
+    assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize(
     "name",
     (
         "n_dm_fourier_modes",

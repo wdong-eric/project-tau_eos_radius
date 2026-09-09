@@ -42,16 +42,20 @@ class TwoComponentPhysicalConfig(_StrictModel):
     """If either `initial_delta_lag` or `phase_spin_spindown` is omitted, the default is to declare them as an explicit parameters."""
 
     kind: Literal["two_component"]
-    initial_delta_lag: Literal["stationary_marginalized", "explicit_parameter"] = (
-        "explicit_parameter"
-    )
+    initial_delta_lag: Literal[
+        "stationary_marginalized",
+        "scaled_stationary_marginalized",
+        "explicit_parameter",
+    ] = "explicit_parameter"
     phase_spin_spindown: Literal[
         "improper_flat_marginalized", "explicit_parameters"
     ] = "explicit_parameters"
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:
-        return self.initial_delta_lag == "stationary_marginalized"
+        return (self.initial_delta_lag == "stationary_marginalized") or (
+            self.initial_delta_lag == "scaled_stationary_marginalized"
+        )
 
     @property
     def marginalize_phase_spin_spindown(self) -> bool:
@@ -278,6 +282,15 @@ class RunConfig(_StrictModel):
                 marginalized.add("delta_lag_0")
             else:
                 required.add("delta_lag_0")
+
+            multiplier = "initial_lag_variance_multiplier"
+            if self.physical.initial_delta_lag == "scaled_stationary_marginalized":
+                required.add(multiplier)
+            elif multiplier in declared:
+                raise ValueError(
+                    f"{multiplier} requires "
+                    "initial_delta_lag='scaled_stationary_marginalized'"
+                )
 
         missing_explicit = required - declared
         declared_marginalized = marginalized & declared

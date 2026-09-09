@@ -207,16 +207,21 @@ def test_canonical_simulator_allows_flat_mode_without_retained_columns():
     assert np.all(np.isfinite(simulation.residual_s))
 
 
-@pytest.mark.parametrize("stationary_lag", (False, True))
-def test_conditional_flat_simulation_matches_explicit_physical_injection(stationary_lag):
+@pytest.mark.parametrize(
+    "initial_delta_lag",
+    ("explicit_parameter", "stationary_marginalized", "scaled_stationary_marginalized"),
+)
+def test_conditional_flat_simulation_matches_explicit_physical_injection(initial_delta_lag):
     template, parameters = _hybrid_model_and_parameters(flat_timing=True)
     parameters.update(Q_xitot=1.0e-14, delta_omgc_0=1.0e-5, delta_omgc_dot=-3.0e-7)
-    if stationary_lag:
+    if initial_delta_lag != "explicit_parameter":
         parameters.pop("delta_lag_0")
+    if initial_delta_lag == "scaled_stationary_marginalized":
+        parameters["initial_lag_variance_multiplier"] = 100.0
     explicit = HybridModel(
         TwoComponentTimingModel(
             template.measurement_model.state_time_s,
-            marginalize_initial_delta_lag=stationary_lag,
+            initial_delta_lag=initial_delta_lag,
         ),
         template.measurement_model,
         template.linear_design_model,
@@ -224,7 +229,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(station
     marginalized = HybridModel(
         TwoComponentTimingModel(
             template.measurement_model.state_time_s,
-            marginalize_initial_delta_lag=stationary_lag,
+            initial_delta_lag=initial_delta_lag,
             marginalize_phase_spin_spindown=True,
         ),
         template.measurement_model,
@@ -258,7 +263,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(station
         np.asarray(template.linear_design_model.improper_flat_design_matrix)[:, 0]
         * timing_value,
     )
-    if stationary_lag:
+    if marginalized.physical_model.marginalize_initial_delta_lag:
         dynamics = marginalized.physical_model.prepare_dynamics(conditional_parameters)
         initial_mean = np.asarray(dynamics.x0)
         assert (

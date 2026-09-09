@@ -167,7 +167,7 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
         physical_model = TwoComponentTimingModel(
             measurement_model.state_time_s,
             marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
-            marginalize_initial_delta_lag=config.physical.marginalize_initial_delta_lag,
+            initial_delta_lag=config.physical.initial_delta_lag,
         )
     elif config.physical.kind == "one_component":
         physical_model = OneComponentTimingModel(

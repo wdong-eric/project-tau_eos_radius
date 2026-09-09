@@ -320,12 +320,57 @@ def test_loading_or_building_runtime_requires_a_pint_input(loader):
         loader(_config(input=None))
 
 
-def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(runtime):
-    parameters = dict(runtime.registry.fixed_values)
-    parameters["tau"] = 1.0e5
+@pytest.mark.parametrize(
+    ("initial_delta_lag", "multiplier"),
+    [
+        ("explicit_parameter", None),
+        ("stationary_marginalized", None),
+        ("scaled_stationary_marginalized", _parameter(value=1.0)),
+        ("scaled_stationary_marginalized", _parameter(value=100.0)),
+        (
+            "scaled_stationary_marginalized",
+            _parameter("log_uniform", low=1.0, high=1.0e4),
+        ),
+    ],
+    ids=("explicit", "stationary", "scaled-one", "scaled-hundred", "scaled-sampled"),
+)
+def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(
+    runtime, initial_delta_lag, multiplier
+):
+    name = "initial_lag_variance_multiplier"
+    payload = runtime.config.model_dump()
+    payload["input"] = None
+    payload["physical"]["initial_delta_lag"] = initial_delta_lag
+    expected_physical_names = set(runtime.hybrid_model.physical_parameter_names)
+    if initial_delta_lag != "explicit_parameter":
+        payload["parameters"].pop("delta_lag_0")
+        expected_physical_names.remove("delta_lag_0")
+    if multiplier is not None:
+        payload["parameters"][name] = multiplier
+        expected_physical_names.add(name)
+    assembled = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+    hybrid = assembled.hybrid_model
 
-    eager = runtime.hybrid_model.log_likelihood(parameters)
-    compiled = jax.jit(runtime.hybrid_model.log_likelihood)(parameters)
+    assert hybrid.physical_model.initial_delta_lag == initial_delta_lag
+    assert set(hybrid.physical_parameter_names) == expected_physical_names
+    assert assembled.registry.parameter_names == hybrid.parameter_names
+    assert (name in hybrid.parameter_domains) == (multiplier is not None)
+    for parameter, domain in hybrid.measurement_model.parameter_domains.items():
+        assert hybrid.parameter_domains[parameter] == domain
+    if multiplier is not None:
+        assert assembled.registry.owner_by_name[name] == "physical"
+
+    sampled_values = {"tau": 1.0e5}
+    if multiplier is not None:
+        if multiplier["kind"] == "fixed":
+            assert assembled.registry.fixed_values[name] == multiplier["value"]
+        else:
+            sampled_values[name] = 100.0
+            assert name not in assembled.registry.fixed_values
+    assert set(assembled.registry.sampled_names) == set(sampled_values)
+    parameters = {**assembled.registry.fixed_values, **sampled_values}
+    eager = hybrid.log_likelihood(parameters)
+    compiled = jax.jit(hybrid.log_likelihood)(parameters)
     np.testing.assert_allclose(compiled, eager)
     assert np.isfinite(np.asarray(eager))
 
@@ -333,15 +378,45 @@ def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(runtime):
 
     trace = handlers.trace(
         handlers.seed(
-            handlers.substitute(runtime.numpyro_model, data={"tau": 1.0e5}),
+            handlers.substitute(assembled.numpyro_model, data=sampled_values),
             rng_seed=0,
         )
     ).get_trace()
-    assert set(name for name, site in trace.items() if site["type"] == "sample") == {
-        "tau",
+    assert {key for key, site in trace.items() if site["type"] == "sample"} == {
+        *sampled_values,
         "log_likelihood",
     }
     np.testing.assert_allclose(trace["log_likelihood"]["fn"].log_factor, eager)
+
+    if name in sampled_values:
+        value, derivative = jax.value_and_grad(
+            lambda scale: hybrid.log_likelihood({**parameters, name: scale})
+        )(sampled_values[name])
+        np.testing.assert_allclose(value, eager)
+        assert np.isfinite(derivative)
+        assert derivative != 0.0
+
+
+@pytest.mark.parametrize(
+    "specification",
+    [
+        _parameter(value=-1.0),
+        _parameter("uniform", low=-1.0, high=100.0),
+    ],
+    ids=("fixed", "sampled"),
+)
+def test_runtime_rejects_negative_initial_lag_variance_support(runtime, specification):
+    payload = runtime.config.model_dump()
+    payload["physical"]["initial_delta_lag"] = "scaled_stationary_marginalized"
+    payload["parameters"].pop("delta_lag_0")
+    payload["parameters"]["initial_lag_variance_multiplier"] = specification
+    config = RunConfig.model_validate(payload)
+
+    with pytest.raises(
+        ValueError,
+        match=r"initial_lag_variance_multiplier requires its prior support to be >= 0\.0",
+    ):
+        assemble_runtime(config, runtime.spin_pulsar)
 
 
 def test_runtime_reports_exact_missing_configuration_parameter():

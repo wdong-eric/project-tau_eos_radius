@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, Literal, NamedTuple, assert_never
 
 import jax.numpy as jnp
 import numpy as np
@@ -134,6 +134,7 @@ class TwoComponentTimingModel(_TimingModelBase):
             "delta_omgc_0",
             "delta_omgc_dot",
             "delta_lag_0",
+            "initial_lag_variance_multiplier",
             "lag",
         }
     )
@@ -142,6 +143,7 @@ class TwoComponentTimingModel(_TimingModelBase):
         "ratio": ParameterDomain(low=0.0, low_inclusive=False),
         "Q_xitot": ParameterDomain(low=0.0),
         "p_xic": ParameterDomain(low=0.0, high=1.0),
+        "initial_lag_variance_multiplier": ParameterDomain(low=0.0),
     }
 
     def __init__(
@@ -149,13 +151,24 @@ class TwoComponentTimingModel(_TimingModelBase):
         state_times_s: ScalarByEpoch,
         *,
         marginalize_phase_spin_spindown: bool = False,
-        marginalize_initial_delta_lag: bool = False,
+        initial_delta_lag: Literal[
+            "explicit_parameter",
+            "stationary_marginalized",
+            "scaled_stationary_marginalized",
+        ] = "explicit_parameter",
     ):
         super().__init__(
             state_times_s,
             marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
         )
-        self.marginalize_initial_delta_lag: bool = marginalize_initial_delta_lag
+        self.initial_delta_lag = initial_delta_lag
+
+    @property
+    def marginalize_initial_delta_lag(self) -> bool:
+        return self.initial_delta_lag in (
+            "stationary_marginalized",
+            "scaled_stationary_marginalized",
+        )
 
     @property
     @override
@@ -165,6 +178,8 @@ class TwoComponentTimingModel(_TimingModelBase):
             keys = keys - self.PHASE_SPIN_SPINDOWN_KEYS
         if self.marginalize_initial_delta_lag:
             keys = keys - {"delta_lag_0"}
+        if self.initial_delta_lag != "scaled_stationary_marginalized":
+            keys = keys - {"initial_lag_variance_multiplier"}
         return keys
 
     @property
@@ -199,7 +214,10 @@ class TwoComponentTimingModel(_TimingModelBase):
             delta_omgc_0 = params["delta_omgc_0"]
             delta_omgc_dot = params["delta_omgc_dot"]
 
-        if self.marginalize_initial_delta_lag:
+        if (
+            self.initial_delta_lag == "stationary_marginalized"
+            or self.initial_delta_lag == "scaled_stationary_marginalized"
+        ):
             delta_lag_0: Scalar = 0.0
             _rqp = two_component.TwoComponentParamSet(
                 ratio=params["ratio"],
@@ -209,9 +227,13 @@ class TwoComponentTimingModel(_TimingModelBase):
             lag_variance = two_component.stationary_lag_variance(
                 _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
             )
-        else:
+            if self.initial_delta_lag == "scaled_stationary_marginalized":
+                lag_variance *= params["initial_lag_variance_multiplier"]
+        elif self.initial_delta_lag == "explicit_parameter":
             delta_lag_0 = params["delta_lag_0"]
             lag_variance = 0.0
+        else:
+            assert_never(self.initial_delta_lag)
 
         F, Q, B = two_component.make_KFmats_FQB_2C_xi3(
             dts=self.dts,

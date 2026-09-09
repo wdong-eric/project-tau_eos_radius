@@ -25,6 +25,9 @@ equad_convention = "t2equad"
 # The reduced physical state is (delta_phi_c, delta_omega_c, delta_omega_s).
 # Marginalized quantities must not also be declared under [parameters]. Switch
 # the corresponding mode to explicit before enabling its commented priors below.
+# initial_delta_lag selects "explicit_parameter", "stationary_marginalized", or
+# "scaled_stationary_marginalized". The scaled mode requires the variance
+# multiplier below and still marginalizes delta_lag_0 with zero prior mean.
 [physical]
 kind = "two_component"
 initial_delta_lag = "stationary_marginalized"
@@ -80,6 +83,16 @@ value = 0.0
 # kind = "uniform"
 # low = -1.0e-8
 # high = 1.0e-8
+
+# Only declare this parameter with initial_delta_lag = "scaled_stationary_marginalized".
+# At the first state epoch, Var(delta_lag_0) = multiplier * V_stationary.
+# The multiplier is dimensionless and nonnegative.
+# Values other than 1 give nonstationary initial lag variance.
+# [parameters.initial_lag_variance_multiplier]
+# kind = "log_uniform"
+# low = 1.0
+# high = 1.0e3
+# For a fixed comparison, use kind = "fixed" and value = 100.0 instead of low/high.
 
 # [parameters.delta_phic_0]
 # kind = "uniform"
