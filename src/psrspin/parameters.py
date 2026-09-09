@@ -13,10 +13,10 @@ Pydantic validation. Construct declarations with :class:`FixedParameterSpec`,
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self, assert_never
 
 import jax.numpy as jnp
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
@@ -38,7 +38,7 @@ class _BoundedParameterSpec(_StrictSpec):
     high: StrictFloat
 
     @model_validator(mode="after")
-    def validate_bounds(self):
+    def validate_bounds(self) -> Self:
         if self.low >= self.high:
             raise ValueError(
                 f"low must be less than high, got low={self.low}, high={self.high}"
@@ -96,7 +96,7 @@ class LogUniformParameterSpec(_BoundedParameterSpec):
     kind: Literal["log_uniform"] = "log_uniform"
 
     @model_validator(mode="after")
-    def validate_positive_support(self):
+    def validate_positive_support(self) -> Self:
         if self.low <= 0.0:
             raise ValueError("log_uniform requires low > 0")
         return self
@@ -174,10 +174,11 @@ class ParameterDomain:
         ValueError: efac requires its prior support to be > 0.0
         """
         if specification.kind == "fixed":
-            values = (specification.value,)
+            low = high = specification.value
+        elif specification.kind == "uniform" or specification.kind == "log_uniform":
+            low, high = specification.low, specification.high
         else:
-            values = (specification.low, specification.high)
-        low, high = values[0], values[-1]
+            assert_never(specification)
         if self.low is not None and (
             low < self.low or (low == self.low and not self.low_inclusive)
         ):
@@ -192,6 +193,9 @@ class ParameterDomain:
             raise ValueError(
                 f"{name} requires its prior support to be {relation} {self.high}"
             )
+
+
+ParameterOwner = Literal["physical", "measurement", "linear_design"]
 
 
 @dataclass(frozen=True)
@@ -212,7 +216,7 @@ class ParameterEntry:
     """
 
     name: str
-    owner: Literal["physical", "measurement", "linear_design"]
+    owner: ParameterOwner
     specification: ParameterSpec
 
 
@@ -279,7 +283,7 @@ class ParameterRegistry:
         >>> registry.owner_by_name
         {'tau': 'physical', 'efac': 'measurement'}
         """
-        groups = (
+        groups: tuple[tuple[ParameterOwner, tuple[str, ...]], ...] = (
             ("physical", hybrid_model.physical_parameter_names),
             ("measurement", hybrid_model.measurement_parameter_names),
             ("linear_design", hybrid_model.linear_design_parameter_names),
@@ -345,7 +349,7 @@ class ParameterRegistry:
         """Map each public parameter name to its consuming model component."""
         return {entry.name: entry.owner for entry in self.entries}
 
-    def make_numpyro_model(self, hybrid_model: HybridModel):
+    def make_numpyro_model(self, hybrid_model: HybridModel) -> Callable[[], None]:
         """Return the one NumPyro model consumed by NUTS and local jaxns.
 
         Each sampled entry becomes a NumPyro sample site named by its exact
@@ -381,18 +385,21 @@ class ParameterRegistry:
         entries = self.entries
         sampled_names = self.sampled_names
 
-        def model():
+        def model() -> None:
             """Sample registry priors and add the likelihood factor to a trace."""
             parameters = {}
             for entry in entries:
                 spec = entry.specification
-                if spec.kind == "uniform":
-                    distribution = dist.Uniform(spec.low, spec.high)
-                elif spec.kind == "log_uniform":
-                    distribution = dist.LogUniform(spec.low, spec.high)
-                else:
-                    parameters[entry.name] = jnp.asarray(spec.value, dtype=jnp.float64)
-                    continue
+                match spec:
+                    case FixedParameterSpec(value=value):
+                        parameters[entry.name] = jnp.asarray(value, dtype=jnp.float64)
+                        continue
+                    case UniformParameterSpec(low=low, high=high):
+                        distribution = dist.Uniform(low, high)
+                    case LogUniformParameterSpec(low=low, high=high):
+                        distribution = dist.LogUniform(low, high)
+                    case _:
+                        assert_never(spec)
                 parameters[entry.name] = numpyro.sample(entry.name, distribution)
 
             numpyro.factor(
@@ -400,7 +407,8 @@ class ParameterRegistry:
                 jnp.asarray(hybrid_model.log_likelihood(parameters), dtype=jnp.float64),
             )
 
-        model._psrspin_sampled_param_names = sampled_names
+        # NUTS checkpoint compatibility reads metadata attached to the callable.
+        model._psrspin_sampled_param_names = sampled_names  # type: ignore[attr-defined]
         return model
 
 

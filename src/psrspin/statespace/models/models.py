@@ -191,16 +191,16 @@ class TwoComponentTimingModel(_TimingModelBase):
         self, params: Mapping[str, Scalar]
     ) -> DynamicsElements:
         if self.marginalize_phase_spin_spindown:
-            delta_phic_0 = 0.0
-            delta_omgc_0 = 0.0
-            delta_omgc_dot = 0.0
+            delta_phic_0: Scalar = 0.0
+            delta_omgc_0: Scalar = 0.0
+            delta_omgc_dot: Scalar = 0.0
         else:
             delta_phic_0 = params["delta_phic_0"]
             delta_omgc_0 = params["delta_omgc_0"]
             delta_omgc_dot = params["delta_omgc_dot"]
 
         if self.marginalize_initial_delta_lag:
-            delta_lag_0 = 0.0
+            delta_lag_0: Scalar = 0.0
             _rqp = two_component.TwoComponentParamSet(
                 ratio=params["ratio"],
                 Q_xitot=params["Q_xitot"],
@@ -261,9 +261,9 @@ class OneComponentTimingModel(_TimingModelBase):
         self, params: Mapping[str, Scalar]
     ) -> DynamicsElements:
         if self.marginalize_phase_spin_spindown:
-            delta_phic_0 = 0.0
-            delta_omgc_0 = 0.0
-            delta_omgc_dot = 0.0
+            delta_phic_0: Scalar = 0.0
+            delta_omgc_0: Scalar = 0.0
+            delta_omgc_dot: Scalar = 0.0
         else:
             delta_phic_0 = params["delta_phic_0"]
             delta_omgc_0 = params["delta_omgc_0"]

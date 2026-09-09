@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, assert_never
 
 import jax.numpy as jnp
 import numpy as np
@@ -222,13 +222,14 @@ class DiscoveryLinearModel:
             """Read the flattened KF innovation vector from the parameter mapping."""
             return parameters[residual_key]
 
-        whitened_residual.params = [residual_key]
+        # Discovery reads parameter dependencies attached to these callables.
+        whitened_residual.params = [residual_key]  # type: ignore[attr-defined]
 
         def whitened_design_matrix(parameters):
             """Read the flattened KF-whitened design matrix from the mapping."""
             return parameters[design_matrix_key]
 
-        whitened_design_matrix.params = [design_matrix_key]
+        whitened_design_matrix.params = [design_matrix_key]  # type: ignore[attr-defined]
         kernel = WoodburyKernel_varFP(
             NoiseMatrix1D_novar(np.ones(n_padded, dtype=np.float64)),
             whitened_design_matrix,
@@ -314,12 +315,14 @@ def build_discovery_linear_model(
         timing_covariance = np.asarray(timing.covariance, dtype=np.float64)
         improper_flat_design_matrix = np.empty((n_rows, 0), dtype=np.float64)
         improper_flat_component_names = ()
-    else:
+    elif timing.mode == "improper_flat_marginalized":
         gaussian_design_labels = ()
         gaussian_design_units = ()
         timing_covariance = np.empty((0, 0), dtype=np.float64)
         improper_flat_design_matrix = timing_design_matrix
         improper_flat_component_names = timing_labels
+    else:
+        assert_never(timing)
     n_gaussian_timing_coefficients = len(gaussian_design_labels)
 
     if all(
@@ -375,7 +378,8 @@ def build_discovery_linear_model(
             """Return the fixed proper prior in retained PINT coordinates."""
             return fixed_timing_covariance
 
-        timing_covariance_function.params = []
+        # Discovery requires an empty dependency list for this fixed covariance.
+        timing_covariance_function.params = []  # type: ignore[attr-defined]
         gaussian_terms.append(
             matrix.VariableGP(
                 matrix.NoiseMatrix2D_var(timing_covariance_function),

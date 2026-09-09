@@ -193,6 +193,7 @@ def test_registry_requires_declared_unidentifiable_parameters_to_be_fixed():
 
 def test_registry_numpyro_model_injects_fixed_values_without_duplicate_theta():
     handlers = pytest.importorskip("numpyro.handlers")
+    dist = pytest.importorskip("numpyro.distributions")
     registry = ParameterRegistry.from_hybrid_model(_HybridModel(), _specifications())
     model = registry.make_numpyro_model(_HybridModel())
     trace = handlers.trace(
@@ -208,4 +209,17 @@ def test_registry_numpyro_model_injects_fixed_values_without_duplicate_theta():
     assert "efac" not in trace
     assert model._psrspin_sampled_param_names == ("tau", "lag", "log10_A")
     assert "theta" not in trace
-    assert np.isfinite(np.asarray(trace["log_likelihood"]["fn"].log_factor))
+    assert tuple(trace) == ("tau", "lag", "log10_A", "log_likelihood")
+    for name, prior_type, low, high in (
+        ("tau", dist.LogUniform, 1.0, 100.0),
+        ("lag", dist.Uniform, -0.1, 0.1),
+        ("log10_A", dist.Uniform, -20.0, -10.0),
+    ):
+        prior = trace[name]["fn"]
+        assert isinstance(prior, prior_type)
+        assert float(prior.low) == low
+        assert float(prior.high) == high
+    expected = -0.5 * (2.0**2 + 0.03**2 + 1.0**2 + (-14.0)**2)
+    np.testing.assert_allclose(
+        trace["log_likelihood"]["fn"].log_factor, expected, rtol=1.0e-14
+    )

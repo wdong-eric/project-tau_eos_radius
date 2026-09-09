@@ -4,7 +4,7 @@ from typing import TypeAlias
 
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import ArrayLike, Float
+from jaxtyping import Float
 
 from psrspin.observations import TimingObservationModel
 from psrspin.observations.design import DiscoveryLinearModel
@@ -14,11 +14,11 @@ from psrspin.statespace import (
     TwoComponentTimingModel,
     innovation_whiten,
 )
-from psrspin.statespace._shapes import Scalar, VectorD, VectorSByEpoch
+from psrspin.statespace._shapes import Array, Scalar, VectorD, VectorSByEpoch
 
-WhitenedResiduals: TypeAlias = Float[ArrayLike, "n_padded"]  # noqa: F821
-WhitenedProperDesign: TypeAlias = Float[ArrayLike, "n_padded n_proper_design_coeffs"]
-WhitenedFlatDesign: TypeAlias = Float[ArrayLike, "n_padded n_flat_design_coeffs"]
+WhitenedResiduals: TypeAlias = Float[Array, "n_padded"]  # noqa: F821
+WhitenedProperDesign: TypeAlias = Float[Array, "n_padded n_proper_design_coeffs"]
+WhitenedFlatDesign: TypeAlias = Float[Array, "n_padded n_flat_design_coeffs"]
 
 
 @dataclass

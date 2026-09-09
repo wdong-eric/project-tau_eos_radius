@@ -598,14 +598,16 @@ def build_timing_measurement_block_layout(
         parent[row] = root
     components = list(_stable_groups(parent))
 
-    weighted_times = []
+    weighted_times_unsorted = []
     for rows in components:
         relative_uncertainty = uncertainty[rows] / np.min(uncertainty[rows])
         weights = relative_uncertainty**-2
-        weighted_times.append(np.sum(weights * state_time[rows]) / np.sum(weights))
-    ordering = np.argsort(weighted_times)
+        weighted_times_unsorted.append(
+            np.sum(weights * state_time[rows]) / np.sum(weights)
+        )
+    ordering = np.argsort(weighted_times_unsorted)
     components = [components[index] for index in ordering]
-    weighted_times = np.asarray(weighted_times, dtype=np.float64)[ordering]
+    weighted_times = np.asarray(weighted_times_unsorted, dtype=np.float64)[ordering]
 
     if weighted_times.size > 1 and np.any(np.diff(weighted_times) <= 0):
         raise ValueError(

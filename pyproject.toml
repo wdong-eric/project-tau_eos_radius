@@ -54,5 +54,13 @@ discovery = { git = "https://github.com/nanograv/discovery.git", rev = "e981c0c6
 # Dependency groups are for local workflow tooling rather than optional runtime features.
 dev = [
     "ipykernel>=7.2.0",
+    "mypy>=2.3.1",
     "pytest>=9.0.2",
 ]
+
+[tool.mypy]
+files = ["src/psrspin"]
+follow_imports = "silent"
+ignore_missing_imports = true  # Some scientific dependencies do not ship typing metadata.
+check_untyped_defs = true
+warn_unused_ignores = true

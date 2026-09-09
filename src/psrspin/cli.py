@@ -7,6 +7,7 @@ Scientific model, noise, prior, and sampler settings remain in the validated TOM
 
 import argparse
 from pathlib import Path
+from typing import assert_never
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -112,14 +113,14 @@ def _plot_corner(
 
     output_path = save_to.expanduser().resolve() if save_to is not None else None
     run_dir = run_directory.expanduser().resolve()
-    local_config = run_dir / "resolved_config.toml"
-    local_idata = run_dir / "samples.nc"
-    if not local_config.exists() or not local_idata.exists():
+    config_path = run_dir / "resolved_config.toml"
+    samples_path = run_dir / "samples.nc"
+    if not config_path.exists() or not samples_path.exists():
         raise FileNotFoundError(
             f"Run directory {run_dir} is missing local artifacts.  Please ensure that the run completed successfully."
         )
-    local_config = load_run_config(local_config)
-    local_idata = az.from_netcdf(local_idata)
+    local_config = load_run_config(config_path)
+    local_idata = az.from_netcdf(samples_path)
 
     # only include parameters that are in the include_parameters and sampled_names lists
     sampled_names = (
@@ -135,13 +136,21 @@ def _plot_corner(
         if name not in param_specs:
             pattern = match_parameter_pattern(name, local_config.measurement.parameters)
             param_specs[name] = local_config.measurement.parameters[pattern]
-    prior_support = {
-        name: (param_specs[name].low, param_specs[name].high) for name in sampled_names
-    }
-    prior_axis_scales = {
-        name: "log" if param_specs[name].kind == "log_uniform" else "linear"
-        for name in sampled_names
-    }
+    prior_support = {}
+    prior_axis_scales = {}
+    for name in sampled_names:
+        spec = param_specs[name]
+        if spec.kind == "uniform":
+            prior_axis_scales[name] = "linear"
+        elif spec.kind == "log_uniform":
+            prior_axis_scales[name] = "log"
+        elif spec.kind == "fixed":
+            raise ValueError(
+                f"posterior variable {name!r} is declared fixed in resolved_config.toml"
+            )
+        else:
+            assert_never(spec)
+        prior_support[name] = (spec.low, spec.high)
 
     make_cornerplot(
         idata=plot_idata,

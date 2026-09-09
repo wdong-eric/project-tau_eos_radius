@@ -346,7 +346,7 @@ def dense_hybrid_loglike(
     whitened_r = jsp.linalg.solve_triangular(chol, residual, lower=True)
     if n_flat == 0:
         quadratic = whitened_r @ whitened_r
-        logdet_flat = 0.0
+        logdet_flat: float | jax.Array = 0.0
     else:
         whitened_flat_design = jsp.linalg.solve_triangular(
             chol, realized_flat_design, lower=True

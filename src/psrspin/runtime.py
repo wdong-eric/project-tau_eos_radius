@@ -17,11 +17,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import distribution
 from pathlib import Path
+from typing import assert_never
 
 import arviz as az
 import numpy as np
 
-from psrspin.config import RunConfig, resolved_config_toml
+from psrspin.config import (
+    JaxnsSamplerConfig,
+    NUTSSamplerConfig,
+    RunConfig,
+    resolved_config_toml,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     run_numpyro_model_nested,
@@ -156,17 +162,20 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
         timing=config.linear_components.timing,
     )
 
+    physical_model: OneComponentTimingModel | TwoComponentTimingModel
     if config.physical.kind == "two_component":
         physical_model = TwoComponentTimingModel(
             measurement_model.state_time_s,
             marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
             marginalize_initial_delta_lag=config.physical.marginalize_initial_delta_lag,
         )
-    else:
+    elif config.physical.kind == "one_component":
         physical_model = OneComponentTimingModel(
             measurement_model.state_time_s,
             marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
         )
+    else:
+        assert_never(config.physical)
 
     hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
     specifications = config.parameters.copy()
@@ -211,8 +220,14 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
     return assemble_runtime(config, load_spin_pulsar(config))
 
 
-def _run_nuts(runtime: RuntimeComponents, *, progress_bar: bool) -> az.InferenceData:
-    """Run NUTS using only the validated sampler fields in ``runtime``.
+def _run_nuts(
+    model: Callable[[], None],
+    sampler: NUTSSamplerConfig,
+    output: Path,
+    *,
+    progress_bar: bool,
+) -> az.InferenceData:
+    """Run NUTS with its specific validated sampler configuration.
 
     The registry-built NumPyro model is passed without explicit initial values,
     allowing NumPyro to initialize each chain independently.
@@ -224,28 +239,27 @@ def _run_nuts(runtime: RuntimeComponents, *, progress_bar: bool) -> az.Inference
     -----------------
     .. code-block:: python
 
-        idata = _run_nuts(runtime, progress_bar=False)
+        idata = _run_nuts(model, sampler, output, progress_bar=False)
         tuple(idata.posterior.sizes[name] for name in ("chain", "draw"))
-        # (runtime.config.sampler.num_chains,
-        #  runtime.config.sampler.num_samples_per_chain)
+        # (sampler.num_chains, sampler.num_samples_per_chain)
     """
-    sampler = runtime.config.sampler
     return run_numpyro_model_nuts(
-        runtime.numpyro_model,
+        model,
         num_warmup=sampler.num_warmup,
         num_samples_per_chain=sampler.num_samples_per_chain,
         num_chains=sampler.num_chains,
         chain_method=sampler.chain_method,
         seed=sampler.seed,
         acceptance_prob=sampler.target_accept,
-        checkpoint_path=runtime.config.output.directory / "nuts_checkpoint.pkl",
+        checkpoint_path=output / "nuts_checkpoint.pkl",
         checkpoint_every=sampler.checkpoint_every,
         progress_bar=progress_bar,
     )
 
 
 def _run_jaxns(
-    runtime: RuntimeComponents,
+    model: Callable[[], None],
+    sampler: JaxnsSamplerConfig,
     output: Path,
     *,
     progress_bar: bool,
@@ -264,16 +278,15 @@ def _run_jaxns(
     -----------------
     .. code-block:: python
 
-        idata = _run_jaxns(runtime, output, progress_bar=False)
+        idata = _run_jaxns(model, sampler, output, progress_bar=False)
         (idata.attrs["log_z_mean"], idata.attrs["termination_reason"])
         # (-123.4, 4)
 
     The numerical values are illustrative.  Evidence and diagnostics artifacts
     are written downstream by :func:`run_configured_runtime`.
     """
-    sampler = runtime.config.sampler
     return run_numpyro_model_nested(
-        runtime.numpyro_model,
+        model,
         num_samples=sampler.posterior_samples,
         seed=sampler.seed,
         constructor_kwargs={
@@ -391,8 +404,11 @@ def run_configured_runtime(
             )
 
     converged = True
-    if runtime.config.sampler.backend == "nuts":
-        idata = _run_nuts(runtime, progress_bar=progress_bar)
+    sampler = runtime.config.sampler
+    if sampler.backend == "nuts":
+        idata = _run_nuts(
+            runtime.numpyro_model, sampler, output, progress_bar=progress_bar
+        )
         diagnostics = {
             "backend": "nuts",
             "chain_method": idata.attrs["chain_method"],
@@ -401,8 +417,10 @@ def run_configured_runtime(
             **summarize_nuts_diagnostics(idata),
         }
         evidence = None
-    else:
-        idata = _run_jaxns(runtime, output, progress_bar=progress_bar)
+    elif sampler.backend == "jaxns":
+        idata = _run_jaxns(
+            runtime.numpyro_model, sampler, output, progress_bar=progress_bar
+        )
         termination_reason = int(idata.attrs["termination_reason"])
         converged = bool(termination_reason & _JAXNS_DLOGZ_TERMINATION_BIT)
         diagnostics = {
@@ -422,9 +440,11 @@ def run_configured_runtime(
             "log_z_uncert": idata.attrs["log_z_uncert"],
             "information": idata.attrs["information"],
         }
+    else:
+        assert_never(sampler)
 
     with atomic_destination(samples_path) as temporary:
-        idata.to_netcdf(temporary)
+        idata.to_netcdf(str(temporary))
     with atomic_destination(output / "sampler_diagnostics.json") as temporary:
         temporary.write_text(
             json.dumps(diagnostics, indent=2, sort_keys=True) + "\n",

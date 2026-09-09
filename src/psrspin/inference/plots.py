@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import arviz as az
 import corner
 import matplotlib.pyplot as plt
@@ -20,15 +22,19 @@ PHYSICAL_LATEX_LABELS = {
 def make_cornerplot(
     *,
     idata: az.InferenceData,
-    out_path: str | None,
+    out_path: str | Path | None,
     prior_support: dict[str, tuple[float, float]] | None = None,
     prior_axis_scales: dict[str, str] | None = None,
     latex_labels: dict[str, str] | None = None,
     **corner_kwargs,
 ):
     """Create a corner plot from named scalar posterior variables."""
-    posterior = idata.posterior
-    sampled_names = list(posterior.data_vars)
+    posterior = idata["posterior"]
+    sampled_names: list[str] = []
+    for name in posterior.data_vars:
+        if not isinstance(name, str):
+            raise TypeError("posterior parameter names must be strings")
+        sampled_names.append(name)
     if prior_support is None:
         prior_support = {
             name: (float(posterior[name].min()), float(posterior[name].max()))

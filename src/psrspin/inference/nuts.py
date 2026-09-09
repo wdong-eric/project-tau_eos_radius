@@ -1,7 +1,7 @@
 import pickle
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import arviz as az
 import jax
@@ -128,6 +128,8 @@ def run_numpyro_model_nuts(
     Notes:
     - ``model_fn`` should define priors via ``numpyro.sample`` and inject custom
       likelihood terms via ``numpyro.factor`` when needed.
+    - ``num_samples_per_chain`` must be positive; configured runs validate this
+      in ``NUTSSamplerConfig`` before calling this function.
     - ``init_values`` should be provided in sampled-space variable names.
     - ``init_params`` can be provided directly to `MCMC.run` (for chain-shaped
       initialization); this is mutually exclusive with ``init_values``.
@@ -190,7 +192,7 @@ def run_numpyro_model_nuts(
             )
         last_state = checkpoint.last_state
         idata = checkpoint.idata
-        completed = idata.posterior.sizes["draw"]
+        completed = idata["posterior"].sizes["draw"]
         if completed > num_samples_per_chain:
             raise ValueError(
                 f"Checkpoint file {checkpoint_path} contains more samples "
@@ -226,23 +228,26 @@ def run_numpyro_model_nuts(
             samples_this_checkpoint = min(checkpoint_every, remaining_samples)
             sampler.num_samples = samples_this_checkpoint
 
-            continuing = last_state is not None
-            if continuing:
+            if last_state is None:
+                chunk_rng = jax.random.PRNGKey(seed)
+                chunk_init_params = prepared_init_params
+            else:
                 sampler.post_warmup_state = last_state
+                chunk_rng = last_state.rng_key
+                chunk_init_params = None
 
-            chunk_rng = last_state.rng_key if continuing else jax.random.PRNGKey(seed)
             sampler.run(
                 chunk_rng,
                 *model_args,
                 extra_fields=("potential_energy", "accept_prob", "num_steps"),
-                init_params=None if continuing else prepared_init_params,
+                init_params=chunk_init_params,
                 **model_kwargs,
             )
             chunk_idata = az.from_numpyro(sampler, log_likelihood=False)
             idata = (
                 chunk_idata
                 if idata is None
-                else az.concat(idata, chunk_idata, dim="draw")
+                else az.concat(idata, chunk_idata, dim="draw", inplace=False)
             )
             last_state = sampler.last_state
             remaining_samples -= samples_this_checkpoint
@@ -255,6 +260,9 @@ def run_numpyro_model_nuts(
                     checkpoint_path,
                 )
 
+    # A positive sample target supplies idata through the checkpoint or loop;
+    # mypy cannot infer that relationship across the conditional sampling loop.
+    idata = cast(az.InferenceData, idata)
     idata.attrs["backend"] = "numpyro"
     idata.attrs["chain_method"] = chain_method
     idata.attrs["num_chains"] = int(num_chains)

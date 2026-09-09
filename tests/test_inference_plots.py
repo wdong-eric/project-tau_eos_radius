@@ -3,8 +3,17 @@ from __future__ import annotations
 import arviz as az
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 from psrspin.inference.plots import make_cornerplot
+
+
+def test_make_cornerplot_rejects_nonstring_parameter_names():
+    idata = az.from_dict(posterior={"a": np.ones((1, 4))})
+    idata.posterior = idata.posterior.rename({"a": 1})
+
+    with pytest.raises(TypeError, match="posterior parameter names must be strings"):
+        make_cornerplot(idata=idata, out_path=None)
 
 
 def test_make_cornerplot_smoke(tmp_path):

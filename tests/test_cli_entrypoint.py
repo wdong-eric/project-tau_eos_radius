@@ -212,6 +212,23 @@ def test_corner_rejects_uncovered_or_ambiguous_measurement_priors(
         )
 
 
+def test_corner_rejects_a_posterior_variable_declared_fixed(corner_run):
+    path = corner_run / "resolved_config.toml"
+    config = config_module.load_run_config(path)
+    payload = config.model_dump()
+    payload["parameters"]["tau"] = {"kind": "fixed", "value": 1.0e5}
+    path.write_text(
+        config_module.resolved_config_toml(config_module.RunConfig.model_validate(payload))
+    )
+
+    with pytest.raises(ValueError, match="posterior variable 'tau' is declared fixed"):
+        cli._plot_corner(
+            corner_run,
+            save_to=corner_run / "corner.png",
+            include_parameters=["tau"],
+        )
+
+
 def test_pyproject_registers_psrspin_as_the_sole_software_identity():
     import tomllib
 

@@ -6,12 +6,12 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax import vmap
-from jaxtyping import ArrayLike, Float
+from jaxtyping import Float
 
 from .._shapes import (
     # integer types
     IntegerByEpoch,
-    IntegerScalar,
+    IntScalar,
     # matrix types
     MatrixMxD,
     MatrixMxDByEpoch,
@@ -37,7 +37,9 @@ from .._shapes import (
 )
 
 
-def log_likelihood(vec: VectorM, chol_cov: MatrixMxM, obs_dim: IntegerScalar) -> Scalar:
+def log_likelihood(
+    vec: VectorM, chol_cov: MatrixMxM, obs_dim: IntScalar
+) -> Float[jax.Array, ""]:
     # because we pass the Cholesky factor of S
     # det(S) = det(chol_S)^2, so log(det(S)) = 2 * sum(log(diag(chol_S)))
     logdet_cov = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_cov)))
@@ -73,9 +75,9 @@ def _prepend_initial_transition(
     Bs: VectorSByTransition,
     Qs: MatrixSxSByTransition,
 ) -> tuple[
-    Float[ArrayLike, "n_transitions+1 n_states n_states"],
-    Float[ArrayLike, "n_transitions+1 n_states"],
-    Float[ArrayLike, "n_transitions+1 n_states n_states"],
+    Float[jax.Array, "n_transitions+1 n_states n_states"],
+    Float[jax.Array, "n_transitions+1 n_states"],
+    Float[jax.Array, "n_transitions+1 n_states n_states"],
 ]:
     """Prepend the initial transition matrices to the arrays of per-transition matrices.
     The identity transition is used for the prior at epoch 0.
@@ -124,7 +126,7 @@ def step_epoch_whitening(
     (x, P_update), (innov, chol_S, K, _, _) = step_epoch((x, P), (F, B, Q, y, H, R))
     Xi_pred = F @ Xi_state
     design_innov = design_matrix_epoch - H @ Xi_pred
-    Xi_state: MatrixSxD = Xi_pred + K @ design_innov
+    Xi_state = Xi_pred + K @ design_innov
 
     # Whiten by solving L z = innov and L T_tilde = design_innov; S = L L^T.
     z: VectorM = jsp.linalg.solve_triangular(chol_S, innov, lower=True)
@@ -225,8 +227,9 @@ class JaxKalmanFilterBasics:
         )
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
         inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, design_matrix)
+        initial_carry: tuple[VectorS, MatrixSxS, MatrixSxD] = (x0, P0, Xi_state0)
         _, (z, whitened_design_matrix, logdet_S) = jax.lax.scan(
-            step_epoch_whitening, (x0, P0, Xi_state0), inputs
+            step_epoch_whitening, initial_carry, inputs
         )
         return z, whitened_design_matrix, jnp.sum(logdet_S)
 
@@ -395,7 +398,8 @@ def make_associative_filtering_elements(
             Fs[t], Bs[t], Hs[t + 1], Qs[t], Rs[t + 1], ys[t + 1]
         )
     )(scan_idx)
-    return tuple(
+    A, b, C, J, eta = (
         jnp.concatenate((first_elem[None, ...], remaining_elem), axis=0)
         for first_elem, remaining_elem in zip(first, remaining)
     )
+    return A, b, C, J, eta
