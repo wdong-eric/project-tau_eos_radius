@@ -36,6 +36,11 @@ class PintInputConfig(_StrictModel):
     parfile: Path
     timfile: Path
     allow_reduced_precision: StrictBool = False
+    ignore_first_days: StrictFloat = Field(
+        default=0.0,
+        ge=0.0,
+        description="ignore TOAs within this many days of the first TOA",
+    )
 
 
 class TwoComponentPhysicalConfig(_StrictModel):

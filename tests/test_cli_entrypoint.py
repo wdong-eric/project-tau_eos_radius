@@ -2,6 +2,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from psrspin import cli
 from psrspin import config as config_module
@@ -32,6 +33,7 @@ def test_cli_exposes_only_operational_run_overrides(capsys):
     help_text = capsys.readouterr().out
     assert "--output-directory" in help_text
     assert "--no-progress" in help_text
+    assert "--ignore-first-days" in help_text
     assert "PINT-backed" in help_text
     assert "--prior" not in help_text
     assert "--model" not in help_text
@@ -62,6 +64,81 @@ def test_cli_dispatches_the_resolved_config(monkeypatch, tmp_path):
     assert result == 0
     assert captured["config"].output.directory == output.resolve()
     assert captured["progress_bar"] is False
+
+
+@pytest.fixture
+def time_cut_config_path(tmp_path):
+    source = config_module.load_run_config(
+        Path(__file__).parents[1] / "configs" / "psrspin.example.toml"
+    )
+    payload = source.model_dump()
+    payload["input"]["ignore_first_days"] = 12.5
+    payload["output"]["directory"] = tmp_path / "original"
+    config = config_module.RunConfig.model_validate(payload)
+    path = tmp_path / "config.toml"
+    path.write_text(config_module.resolved_config_toml(config))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("override", "expected_days"), [(None, 12.5), ("0", 0.0), ("230.5", 230.5)]
+)
+def test_cli_time_cut_override_preserves_or_replaces_saved_value(
+    time_cut_config_path, monkeypatch, tmp_path, override, expected_days
+):
+    original = config_module.load_run_config(time_cut_config_path)
+    captured = {}
+    monkeypatch.setattr(
+        cli, "_execute",
+        lambda config, **kwargs: captured.update(config=config),
+    )
+    output = tmp_path / "override"
+    arguments = [
+        "run", str(time_cut_config_path), "--output-directory", str(output)
+    ]
+    if override is not None:
+        arguments.extend(["--ignore-first-days", override])
+
+    assert cli.main(arguments) == 0
+
+    dispatched = captured["config"]
+    assert isinstance(dispatched, config_module.RunConfig)
+    assert isinstance(dispatched.input, config_module.PintInputConfig)
+    assert dispatched.input.ignore_first_days == expected_days
+    assert dispatched.input.parfile == original.input.parfile
+    assert dispatched.input.timfile == original.input.timfile
+    assert dispatched.output.directory == output.resolve()
+    assert config_module.load_run_config(time_cut_config_path) == original
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+def test_cli_time_cut_rejects_invalid_days_before_execution(
+    time_cut_config_path, monkeypatch, value
+):
+    monkeypatch.setattr(
+        cli, "_execute",
+        lambda *args, **kwargs: pytest.fail("Invalid cutoff reached runtime execution"),
+    )
+
+    with pytest.raises(ValidationError, match="ignore_first_days"):
+        cli.main(
+            ["run", str(time_cut_config_path), f"--ignore-first-days={value}"]
+        )
+
+
+def test_cli_time_cut_requires_pint_input(time_cut_config_path, monkeypatch):
+    source = config_module.load_run_config(time_cut_config_path)
+    payload = source.model_dump()
+    payload["input"] = None
+    config = config_module.RunConfig.model_validate(payload)
+    time_cut_config_path.write_text(config_module.resolved_config_toml(config))
+    monkeypatch.setattr(
+        cli, "_execute",
+        lambda *args, **kwargs: pytest.fail("Missing PINT input reached runtime execution"),
+    )
+
+    with pytest.raises(ValueError, match="input|PINT"):
+        cli.main(["run", str(time_cut_config_path), "--ignore-first-days", "0"])
 
 
 def test_cli_dispatches_corner(monkeypatch, tmp_path):

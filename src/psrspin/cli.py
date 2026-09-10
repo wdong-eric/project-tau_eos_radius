@@ -36,6 +36,12 @@ def _parser() -> argparse.ArgumentParser:
         help="operational output-path override; model settings remain in TOML",
     )
     _ = run.add_argument("--no-progress", action="store_true")
+    _ = run.add_argument(
+        "--ignore-first-days",
+        type=float,
+        metavar="DAYS",
+        help="override [input].ignore_first_days (elapsed days) to skip early TOAs in the run",
+    )
     # corner plot command
     corner = commands.add_parser(
         "corner",
@@ -182,11 +188,21 @@ def main(argv: list[str] | None = None) -> int:
 
     Return zero after the selected command completes successfully.
     """
-    from psrspin.config import load_run_config
+    from psrspin.config import PintInputConfig, load_run_config
 
     args = _parser().parse_args(argv)
     if args.command == "run":
         config = load_run_config(args.config)
+        if args.ignore_first_days is not None:
+            if config.input is None:
+                raise ValueError("--ignore-first-days requires a PINT input")
+            source = PintInputConfig.model_validate(
+                {
+                    **config.input.model_dump(),
+                    "ignore_first_days": args.ignore_first_days,
+                }
+            )
+            config = config.model_copy(update={"input": source})
         if args.output_directory is not None:
             output = config.output.model_copy(
                 update={"directory": args.output_directory.expanduser().resolve()}

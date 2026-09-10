@@ -1,5 +1,6 @@
 import json
 import tomllib
+from copy import copy
 from dataclasses import FrozenInstanceError, fields, replace
 from pathlib import Path
 
@@ -8,9 +9,12 @@ import jax
 import numpy as np
 import pytest
 
-from psrspin.config import RunConfig, load_run_config
+from psrspin.config import RunConfig, load_run_config, resolved_config_toml
+from psrspin.observations import SpinPulsar
 from psrspin.parameters import UniformParameterSpec
 from psrspin.runtime import (
+    _select_unskipped_rows,
+    _subset_spin_pulsar,
     assemble_runtime,
     build_runtime,
     load_spin_pulsar,
@@ -88,6 +92,224 @@ def runtime():
     return build_runtime(_config())
 
 
+@pytest.fixture(scope="module")
+def time_cut_runtime():
+    from discovery.pulsar import Pulsar
+
+    # The first two rows share a nonzero ECORR coefficient; later rows are
+    # separate daily epochs. The SSB and physical clocks have distinct values.
+    times = np.array([0.0, 0.2, 86400.0, 172800.0])
+    pulsar = Pulsar()
+    pulsar.name = "J1234+5678"
+    pulsar.residuals = np.array([1.0, -2.0, 3.0, -4.0]) * 1.0e-6
+    pulsar.toas = times + 100.0
+    pulsar.toaerrs = np.full(times.size, 1.0e-6)
+    pulsar.freqs = np.linspace(800.0, 1400.0, times.size)
+    pulsar.pos = np.array([1.0, 0.0, 0.0])
+    pulsar.Mmat = np.arange(times.size, dtype=float)[:, None]
+    pulsar.fitpars = ("A1",)
+    pulsar.flags = {"be": np.full(times.size, "A")}
+    spin_pulsar = SpinPulsar(
+        pulsar=pulsar,
+        state_time_s=times,
+        omega_ref_rad_s=100.0,
+        timing_design_units=("1 / (Hz lsec)",),
+    )
+    return assemble_runtime(_config(input=None), spin_pulsar)
+
+
+@pytest.fixture
+def time_cut_config():
+    payload = _config().model_dump()
+    payload["physical"]["initial_delta_lag"] = "scaled_stationary_marginalized"
+    payload["parameters"].pop("delta_lag_0")
+    payload["parameters"]["initial_lag_variance_multiplier"] = _parameter(value=100.0)
+    # Make the GP contribution visible beside the microsecond measurement errors.
+    payload["parameters"]["J1234+5678_dmGP_log10_A"] = _parameter(value=-10.0)
+    return RunConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("ignore_first_days", "expected_rows"),
+    [
+        (0.0, [0, 1, 2, 3]),
+        (0.1 / 86400.0, [2, 3]),
+        (2.0, [3]),
+    ],
+)
+def test_time_cut_selects_complete_blocks_on_the_physical_clock(
+    time_cut_runtime, ignore_first_days, expected_rows
+):
+    blocks = time_cut_runtime.hybrid_model.measurement_model.row_indices_by_block
+    assert tuple(rows.tolist() for rows in blocks) == ([0, 1], [2], [3])
+
+    selected = _select_unskipped_rows(
+        time_cut_runtime, ignore_first_days=ignore_first_days
+    )
+
+    np.testing.assert_array_equal(selected, expected_rows)
+
+
+def test_time_cut_subsets_aligned_rows_and_preserves_clock_offset(time_cut_runtime):
+    pulsar = copy(time_cut_runtime.spin_pulsar.pulsar)
+    pulsar.toaerrs = np.array([1.0, 2.0, 3.0, 4.0]) * 1.0e-6
+    pulsar.flags = {
+        **pulsar.flags,
+        "row_id": np.array(["first", "second", "third", "fourth"]),
+    }
+    source = replace(time_cut_runtime.spin_pulsar, pulsar=pulsar)
+    original_arrays = {
+        name: getattr(pulsar, name).copy()
+        for name in ("residuals", "toaerrs", "freqs", "Mmat", "toas")
+    }
+    original_flags = {name: values.copy() for name, values in pulsar.flags.items()}
+    original_times = source.state_time_s.copy()
+    rows = np.array([2, 3])
+
+    retained = _subset_spin_pulsar(source, rows)
+
+    assert isinstance(retained, SpinPulsar)
+    assert retained is not source
+    assert retained.pulsar is not source.pulsar
+    assert retained.n_rows == 2
+    for name in ("residuals", "toaerrs", "freqs", "Mmat"):
+        np.testing.assert_array_equal(
+            getattr(retained.pulsar, name), original_arrays[name][rows]
+        )
+    np.testing.assert_array_equal(retained.state_time_s, [0.0, 86400.0])
+    np.testing.assert_array_equal(retained.pulsar.toas, [100.0, 86500.0])
+    assert retained.pulsar.flags.keys() == original_flags.keys()
+    for name, values in original_flags.items():
+        np.testing.assert_array_equal(retained.pulsar.flags[name], values[rows])
+        np.testing.assert_array_equal(source.pulsar.flags[name], values)
+    assert retained.pulsar.name == source.pulsar.name
+    assert retained.pulsar.fitpars == source.pulsar.fitpars
+    assert retained.timing_design_units == source.timing_design_units
+    assert retained.omega_ref_rad_s == source.omega_ref_rad_s
+    np.testing.assert_array_equal(retained.pulsar.pos, source.pulsar.pos)
+    for name, values in original_arrays.items():
+        np.testing.assert_array_equal(getattr(source.pulsar, name), values)
+    np.testing.assert_array_equal(source.state_time_s, original_times)
+
+
+@pytest.mark.parametrize(
+    ("ignore_first_days", "rows"),
+    [(0.0, [0, 1, 2, 3]), (1.0, [2, 3])],
+)
+def test_build_runtime_time_cut_restarts_the_configured_initial_prior(
+    time_cut_runtime, time_cut_config, monkeypatch, ignore_first_days, rows
+):
+    source = time_cut_runtime.spin_pulsar
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    payload = time_cut_config.model_dump()
+    payload["input"]["ignore_first_days"] = ignore_first_days
+    retained = build_runtime(RunConfig.model_validate(payload))
+
+    np.testing.assert_array_equal(
+        retained.spin_pulsar.pulsar.residuals, source.pulsar.residuals[rows]
+    )
+    origin_s = source.state_time_s[rows[0]]
+    np.testing.assert_array_equal(
+        retained.spin_pulsar.state_time_s, source.state_time_s[rows] - origin_s
+    )
+    np.testing.assert_array_equal(
+        retained.spin_pulsar.pulsar.toas, source.pulsar.toas[rows] - origin_s
+    )
+
+    hybrid = retained.hybrid_model
+    parameters = {**retained.registry.fixed_values, "tau": 1.0e5}
+    dynamics = hybrid.physical_model.prepare_dynamics(
+        {name: parameters[name] for name in hybrid.physical_parameter_names}
+    )
+    x_c = 1.0 / (1.0 + parameters["ratio"])
+    x_s = 1.0 - x_c
+    stationary_variance = 0.5 * parameters["Q_xitot"] * parameters["tau"] * (
+        parameters["p_xic"] / x_c**2 + (1.0 - parameters["p_xic"]) / x_s**2
+    )
+    np.testing.assert_allclose(
+        dynamics.P0, np.diag([0.0, 0.0, 100.0 * stationary_variance]),
+        rtol=1.0e-14, atol=0.0,
+    )
+    assert retained.config.input.ignore_first_days == ignore_first_days
+
+
+def test_build_runtime_time_cut_rebuilds_gp_on_the_retained_span(
+    time_cut_runtime, time_cut_config, monkeypatch
+):
+    from discovery import const
+
+    source = time_cut_runtime.spin_pulsar
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    payload = time_cut_config.model_dump()
+    payload["input"]["ignore_first_days"] = 1.0
+    config = RunConfig.model_validate(payload)
+    retained = build_runtime(config)
+    retained_linear = retained.hybrid_model.linear_design_model
+    pulsar = retained.spin_pulsar.pulsar
+    parameters = retained.registry.fixed_values
+
+    # Discovery uses f_k = k / span, sin/cos order, and the 1400-MHz DM scale.
+    span_s = np.ptp(pulsar.toas)
+    assert span_s == 86400.0
+    frequency_hz = 1.0 / span_s
+    phase = 2.0 * np.pi * frequency_hz * pulsar.toas
+    dm_scale = (1400.0 / pulsar.freqs) ** 2
+    expected_design = np.column_stack(
+        [dm_scale * np.sin(phase), dm_scale * np.cos(phase), pulsar.Mmat]
+    )
+    gamma = parameters["J1234+5678_dmGP_gamma"]
+    log10_amplitude = parameters["J1234+5678_dmGP_log10_A"]
+    # The first Fourier bin has df = f; each sine/cosine coefficient gets PSD*df.
+    dm_variance = (
+        10.0 ** (2.0 * log10_amplitude) / (12.0 * np.pi**2)
+        * const.fyr ** (gamma - 3.0) * frequency_hz ** (-gamma) * frequency_hz
+    )
+    expected_covariance = np.diag([dm_variance, dm_variance, 1.0e-12])
+    np.testing.assert_allclose(
+        retained_linear.evaluate_design_matrix(parameters), expected_design,
+        rtol=1.0e-14, atol=0.0,
+    )
+    np.testing.assert_allclose(
+        retained_linear.evaluate_coefficient_covariance(parameters),
+        expected_covariance, rtol=1.0e-14, atol=0.0,
+    )
+    assert retained_linear.gaussian_design_labels == ("A1",)
+    assert retained_linear.gaussian_design_units == ("1 / (Hz lsec)",)
+
+
+def test_build_runtime_time_cut_sampler_uses_the_final_hybrid_model(
+    time_cut_runtime, time_cut_config, monkeypatch
+):
+    import numpyro.handlers as handlers
+
+    source = time_cut_runtime.spin_pulsar
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    payload = time_cut_config.model_dump()
+    payload["input"]["ignore_first_days"] = 1.0
+    config = RunConfig.model_validate(payload)
+    retained = build_runtime(config)
+    full = assemble_runtime(config, source)
+    sampled_values = {"tau": 1.0e5}
+    parameters = {**retained.registry.fixed_values, **sampled_values}
+    expected = retained.hybrid_model.log_likelihood(parameters)
+    assert np.isfinite(expected)
+    # This difference ensures a stale full-data closure would be detected below.
+    assert abs(expected - full.hybrid_model.log_likelihood(parameters)) > 1.0e-3
+
+    trace = handlers.trace(
+        handlers.seed(
+            handlers.substitute(retained.numpyro_model, data=sampled_values),
+            rng_seed=0,
+        )
+    ).get_trace()
+
+    assert set(retained.registry.sampled_names) == set(sampled_values)
+    np.testing.assert_allclose(
+        trace["log_likelihood"]["fn"].log_factor, expected,
+        rtol=1.0e-13, atol=1.0e-10,
+    )
+
+
 def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     assert runtime.spin_pulsar.pulsar.name == "J1234+5678"
     assert runtime.hybrid_model.physical_model.N_STATES == 3
@@ -129,10 +351,14 @@ def test_measurement_patterns_preserve_exact_registry_and_likelihood(runtime):
     assert patterned.registry.entries == exact.registry.entries
     assert patterned.registry.parameter_names == patterned.hybrid_model.parameter_names
     assert set(patterned.registry.sampled_names) == {
-        "tau", "J1234+5678_A_efac", "J1234+5678_B_efac"
+        "tau",
+        "J1234+5678_A_efac",
+        "J1234+5678_B_efac",
     }
     assert set(patterned.config.measurement.parameters) == {
-        "*_efac", "*_log10_t2equad", "*_log10_ecorr"
+        "*_efac",
+        "*_log10_t2equad",
+        "*_log10_ecorr",
     }
     parameters = {
         **patterned.registry.fixed_values,
@@ -205,7 +431,9 @@ def test_runtime_uses_configured_equad_convention_in_measurement_blocks(
     }
 
     assert tuple(rows.tolist() for rows in measurement.row_indices_by_block) == (
-        [0], [1], [2]
+        [0],
+        [1],
+        [2],
     )
     assert all(
         assembled.registry.owner_by_name[name] == "measurement"
@@ -215,9 +443,9 @@ def test_runtime_uses_configured_equad_convention_in_measurement_blocks(
     # Every row is a singleton ECORR epoch, adding (0.1 us)^2 to the variance.
     expected_variance_s2 = (np.asarray(expected_diagonal_us2) + 0.01) * 1.0e-12
     eager = measurement.evaluate(parameters, n_states=3).R_padded
-    compiled = jax.jit(
-        lambda theta: measurement.evaluate(theta, n_states=3).R_padded
-    )(parameters)
+    compiled = jax.jit(lambda theta: measurement.evaluate(theta, n_states=3).R_padded)(
+        parameters
+    )
     for covariance in (eager, compiled):
         np.testing.assert_allclose(
             covariance[:, 0, 0], expected_variance_s2, rtol=1.0e-14, atol=0.0
@@ -498,9 +726,7 @@ def test_multichain_runtime_uses_chain_specific_default_initialization(
 
     assert "init_values" not in calls
     assert "init_params" not in calls
-    assert calls["checkpoint_path"] == (
-        config.output.directory / "nuts_checkpoint.pkl"
-    )
+    assert calls["checkpoint_path"] == (config.output.directory / "nuts_checkpoint.pkl")
     assert calls["checkpoint_every"] == config.sampler.checkpoint_every
 
 
@@ -577,9 +803,7 @@ def test_inputless_runtime_has_no_pint_input_snapshot(monkeypatch, tmp_path, run
     assert not (output / "inputs").exists()
 
 
-def test_runtime_enforces_the_pinned_discovery_revision(
-    monkeypatch, tmp_path, runtime
-):
+def test_runtime_enforces_the_pinned_discovery_revision(monkeypatch, tmp_path, runtime):
     class WrongDiscoveryDistribution:
         @staticmethod
         def read_text(name):
@@ -605,9 +829,7 @@ def test_runtime_trusts_configured_pint_files_when_snapshotting(monkeypatch, tmp
     timfile = tmp_path / "source.tim"
     parfile.write_bytes((PINT_DATA / "binary_bt.par").read_bytes())
     timfile.write_bytes((PINT_DATA / "binary_bt.tim").read_bytes())
-    source = _config().input.model_copy(
-        update={"parfile": parfile, "timfile": timfile}
-    )
+    source = _config().input.model_copy(update={"parfile": parfile, "timfile": timfile})
     output = tmp_path / "changed-source"
     runtime = build_runtime(_config(input=source, output={"directory": output}))
     timfile.write_bytes(timfile.read_bytes() + b"\n")
@@ -652,6 +874,108 @@ def _fake_jaxns(model_fn, **kwargs):
         }
     )
     return idata
+
+
+@pytest.mark.parametrize("saved_days", [0.0, 1.0])
+def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
+    monkeypatch, tmp_path, time_cut_runtime, saved_days
+):
+    output = tmp_path / "time-cut-resume"
+    monkeypatch.setattr(
+        "psrspin.runtime.load_spin_pulsar", lambda config: time_cut_runtime.spin_pulsar
+    )
+    calls = []
+
+    def fake_jaxns(model_fn, **kwargs):
+        calls.append(kwargs)
+        return _fake_jaxns(model_fn, **kwargs)
+
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", fake_jaxns)
+    payload = _jaxns_config(output).model_dump()
+    payload["input"]["ignore_first_days"] = saved_days
+    runtime = build_runtime(RunConfig.model_validate(payload))
+    run_configured_runtime(runtime, progress_bar=False)
+
+    saved_path = output / "resolved_config.toml"
+    assert load_run_config(saved_path).input.ignore_first_days == saved_days
+    if saved_days == 0.0:
+        # Configurations saved before this option existed mean an uncut dataset.
+        saved_path.write_text(
+            saved_path.read_text().replace("ignore_first_days = 0.0\n", "")
+        )
+        assert "ignore_first_days" not in tomllib.loads(saved_path.read_text())["input"]
+        assert load_run_config(saved_path).input.ignore_first_days == 0.0
+    saved_bytes = saved_path.read_bytes()
+
+    replay = build_runtime(load_run_config(saved_path))
+    run_configured_runtime(replay, progress_bar=False)
+
+    assert len(calls) == 2
+    assert saved_path.read_bytes() == saved_bytes
+    np.testing.assert_array_equal(
+        replay.spin_pulsar.state_time_s, runtime.spin_pulsar.state_time_s
+    )
+    if saved_days == 0.0:
+        before = {
+            path.relative_to(output): path.read_bytes()
+            for path in output.rglob("*") if path.is_file()
+        }
+        payload["input"]["ignore_first_days"] = 1.0
+        changed = build_runtime(RunConfig.model_validate(payload))
+        with pytest.raises(
+            RuntimeError, match=r"ignore_first_days=0\.0.*ignore_first_days=1\.0"
+        ):
+            run_configured_runtime(changed, progress_bar=False)
+        assert len(calls) == 2
+        assert {
+            path.relative_to(output): path.read_bytes()
+            for path in output.rglob("*") if path.is_file()
+        } == before
+
+
+@pytest.mark.parametrize("backend", ["nuts", "jaxns"])
+def test_time_cut_change_is_rejected_before_resuming_either_sampler(
+    monkeypatch, tmp_path, time_cut_runtime, backend
+):
+    output = tmp_path / backend
+    output.mkdir()
+    source = (
+        _config(output={"directory": output})
+        if backend == "nuts" else _jaxns_config(output)
+    )
+    payload = source.model_dump()
+    payload["input"]["ignore_first_days"] = 1.0
+    saved = RunConfig.model_validate(payload)
+    (output / "resolved_config.toml").write_text(resolved_config_toml(saved))
+    checkpoint = "nuts_checkpoint.pkl" if backend == "nuts" else "nested_checkpoint.json"
+    (output / checkpoint).write_bytes(b"existing checkpoint\n")
+    (output / "inputs").mkdir()
+    (output / "inputs" / "source.tim").write_bytes(b"existing input snapshot\n")
+    before = {
+        path.relative_to(output): path.read_bytes()
+        for path in output.rglob("*") if path.is_file()
+    }
+    monkeypatch.setattr(
+        "psrspin.runtime.load_spin_pulsar", lambda config: time_cut_runtime.spin_pulsar
+    )
+
+    def unexpected_sampler(*args, **kwargs):
+        pytest.fail("A changed cutoff reached the sampler")
+
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", unexpected_sampler)
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", unexpected_sampler)
+    payload["input"]["ignore_first_days"] = 0.5
+    changed = build_runtime(RunConfig.model_validate(payload))
+
+    with pytest.raises(
+        RuntimeError, match=r"ignore_first_days=1\.0.*ignore_first_days=0\.5"
+    ):
+        run_configured_runtime(changed, progress_bar=False)
+
+    assert {
+        path.relative_to(output): path.read_bytes()
+        for path in output.rglob("*") if path.is_file()
+    } == before
 
 
 def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
@@ -700,10 +1024,10 @@ def test_jaxns_warns_and_persists_evidence_with_improper_flat_components(
         for name in ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot"):
             payload["parameters"].pop(name)
     else:
-        payload["linear_components"]["timing"] = {
-            "mode": "improper_flat_marginalized"
-        }
-    configured = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+        payload["linear_components"]["timing"] = {"mode": "improper_flat_marginalized"}
+    configured = assemble_runtime(
+        RunConfig.model_validate(payload), runtime.spin_pulsar
+    )
 
     with caplog.at_level("WARNING", logger="psrspin.runtime"):
         idata = run_configured_runtime(configured, progress_bar=False)
@@ -752,18 +1076,14 @@ def test_sampling_failure_leaves_only_first_run_inputs(monkeypatch, tmp_path):
     assert not any(".tmp" in path.name for path in output.iterdir())
 
 
-def test_jaxns_nonconvergence_is_persisted_and_fails_clearly(
-    monkeypatch, tmp_path
-):
+def test_jaxns_nonconvergence_is_persisted_and_fails_clearly(monkeypatch, tmp_path):
     def nonconverged_jaxns(model_fn, **kwargs):
         idata = _fake_jaxns(model_fn, **kwargs)
         idata.attrs["termination_reason"] = 2
         idata.attrs["converged"] = 0
         return idata
 
-    monkeypatch.setattr(
-        "psrspin.runtime.run_numpyro_model_nested", nonconverged_jaxns
-    )
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", nonconverged_jaxns)
     output = tmp_path / "nonconverged"
     runtime = build_runtime(_jaxns_config(output))
 

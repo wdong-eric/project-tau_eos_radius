@@ -14,7 +14,7 @@ import json
 import logging
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import distribution
 from pathlib import Path
 from typing import assert_never
@@ -26,6 +26,7 @@ from psrspin.config import (
     JaxnsSamplerConfig,
     NUTSSamplerConfig,
     RunConfig,
+    load_run_config,
     resolved_config_toml,
 )
 from psrspin.hybrid import HybridModel
@@ -36,6 +37,7 @@ from psrspin.inference import (
 )
 from psrspin.io import atomic_destination
 from psrspin.observations import (
+    SECONDS_PER_DAY,
     SpinPulsar,
     build_timing_observation_model,
     load_spin_pulsar_from_pint,
@@ -199,13 +201,48 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
     )
 
 
-def build_runtime(config: RunConfig) -> RuntimeComponents:
-    """Load the configured pulsar and assemble one inference runtime.
+def _select_unskipped_rows(
+    runtime: RuntimeComponents, *, ignore_first_days: float
+) -> np.ndarray:
+    times = runtime.spin_pulsar.state_time_s
+    blocks = runtime.hybrid_model.measurement_model.row_indices_by_block
+    cutoff_s = ignore_first_days * SECONDS_PER_DAY
 
-    This convenience function is exactly the composition of
-    :func:`load_spin_pulsar` and :func:`assemble_runtime`, so ``config.input``
-    must declare a PINT input.  Call :func:`assemble_runtime` directly when the
-    pulsar already exists in memory.
+    kept_blocks = [rows for rows in blocks if np.all(times[rows] >= cutoff_s)]
+    return np.sort(np.concatenate(kept_blocks))
+
+
+def _subset_spin_pulsar(source: SpinPulsar, rows: np.ndarray) -> SpinPulsar:
+    from copy import copy
+
+    pulsar = copy(source.pulsar)
+    pulsar.residuals = source.pulsar.residuals[rows]
+    pulsar.toaerrs = source.pulsar.toaerrs[rows]
+    pulsar.freqs = source.pulsar.freqs[rows]
+    pulsar.Mmat = source.pulsar.Mmat[rows, :]
+    pulsar.flags = {k: v[rows] for k, v in source.pulsar.flags.items()}
+    origin_s = source.state_time_s[rows[0]]
+    pulsar.toas = source.pulsar.toas[rows] - origin_s
+    return replace(
+        source, pulsar=pulsar, state_time_s=source.state_time_s[rows] - origin_s
+    )
+
+
+def build_runtime(config: RunConfig) -> RuntimeComponents:
+    """Load a PINT pulsar and apply its configured early-data cut once.
+
+    ``config.input`` must declare a PINT input. The full dataset is loaded and
+    assembled first. A positive ``ignore_first_days`` retains only complete
+    measurement blocks whose physical row times all reach the cutoff, measured
+    in elapsed days from the first observation. Both relative clocks are
+    rebased by the first retained physical row time, and the configured
+    initial-state prior starts afresh on the retained measurement epochs.
+
+    The GP is rebuilt on the retained TOAs, so its Fourier frequencies and
+    coefficient covariance use the retained observation span. PINT timing
+    products are sliced without a refit. A zero cutoff returns the full runtime.
+    Call :func:`assemble_runtime` directly for an existing in-memory pulsar;
+    that function assembles the supplied data without applying this cutoff.
 
     Schematic example
     -----------------
@@ -217,7 +254,14 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
 
     Sampling and artifact persistence remain downstream operations.
     """
-    return assemble_runtime(config, load_spin_pulsar(config))
+    full_runtime = assemble_runtime(config, load_spin_pulsar(config))
+    if config.input is None or config.input.ignore_first_days == 0.0:
+        return full_runtime
+
+    _ignore_first_days = config.input.ignore_first_days
+    _rows = _select_unskipped_rows(full_runtime, ignore_first_days=_ignore_first_days)
+    _subset_pulsar = _subset_spin_pulsar(full_runtime.spin_pulsar, rows=_rows)
+    return assemble_runtime(config, _subset_pulsar)
 
 
 def _run_nuts(
@@ -310,6 +354,7 @@ def run_configured_runtime(
     resolved configuration are saved. The directory is thereafter treated as
     belonging to that run: NUTS refuses to overwrite ``samples.nc``, while
     jaxns owns compatibility checks for its checkpoint and weighted results.
+    Reuse also requires the saved and requested early-data cutoffs to agree.
     Final sampler artifacts are atomically published.
 
     A jaxns termination reason satisfies the configured evidence criterion only
@@ -377,7 +422,25 @@ def run_configured_runtime(
         raise FileExistsError("NUTS samples already exist for this run")
 
     resolved_config_path = output / "resolved_config.toml"
-    if not resolved_config_path.exists():
+    if resolved_config_path.exists():
+        logger.info(
+            "resolved config already exists at %s; reusing it for this run",
+            resolved_config_path,
+        )
+        previous = load_run_config(resolved_config_path)
+        previous_skipdays = (
+            previous.input.ignore_first_days if previous.input is not None else 0.0
+        )
+        requested_skipdays = (
+            runtime.config.input.ignore_first_days
+            if runtime.config.input is not None
+            else 0.0
+        )
+        if previous_skipdays != requested_skipdays:
+            raise RuntimeError(
+                f"resolved config has ignore_first_days={previous_skipdays}, different from requested ignore_first_days={requested_skipdays}"
+            )
+    else:
         artifact_output = runtime.config.output.model_copy(
             update={"directory": Path(".")}
         )
@@ -398,6 +461,7 @@ def run_configured_runtime(
             artifact_config = artifact_config.model_copy(
                 update={"input": artifact_input}
             )
+        logger.info("writing resolved config to %s", resolved_config_path)
         with atomic_destination(resolved_config_path) as temporary:
             temporary.write_text(
                 resolved_config_toml(artifact_config), encoding="utf-8"
@@ -445,6 +509,7 @@ def run_configured_runtime(
 
     with atomic_destination(samples_path) as temporary:
         idata.to_netcdf(str(temporary))
+        logger.info("saved posterior samples to %s", samples_path)
     with atomic_destination(output / "sampler_diagnostics.json") as temporary:
         temporary.write_text(
             json.dumps(diagnostics, indent=2, sort_keys=True) + "\n",

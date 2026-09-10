@@ -101,6 +101,38 @@ def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
     assert round_trip == config
 
 
+@pytest.mark.parametrize("ignore_first_days", [None, 230.5])
+def test_input_time_cut_is_preserved_in_resolved_toml(tmp_path, ignore_first_days):
+    document = _toml()
+    if ignore_first_days is not None:
+        document = document.replace(
+            "[input]", f"[input]\nignore_first_days = {ignore_first_days}"
+        )
+    path = tmp_path / "config.toml"
+    path.write_text(document)
+
+    config = load_run_config(path)
+    expected_days = 0.0 if ignore_first_days is None else ignore_first_days
+    assert config.input.ignore_first_days == expected_days
+
+    resolved_path = tmp_path / "resolved_config.toml"
+    resolved_path.write_text(resolved_config_toml(config))
+    resolved = __import__("tomllib").loads(resolved_path.read_text())
+    assert resolved["input"]["ignore_first_days"] == expected_days
+    assert load_run_config(resolved_path) == config
+
+
+@pytest.mark.parametrize("value", ["-1.0", "nan", "inf"])
+def test_input_time_cut_requires_finite_nonnegative_days(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(_toml().replace("[input]", f"[input]\nignore_first_days = {value}"))
+
+    with pytest.raises(ValidationError, match="ignore_first_days") as error:
+        load_run_config(path)
+
+    assert error.value.errors()[0]["loc"] == ("input", "ignore_first_days")
+
+
 def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
     document = _toml()
     document = document[: document.index("[input]")] + document[

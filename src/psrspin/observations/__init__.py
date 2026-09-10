@@ -8,7 +8,7 @@ remain in :mod:`psrspin.statespace`; sampler execution remains in
 """
 
 from .data import SpinPulsar
-from .pint import load_spin_pulsar_from_pint
+from .pint import SECONDS_PER_DAY, load_spin_pulsar_from_pint
 from .timing_blocks import (
     TimingMeasurementBlocks,
     TimingObservationModel,
@@ -16,6 +16,7 @@ from .timing_blocks import (
 )
 
 __all__ = [
+    "SECONDS_PER_DAY",
     "SpinPulsar",
     "TimingMeasurementBlocks",
     "TimingObservationModel",

@@ -21,6 +21,7 @@ import numpy as np
 
 from psrspin.observations.data import SpinPulsar
 
+SECONDS_PER_DAY = 86400.0
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
 
 
@@ -285,7 +286,7 @@ def load_spin_pulsar_from_pint(
     # Apply one stable physical-time permutation to every row product exactly once.
     order = np.argsort(state_mjd, kind="stable")
     origin_mjd_tdb = np.longdouble(state_mjd[order[0]])
-    seconds_per_day = np.longdouble(86400.0)
+    seconds_per_day = np.longdouble(SECONDS_PER_DAY)
     state_time_s = np.asarray(
         (state_mjd - origin_mjd_tdb) * seconds_per_day, dtype=np.float64
     )
