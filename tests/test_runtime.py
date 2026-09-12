@@ -6,6 +6,7 @@ from pathlib import Path
 
 import arviz as az
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -452,7 +453,8 @@ def test_runtime_uses_configured_equad_convention_in_measurement_blocks(
         )
 
 
-def test_runtime_assembles_marginalized_physical_modes(runtime):
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def test_runtime_assembles_marginalized_physical_modes(runtime, coordinates):
     parameters = dict(runtime.config.parameters)
     marginalized_names = {
         "delta_phic_0",
@@ -462,10 +464,13 @@ def test_runtime_assembles_marginalized_physical_modes(runtime):
     }
     for name in marginalized_names:
         parameters.pop(name)
+    if coordinates == "phic_omgc_xsdlag":
+        parameters.pop("lag")
     config = _config(
         input=None,
         physical={
             "kind": "two_component",
+            "state_coordinates": coordinates,
             "initial_delta_lag": "stationary_marginalized",
             "phase_spin_spindown": "improper_flat_marginalized",
         },
@@ -475,11 +480,71 @@ def test_runtime_assembles_marginalized_physical_modes(runtime):
     assembled = assemble_runtime(config, runtime.spin_pulsar)
     physical_model = assembled.hybrid_model.physical_model
 
+    assert physical_model.state_coordinates == coordinates
     assert physical_model.marginalize_initial_delta_lag
     assert physical_model.marginalize_phase_spin_spindown
     assert marginalized_names.isdisjoint(assembled.hybrid_model.parameter_names)
     assert marginalized_names.isdisjoint(assembled.registry.parameter_names)
     assert assembled.registry.parameter_names == assembled.hybrid_model.parameter_names
+
+
+def test_runtime_rejects_lag_in_scaled_departure_coordinates(runtime):
+    payload = runtime.config.model_dump()
+    payload["physical"]["state_coordinates"] = "phic_omgc_xsdlag"
+    with pytest.raises(ValueError, match=r"unknown=\['lag'\]"):
+        assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+
+
+@pytest.mark.parametrize("flat_timing", [False, True])
+@pytest.mark.parametrize(
+    "initial_lag",
+    ["explicit_parameter", "stationary_marginalized", "scaled_stationary_marginalized"],
+)
+def test_runtime_coordinates_preserve_hybrid_likelihood_and_gradient(
+    runtime, flat_timing, initial_lag
+):
+    results = []
+    for coordinates in ("phic_omgc_omgs", "phic_omgc_xsdlag"):
+        payload = runtime.config.model_dump()
+        payload["physical"]["state_coordinates"] = coordinates
+        payload["physical"]["initial_delta_lag"] = initial_lag
+        if coordinates == "phic_omgc_xsdlag":
+            payload["parameters"].pop("lag")
+        if initial_lag != "explicit_parameter":
+            payload["parameters"].pop("delta_lag_0")
+        else:
+            payload["parameters"]["delta_lag_0"] = _parameter(value=1.0e-9)
+        if initial_lag == "scaled_stationary_marginalized":
+            payload["parameters"]["initial_lag_variance_multiplier"] = _parameter(value=100.0)
+        if flat_timing:
+            payload["physical"]["phase_spin_spindown"] = "improper_flat_marginalized"
+            for name in ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot"):
+                payload["parameters"].pop(name)
+        assembled = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+        parameters = {**assembled.registry.fixed_values, "tau": 1.0e5}
+
+        def loglike(theta):
+            # Log coordinates compare derivatives of the three positive physical
+            # scales without allowing their different units to hide discrepancies.
+            return assembled.hybrid_model.log_likelihood({
+                **parameters,
+                "tau": jnp.exp(theta[0]),
+                "ratio": jnp.exp(theta[1]),
+                "Q_xitot": jnp.exp(theta[2]),
+                "p_xic": theta[3],
+            })
+
+        theta = jnp.array([
+            np.log(parameters["tau"]), np.log(parameters["ratio"]),
+            np.log(parameters["Q_xitot"]), parameters["p_xic"],
+        ])
+        value, gradient = jax.jit(jax.value_and_grad(loglike))(theta)
+        assert np.isfinite(value)
+        assert np.all(np.isfinite(gradient))
+        results.append((value, gradient))
+
+    np.testing.assert_allclose(results[1][0], results[0][0], rtol=0.0, atol=2.0e-9)
+    np.testing.assert_allclose(results[1][1], results[0][1], rtol=1.0e-7, atol=1.0e-8)
 
 
 def test_runtime_assembles_one_component_flat_marginalization(runtime):
@@ -562,14 +627,19 @@ def test_loading_or_building_runtime_requires_a_pint_input(loader):
     ],
     ids=("explicit", "stationary", "scaled-one", "scaled-hundred", "scaled-sampled"),
 )
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
 def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(
-    runtime, initial_delta_lag, multiplier
+    runtime, initial_delta_lag, multiplier, coordinates
 ):
     name = "initial_lag_variance_multiplier"
     payload = runtime.config.model_dump()
     payload["input"] = None
     payload["physical"]["initial_delta_lag"] = initial_delta_lag
+    payload["physical"]["state_coordinates"] = coordinates
     expected_physical_names = set(runtime.hybrid_model.physical_parameter_names)
+    if coordinates == "phic_omgc_xsdlag":
+        payload["parameters"].pop("lag")
+        expected_physical_names.remove("lag")
     if initial_delta_lag != "explicit_parameter":
         payload["parameters"].pop("delta_lag_0")
         expected_physical_names.remove("delta_lag_0")
@@ -580,6 +650,7 @@ def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(
     hybrid = assembled.hybrid_model
 
     assert hybrid.physical_model.initial_delta_lag == initial_delta_lag
+    assert hybrid.physical_model.state_coordinates == coordinates
     assert set(hybrid.physical_parameter_names) == expected_physical_names
     assert assembled.registry.parameter_names == hybrid.parameter_names
     assert (name in hybrid.parameter_domains) == (multiplier is not None)

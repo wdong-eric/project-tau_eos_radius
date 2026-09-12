@@ -122,6 +122,35 @@ def test_input_time_cut_is_preserved_in_resolved_toml(tmp_path, ignore_first_day
     assert load_run_config(resolved_path) == config
 
 
+@pytest.mark.parametrize("coordinates", [None, "phic_omgc_omgs", "phic_omgc_xsdlag"])
+def test_state_coordinates_are_preserved_in_resolved_toml(tmp_path, coordinates):
+    document = _toml()
+    if coordinates is not None:
+        document = document.replace(
+            "[physical]", f'[physical]\nstate_coordinates = "{coordinates}"'
+        )
+    path = tmp_path / "config.toml"
+    path.write_text(document)
+    config = load_run_config(path)
+    expected = "phic_omgc_omgs" if coordinates is None else coordinates
+    assert config.physical.state_coordinates == expected
+
+    resolved_path = tmp_path / "resolved_config.toml"
+    resolved_path.write_text(resolved_config_toml(config))
+    resolved = __import__("tomllib").loads(resolved_path.read_text())
+    assert resolved["physical"]["state_coordinates"] == expected
+    assert load_run_config(resolved_path) == config
+
+
+def test_config_rejects_unknown_state_coordinates(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(_toml().replace(
+        "[physical]", '[physical]\nstate_coordinates = "phic_omgc_dlag"'
+    ))
+    with pytest.raises(ValidationError, match="state_coordinates"):
+        load_run_config(path)
+
+
 @pytest.mark.parametrize("value", ["-1.0", "nan", "inf"])
 def test_input_time_cut_requires_finite_nonnegative_days(tmp_path, value):
     path = tmp_path / "config.toml"

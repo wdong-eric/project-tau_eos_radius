@@ -22,14 +22,19 @@ allow_reduced_precision = false
 selection_flag = "be"
 equad_convention = "t2equad"
 
-# The reduced physical state is (delta_phi_c, delta_omega_c, delta_omega_s).
+# This example uses (delta_phi_c, delta_omega_c, a), where
+# a = x_s * (lag - delta_omega_c + delta_omega_s) and x_s = ratio / (1 + ratio).
+# To use the original state, select "phic_omgc_omgs" and enable the fixed lag
+# declaration below. Omitting state_coordinates defaults to that original state.
 # Marginalized quantities must not also be declared under [parameters]. Switch
 # the corresponding mode to explicit before enabling its commented priors below.
 # initial_delta_lag selects "explicit_parameter", "stationary_marginalized", or
 # "scaled_stationary_marginalized". The scaled mode requires the variance
 # multiplier below and still marginalizes delta_lag_0 with zero prior mean.
+# That variance multiplier is independent of the choice of state coordinates.
 [physical]
 kind = "two_component"
+state_coordinates = "phic_omgc_xsdlag"
 initial_delta_lag = "stationary_marginalized"
 phase_spin_spindown = "improper_flat_marginalized"
 
@@ -73,12 +78,15 @@ kind = "uniform"
 low = 0.0
 high = 1.0
 
-# Equilibrium lag only locates the hidden superfluid-frequency coordinate in
-# phase-only inference; the crust timing likelihood cannot update it.
-[parameters.lag]
-kind = "fixed"
-value = 0.0
+# Declare lag only with state_coordinates = "phic_omgc_omgs". It locates the
+# hidden superfluid-frequency coordinate and must be fixed in phase-only fits.
+# With "phic_omgc_xsdlag", omit this table entirely.
+# [parameters.lag]
+# kind = "fixed"
+# value = 0.0
 
+# When explicit, delta_lag_0 remains the physical departure in rad/s in both
+# coordinate systems. The scaled-state initializer applies x_s internally.
 # [parameters.delta_lag_0]
 # kind = "uniform"
 # low = -1.0e-8
@@ -86,6 +94,8 @@ value = 0.0
 
 # Only declare this parameter with initial_delta_lag = "scaled_stationary_marginalized".
 # At the first state epoch, Var(delta_lag_0) = multiplier * V_stationary.
+# In scaled coordinates, P0[2,2] = x_s^2 * Var(delta_lag_0); the implementation
+# evaluates this variance directly without forming the unscaled variance first.
 # The multiplier is dimensionless and nonnegative.
 # Values other than 1 give nonstationary initial lag variance.
 # [parameters.initial_lag_variance_multiplier]

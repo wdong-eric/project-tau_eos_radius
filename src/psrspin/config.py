@@ -44,7 +44,24 @@ class PintInputConfig(_StrictModel):
 
 
 class TwoComponentPhysicalConfig(_StrictModel):
-    """If either `initial_delta_lag` or `phase_spin_spindown` is omitted, the default is to declare them as an explicit parameters."""
+    """Choose the two-component state coordinates and initial/timing priors.
+
+    Defaults retain the original ``(phic, omgc, omgs)`` coordinates and explicit
+    initial-lag and phase/spin/spin-down parameters. ``phic_omgc_xsdlag`` uses
+    ``(phic, omgc, a)``, where ``a = x_s * (lag - omgc + omgs)``. It removes
+    ``lag`` from the required parameters while keeping ``delta_lag_0`` in its
+    physical, unscaled units whenever that initial departure is explicit.
+    Coordinate choice does not change the meaning of either prior setting.
+
+    >>> TwoComponentPhysicalConfig(kind="two_component").state_coordinates
+    'phic_omgc_omgs'
+    >>> config = TwoComponentPhysicalConfig(
+    ...     kind="two_component", state_coordinates="phic_omgc_xsdlag",
+    ...     initial_delta_lag="stationary_marginalized",
+    ... )
+    >>> config.marginalize_initial_delta_lag
+    True
+    """
 
     kind: Literal["two_component"]
     initial_delta_lag: Literal[
@@ -55,6 +72,7 @@ class TwoComponentPhysicalConfig(_StrictModel):
     phase_spin_spindown: Literal[
         "improper_flat_marginalized", "explicit_parameters"
     ] = "explicit_parameters"
+    state_coordinates: Literal["phic_omgc_omgs", "phic_omgc_xsdlag"] = "phic_omgc_omgs"
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:

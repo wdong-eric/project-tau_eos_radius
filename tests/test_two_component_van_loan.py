@@ -24,7 +24,7 @@ def test_projected_four_state_oracle_agrees_with_production(tau):
     F_reference, Q_reference, B_reference = project_four_state_to_observed_three_state(
         F4, Q4, B4
     )
-    F_production, Q_production, B_production = two_component.make_KFmats_FQB_2C_xi3(
+    F_production, Q_production, B_production = two_component.make_KFmats_FQB_phic_omgc_omgs(
         dts=dts, tau=tau, **PARAMS
     )
 
@@ -58,7 +58,7 @@ def test_process_covariance_matches_oracle_near_torque_endpoints(p_xic):
     dts = u * _PARAMS["tau"]
     F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, p_xic=p_xic, **_PARAMS)
     _, Q_ref, _ = project_four_state_to_observed_three_state(F4, Q4, B4)
-    _, Q_production, _ = two_component.make_KFmats_FQB_2C_xi3(
+    _, Q_production, _ = two_component.make_KFmats_FQB_phic_omgc_omgs(
         dts=dts, p_xic=p_xic, **_PARAMS
     )
     np.testing.assert_allclose(np.asarray(Q_production), Q_ref, rtol=1.0e-8, atol=0.0)

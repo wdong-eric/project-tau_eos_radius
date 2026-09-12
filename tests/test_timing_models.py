@@ -45,6 +45,56 @@ def _one_component_params(**overrides):
     return params
 
 
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
+@pytest.mark.parametrize("flat_timing", [False, True])
+@pytest.mark.parametrize(
+    "initial_lag", ["explicit_parameter", "stationary_marginalized", "scaled_stationary_marginalized"]
+)
+def test_two_component_coordinate_parameter_contract(coordinates, flat_timing, initial_lag):
+    model = TwoComponentTimingModel(
+        np.array([10.0, 12.0]),
+        state_coordinates=coordinates,
+        marginalize_phase_spin_spindown=flat_timing,
+        initial_delta_lag=initial_lag,
+    )
+    expected = set(_two_component_params())
+    if coordinates == "phic_omgc_xsdlag":
+        expected.remove("lag")
+    if flat_timing:
+        expected -= {"delta_phic_0", "delta_omgc_0", "delta_omgc_dot"}
+    if initial_lag != "explicit_parameter":
+        expected.remove("delta_lag_0")
+    if initial_lag == "scaled_stationary_marginalized":
+        expected.add("initial_lag_variance_multiplier")
+    assert model.parameter_keys == expected
+    expected_fixed = {"lag"} if coordinates == "phic_omgc_omgs" else set()
+    assert model.required_fixed_parameter_keys == expected_fixed
+
+
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
+@pytest.mark.parametrize("flat_timing", [False, True])
+def test_two_component_coordinate_flat_response_contract(coordinates, flat_timing):
+    model = TwoComponentTimingModel(
+        np.array([10.0, 12.0]), state_coordinates=coordinates,
+        marginalize_phase_spin_spindown=flat_timing,
+    )
+    responses = np.asarray(model.flat_state_responses)
+    if not flat_timing:
+        assert responses.shape == (2, 3, 0)
+        return
+    np.testing.assert_array_equal(responses[:, 0], [[1.0, 0.0, 0.0], [1.0, 2.0, 2.0]])
+    np.testing.assert_array_equal(responses[:, 1], [[0.0, 1.0, 0.0], [0.0, 1.0, 2.0]])
+    if coordinates == "phic_omgc_omgs":
+        np.testing.assert_array_equal(responses[:, 2], responses[:, 1])
+    else:
+        np.testing.assert_array_equal(responses[:, 2], np.zeros((2, 3)))
+
+
+def test_two_component_coordinate_default_preserves_original_state():
+    model = TwoComponentTimingModel(np.array([10.0, 12.0]))
+    assert model.state_coordinates == "phic_omgc_omgs"
+
+
 def test_two_component_model_returns_reduced_jax_dynamics():
     model = TwoComponentTimingModel(np.asarray([0.0, 1.5, 5.0, 12.0]))
     params = _two_component_params()
@@ -100,18 +150,20 @@ def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance
 
 @pytest.mark.parametrize("multiplier", (0.0, 1.0, 100.0))
 @pytest.mark.parametrize("flat_timing", (False, True))
+@pytest.mark.parametrize("coordinates", ("phic_omgc_omgs", "phic_omgc_xsdlag"))
 def test_scaled_initial_lag_matches_external_gaussian_marginalization(
-    multiplier, flat_timing
+    multiplier, flat_timing, coordinates
 ):
     times = np.array([0.0, 1.5, 5.0, 12.0, 28.0, 60.0])
     parameters = _two_component_params(delta_lag_0=0.0)
     conditional_model = TwoComponentTimingModel(
-        times, marginalize_phase_spin_spindown=flat_timing
+        times, marginalize_phase_spin_spindown=flat_timing,
+        state_coordinates=coordinates,
     )
     parameters = {
         name: value
         for name, value in parameters.items()
-        if name not in conditional_model.flat_parameter_names
+        if name in conditional_model.parameter_keys
     }
     conditional = conditional_model.prepare_dynamics(parameters)
     parameters.pop("delta_lag_0")
@@ -119,12 +171,14 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         times,
         initial_delta_lag="stationary_marginalized",
         marginalize_phase_spin_spindown=flat_timing,
+        state_coordinates=coordinates,
     )
     stationary = stationary_model.prepare_dynamics(parameters)
     scaled_model = TwoComponentTimingModel(
         times,
         initial_delta_lag="scaled_stationary_marginalized",
         marginalize_phase_spin_spindown=flat_timing,
+        state_coordinates=coordinates,
     )
     scaled = scaled_model.prepare_dynamics(
         {**parameters, "initial_lag_variance_multiplier": multiplier}
@@ -181,6 +235,74 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         + (times.size - n_flat) * jnp.log(2.0 * jnp.pi)
     )
     np.testing.assert_allclose(actual_loglike, expected_loglike, rtol=0.0, atol=2.0e-10)
+
+
+@pytest.mark.parametrize("flat_timing", (False, True))
+@pytest.mark.parametrize(
+    ("initial_lag", "multiplier"),
+    (
+        ("explicit_parameter", None),
+        ("stationary_marginalized", None),
+        ("scaled_stationary_marginalized", 0.0),
+        ("scaled_stationary_marginalized", 1.0),
+        ("scaled_stationary_marginalized", 100.0),
+    ),
+)
+def test_two_component_coordinates_preserve_observation_moments(
+    flat_timing, initial_lag, multiplier
+):
+    times = np.array([10.0, 11.5, 15.0, 22.0, 38.0, 70.0])
+    parameters = _two_component_params(initial_lag_variance_multiplier=multiplier)
+    moments = []
+    designs = []
+    for coordinates in ("phic_omgc_omgs", "phic_omgc_xsdlag"):
+        model = TwoComponentTimingModel(
+            times, state_coordinates=coordinates,
+            initial_delta_lag=initial_lag,
+            marginalize_phase_spin_spindown=flat_timing,
+        )
+        # In particular, the departure model must work without a lag parameter.
+        active_parameters = {name: parameters[name] for name in model.parameter_keys}
+        dynamics = model.prepare_dynamics(active_parameters)
+        inputs = PreparedKFInputs(
+            y=jnp.zeros((times.size, 1)),
+            H=jnp.tile(jnp.array([[[-0.01, 0.0, 0.0]]]), (times.size, 1, 1)),
+            R=jnp.full((times.size, 1, 1), 1.0e-8),
+            obs_dim_by_epoch=np.ones(times.size, dtype=np.int32),
+            **dynamics._asdict(),
+        )
+        moments.append(materialize_state_space_observation_moments(inputs))
+        designs.append(jnp.einsum("nms,nsd->nmd", inputs.H, model.flat_state_responses))
+
+    np.testing.assert_allclose(moments[1].mean, moments[0].mean, rtol=2.0e-12, atol=1.0e-16)
+    np.testing.assert_allclose(
+        moments[1].covariance, moments[0].covariance, rtol=2.0e-12, atol=1.0e-20
+    )
+    np.testing.assert_array_equal(designs[1], designs[0])
+
+
+@pytest.mark.parametrize(
+    "initial_lag",
+    ("explicit_parameter", "stationary_marginalized", "scaled_stationary_marginalized"),
+)
+def test_scaled_departure_initialization_survives_unscaled_variance_overflow(initial_lag):
+    model = TwoComponentTimingModel(
+        np.array([0.0, 1.5, 5.0]), state_coordinates="phic_omgc_xsdlag",
+        initial_delta_lag=initial_lag,
+    )
+    parameters = _two_component_params(ratio=1.0e-170, initial_lag_variance_multiplier=100.0)
+    parameters = {name: parameters[name] for name in model.parameter_keys}
+    dynamics = model.prepare_dynamics(parameters)
+    for array in dynamics:
+        assert np.all(np.isfinite(array))
+    # At this ratio, x_s**2 underflows. The scaled stationary variance remains
+    # tau * Q_xis / 2; constructing the unscaled variance first would overflow.
+    expected_variance = 0.0
+    if initial_lag != "explicit_parameter":
+        expected_variance = parameters["tau"] * parameters["Q_xitot"] * (1.0 - parameters["p_xic"]) / 2.0
+        if initial_lag == "scaled_stationary_marginalized":
+            expected_variance *= parameters["initial_lag_variance_multiplier"]
+    np.testing.assert_allclose(dynamics.P0[2, 2], expected_variance, rtol=2.0e-15, atol=0.0)
 
 
 @pytest.mark.parametrize(

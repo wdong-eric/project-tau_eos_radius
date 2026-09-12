@@ -9,6 +9,9 @@ physical models, and exposes the normalized log likelihood used by inference.
 
 Run the versioned command-line interface with `uv run psrspin --help`.
 
+Start with [configs/psrspin.example.toml](configs/psrspin.example.toml), replacing
+its input paths and pulsar-specific parameter names and timing covariance.
+
 ## [submit on OzSTAR](scripts/submit_ozstar.py)
 [Slurm options] psrspin run CONFIG.toml [PSRSPIN_ARGS...]
 

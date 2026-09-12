@@ -211,9 +211,14 @@ def test_canonical_simulator_allows_flat_mode_without_retained_columns():
     "initial_delta_lag",
     ("explicit_parameter", "stationary_marginalized", "scaled_stationary_marginalized"),
 )
-def test_conditional_flat_simulation_matches_explicit_physical_injection(initial_delta_lag):
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def test_conditional_flat_simulation_matches_explicit_physical_injection(
+    initial_delta_lag, coordinates
+):
     template, parameters = _hybrid_model_and_parameters(flat_timing=True)
     parameters.update(Q_xitot=1.0e-14, delta_omgc_0=1.0e-5, delta_omgc_dot=-3.0e-7)
+    if coordinates == "phic_omgc_xsdlag":
+        parameters.pop("lag")
     if initial_delta_lag != "explicit_parameter":
         parameters.pop("delta_lag_0")
     if initial_delta_lag == "scaled_stationary_marginalized":
@@ -222,6 +227,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(initial
         TwoComponentTimingModel(
             template.measurement_model.state_time_s,
             initial_delta_lag=initial_delta_lag,
+            state_coordinates=coordinates,
         ),
         template.measurement_model,
         template.linear_design_model,
@@ -230,6 +236,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(initial
         TwoComponentTimingModel(
             template.measurement_model.state_time_s,
             initial_delta_lag=initial_delta_lag,
+            state_coordinates=coordinates,
             marginalize_phase_spin_spindown=True,
         ),
         template.measurement_model,
@@ -266,9 +273,10 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(initial
     if marginalized.physical_model.marginalize_initial_delta_lag:
         dynamics = marginalized.physical_model.prepare_dynamics(conditional_parameters)
         initial_mean = np.asarray(dynamics.x0)
+        spin_offset = flat["delta_omgc_0"] if coordinates == "phic_omgc_omgs" else 0.0
         assert (
             simulation.simulated_physical_states[0, 2]
-            != initial_mean[2] + flat["delta_omgc_0"]
+            != initial_mean[2] + spin_offset
         )
 
 

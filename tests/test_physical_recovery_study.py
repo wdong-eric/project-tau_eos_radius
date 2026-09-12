@@ -96,8 +96,8 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     assert not (tmp_path / "new-study").exists()
 
 
-@pytest.fixture
-def marginalized_injection():
+@pytest.fixture(params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def marginalized_injection(request):
     study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
     spin = study_module._synthetic_pulsar(study["dataset"])
     spin.pulsar.Mmat = np.sin(
@@ -107,12 +107,15 @@ def marginalized_injection():
     spin.timing_design_units = ("s / mas",)
     config = study_module.load_run_config(study["injection"]["config"])
     omitted = {"delta_phic_0", "delta_omgc_0", "delta_omgc_dot", "delta_lag_0"}
+    if request.param == "phic_omgc_xsdlag":
+        omitted.add("lag")
     config = config.model_copy(
         update={
             "physical": config.physical.model_copy(
                 update={
                     "initial_delta_lag": "stationary_marginalized",
                     "phase_spin_spindown": "improper_flat_marginalized",
+                    "state_coordinates": request.param,
                 }
             ),
             "parameters": {k: v for k, v in config.parameters.items() if k not in omitted},
@@ -148,6 +151,11 @@ def test_marginalized_preflight_preserves_whole_blocks_and_rows(marginalized_inj
     )
     assert result["truth_log_likelihood"]["row_indices"] == rows.tolist()
     assert abs(result["truth_log_likelihood"]["difference"]) < 1.0e-7
+    assert (
+        result["physical_design"]["state_coordinates"]
+        == runtime.config.physical.state_coordinates
+    )
+    assert set(result["two_component_van_loan_agreement"]) == {"F", "Q", "B"}
     assert result["decomposition_max_abs_error_s"] == 0.0
 
 
@@ -390,14 +398,28 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     ) in {tuple(pair) for pair in cases["measurement_dm_free"]["correlation_pairs"]}
 
 
-@pytest.fixture
-def injection_artifact_case(tmp_path):
+@pytest.fixture(params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def injection_artifact_case(tmp_path, request):
     study = study_module.load_study(MANIFEST, output_directory=tmp_path / "study")
     spin_pulsar = study_module._synthetic_pulsar(study["dataset"])
     case = next(
         case for case in study["cases"] if case["name"] == "stochastic_ratio_free"
     )
     _, _, truth_runtime, truth = study_module._prepare_case(case, spin_pulsar)
+    if request.param == "phic_omgc_xsdlag":
+        config = truth_runtime.config
+        config = config.model_copy(
+            update={
+                "physical": config.physical.model_copy(
+                    update={"state_coordinates": request.param}
+                ),
+                "parameters": {
+                    name: spec for name, spec in config.parameters.items() if name != "lag"
+                },
+            }
+        )
+        truth = {name: value for name, value in truth.items() if name != "lag"}
+        truth_runtime = study_module.assemble_runtime(config, spin_pulsar)
     simulation = truth_runtime.hybrid_model.simulate_hybrid_residuals(
         truth, seed=314
     )
@@ -430,6 +452,10 @@ def test_injection_artifact_schema_v2_uses_simulated_physical_states(
         (output / saved["injection_summary"]).read_text(encoding="utf-8")
     )
     assert summary["schema_version"] == 2
+    assert (
+        summary["preflight"]["physical_design"]["state_coordinates"]
+        == runtime.config.physical.state_coordinates
+    )
     with np.load(output / saved["injection_components"], allow_pickle=False) as data:
         assert set(data.files) == {
             "residual_s",

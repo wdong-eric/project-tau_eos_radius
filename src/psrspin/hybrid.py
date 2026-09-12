@@ -33,6 +33,9 @@ class SimulationResult:
         Simulated physical state at each measurement block. The first state is
         ``x0`` when ``P0`` is exactly zero and otherwise is drawn from
         ``N(x0, P0)``, before adding any declared flat physical responses.
+        Columns follow the physical model's coordinates: for a two-component
+        model, the third column is ``omgs`` or ``a = x_s * (lag - omgc + omgs)``
+        according to ``state_coordinates``.
     physical_residual_s
         Row-aligned response of the physical state, ``H_i x_i``, in seconds.
     linear_component_residual_s

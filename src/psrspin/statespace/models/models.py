@@ -121,7 +121,33 @@ class _TimingModelBase(ABC):
 
 
 class TwoComponentTimingModel(_TimingModelBase):
-    """Reduced physical model with state ``(delta_phi_c, delta_omega_c, delta_omega_s)``."""
+    """Two-component timing model with a choice of three-state coordinates.
+
+    ``phic_omgc_omgs`` retains the original phase and two frequency offsets.
+    ``phic_omgc_xsdlag`` replaces the superfluid-frequency offset with
+    ``a = x_s * (lag - delta_omega_c + delta_omega_s)``. Phase is in radians;
+    the other coordinates are in radians per second. The original coordinates
+    remain the default for existing callers.
+
+    ``initial_delta_lag`` independently selects explicit conditioning or
+    Gaussian marginalization of the physical initial departure. Its
+    ``scaled_stationary_marginalized`` mode multiplies the stationary variance;
+    that multiplier is distinct from the coordinate scaling by ``x_s``.
+    Flat phase, common-spin, and spin-down coefficients are represented by
+    ``flat_state_responses`` for external marginalization, not also by ``P0``.
+
+    Examples
+    --------
+    A common timing perturbation leaves the scaled departure unchanged. At
+    two seconds after the first epoch, its three state-response rows are:
+
+    >>> model = TwoComponentTimingModel(
+    ...     np.array([10.0, 12.0]), state_coordinates="phic_omgc_xsdlag",
+    ...     marginalize_phase_spin_spindown=True,
+    ... )
+    >>> model.flat_state_responses[1].tolist()
+    [[1.0, 2.0, 2.0], [0.0, 1.0, 2.0], [0.0, 0.0, 0.0]]
+    """
 
     N_STATES: ClassVar[int] = 3
     _PARAMETER_KEYS: ClassVar[frozenset[str]] = frozenset(
@@ -156,12 +182,16 @@ class TwoComponentTimingModel(_TimingModelBase):
             "stationary_marginalized",
             "scaled_stationary_marginalized",
         ] = "explicit_parameter",
+        state_coordinates: Literal[
+            "phic_omgc_xsdlag", "phic_omgc_omgs"
+        ] = "phic_omgc_omgs",
     ):
         super().__init__(
             state_times_s,
             marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
         )
         self.initial_delta_lag = initial_delta_lag
+        self.state_coordinates = state_coordinates
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:
@@ -174,6 +204,8 @@ class TwoComponentTimingModel(_TimingModelBase):
     @override
     def parameter_keys(self) -> frozenset[str]:
         keys = self._PARAMETER_KEYS
+        if self.state_coordinates == "phic_omgc_xsdlag":
+            keys = keys - {"lag"}
         if self.marginalize_phase_spin_spindown:
             keys = keys - self.PHASE_SPIN_SPINDOWN_KEYS
         if self.marginalize_initial_delta_lag:
@@ -185,21 +217,43 @@ class TwoComponentTimingModel(_TimingModelBase):
     @property
     @override
     def required_fixed_parameter_keys(self) -> frozenset[str]:
+        """Identify the fixed equilibrium lag needed by the original coordinates.
+
+        Scalar crust-phase observations cannot identify ``lag``. It locates
+        the original hidden frequency coordinate but is absent from the scaled
+        departure coordinates, which require no fixed equilibrium-lag parameter.
         """
-        In the two-component model, the fixed parameter is the equilibrium `lag`.
-        Because the scalar crust-phase data cannot identify the equilibrium lag.
-        It is retained only to locate the hidden superfluid-frequency coordinate.
-        In practice, it can be fixed to any value, e.g., 0.0.
-        """
-        return frozenset({"lag"})
+        if self.state_coordinates == "phic_omgc_xsdlag":
+            return frozenset()
+        elif self.state_coordinates == "phic_omgc_omgs":
+            return frozenset({"lag"})
+        else:
+            assert_never(self.state_coordinates)
 
     @property
     def flat_state_responses(self) -> MatrixSxDByEpoch:
-        if self.marginalize_phase_spin_spindown:
-            return jnp.stack(
-                [self.phase_rows, self.frequency_rows, self.frequency_rows], axis=1
-            )
-        return jnp.empty((self.n_epochs, self.N_STATES, 0), dtype=jnp.float64)
+        """Return state responses to phase, common spin, and spin-down offsets.
+
+        The result has shape ``(n_epochs, 3, 3)`` when these coefficients are
+        marginalized, or ``(n_epochs, 3, 0)`` when they are explicit. Elapsed
+        time is measured from the first state epoch. Common spin and spin-down
+        move both original frequency coordinates equally, so their response
+        in ``a = x_s * delta_lag`` is zero. Applying the phase observation
+        operator gives the same polynomial design in either coordinate system;
+        it does not discard covariance in the other dynamical modes.
+        """
+        if not self.marginalize_phase_spin_spindown:
+            return jnp.empty((self.n_epochs, self.N_STATES, 0), dtype=jnp.float64)
+
+        if self.state_coordinates == "phic_omgc_omgs":
+            third_state_rows = self.frequency_rows
+        elif self.state_coordinates == "phic_omgc_xsdlag":
+            third_state_rows = jnp.zeros_like(self.frequency_rows)
+        else:
+            assert_never(self.state_coordinates)
+        return jnp.stack(
+            [self.phase_rows, self.frequency_rows, third_state_rows], axis=1
+        )
 
     @override
     def _make_dynamics_and_initial_state(
@@ -214,43 +268,76 @@ class TwoComponentTimingModel(_TimingModelBase):
             delta_omgc_0 = params["delta_omgc_0"]
             delta_omgc_dot = params["delta_omgc_dot"]
 
+        _rqp = two_component.TwoComponentParamSet(
+            params["ratio"], params["Q_xitot"], params["p_xic"]
+        )
         if (
             self.initial_delta_lag == "stationary_marginalized"
             or self.initial_delta_lag == "scaled_stationary_marginalized"
         ):
             delta_lag_0: Scalar = 0.0
-            _rqp = two_component.TwoComponentParamSet(
-                ratio=params["ratio"],
-                Q_xitot=params["Q_xitot"],
-                p_xic=params["p_xic"],
-            )
-            lag_variance = two_component.stationary_lag_variance(
-                _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
-            )
-            if self.initial_delta_lag == "scaled_stationary_marginalized":
-                lag_variance *= params["initial_lag_variance_multiplier"]
         elif self.initial_delta_lag == "explicit_parameter":
             delta_lag_0 = params["delta_lag_0"]
-            lag_variance = 0.0
         else:
             assert_never(self.initial_delta_lag)
 
-        F, Q, B = two_component.make_KFmats_FQB_2C_xi3(
-            dts=self.dts,
-            tau=params["tau"],
-            lag=params["lag"],
-            omgc_dot=delta_omgc_dot,
-            ratio=params["ratio"],
-            Q_xitot=params["Q_xitot"],
-            p_xic=params["p_xic"],
-        )
-        x0, P0 = two_component.make_initial_state_2C_xi3(
-            delta_phic_0,
-            delta_omgc_0,
-            params["lag"],
-            delta_lag_0,
-            lag_variance=lag_variance,
-        )
+        if self.state_coordinates == "phic_omgc_omgs":
+            F, Q, B = two_component.make_KFmats_FQB_phic_omgc_omgs(
+                dts=self.dts,
+                tau=params["tau"],
+                ratio=params["ratio"],
+                Q_xitot=params["Q_xitot"],
+                p_xic=params["p_xic"],
+                omgc_dot=delta_omgc_dot,
+                lag=params["lag"],
+            )
+            lag_variance: Scalar = 0.0
+            if self.initial_delta_lag in (
+                "stationary_marginalized",
+                "scaled_stationary_marginalized",
+            ):
+                lag_variance = two_component.stationary_lag_variance(
+                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
+                )
+                if self.initial_delta_lag == "scaled_stationary_marginalized":
+                    lag_variance *= params["initial_lag_variance_multiplier"]
+
+            x0, P0 = two_component.make_initial_state_phic_omgc_omgs(
+                delta_phic_0,
+                delta_omgc_0,
+                params["lag"],
+                delta_lag_0,
+                lag_variance=lag_variance,
+            )
+        elif self.state_coordinates == "phic_omgc_xsdlag":
+            F, Q, B = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
+                dts=self.dts,
+                tau=params["tau"],
+                ratio=params["ratio"],
+                Q_xitot=params["Q_xitot"],
+                p_xic=params["p_xic"],
+                omgc_dot=delta_omgc_dot,
+            )
+            xsdlag_variance: Scalar = 0.0
+            if self.initial_delta_lag in (
+                "stationary_marginalized",
+                "scaled_stationary_marginalized",
+            ):
+                xsdlag_variance = two_component.stationary_xsdlag_variance(
+                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], params["ratio"]
+                )
+                if self.initial_delta_lag == "scaled_stationary_marginalized":
+                    xsdlag_variance *= params["initial_lag_variance_multiplier"]
+            x0, P0 = two_component.make_initial_state_phic_omgc_xsdlag(
+                delta_phic_0,
+                delta_omgc_0,
+                delta_lag_0,
+                x_s=_rqp.x_s,
+                xsdlag_variance=xsdlag_variance,
+            )
+        else:
+            assert_never(self.state_coordinates)
+
         return DynamicsElements(F, Q, B, x0, P0)
 
 

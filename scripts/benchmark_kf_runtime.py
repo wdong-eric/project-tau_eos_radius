@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -61,6 +61,7 @@ def _case(
     n_toas: int,
     block_size: int,
     fourier_coefficients: int,
+    state_coordinates: Literal["phic_omgc_omgs", "phic_omgc_xsdlag"] = "phic_omgc_omgs",
 ) -> dict[str, Any]:
     values = (n_toas, block_size, fourier_coefficients)
     if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
@@ -82,6 +83,7 @@ def _case(
         "n_dm_fourier_modes": fourier_coefficients // 2,
         "tau_s": TAU_S,
         "baseline_s": BASELINE_IN_TAU * TAU_S,
+        "state_coordinates": state_coordinates,
     }
 
 
@@ -94,8 +96,13 @@ def build_case_specifications(
     block_size_values: Iterable[int] = DEFAULT_BLOCK_SIZES,
     fourier_coefficient_values: Iterable[int] = DEFAULT_FOURIER_COEFFICIENTS,
     include_zero_k: bool = False,
+    compare_state_coordinates: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return a deduplicated one-factor sweep around one explicit baseline."""
+    """Return a dimension sweep with an optional scaled-coordinate baseline.
+
+    The coordinate comparison adds one case with the baseline dimensions and
+    identical physical priors. Only its state coordinates change.
+    """
     baseline = (base_n_toas, base_block_size, base_fourier_coefficients)
     raw = [("baseline", "none", baseline)]
     raw.extend(
@@ -142,6 +149,17 @@ def build_case_specifications(
                 n_toas=dimensions[0],
                 block_size=dimensions[1],
                 fourier_coefficients=dimensions[2],
+            )
+        )
+    if compare_state_coordinates:
+        cases.append(
+            _case(
+                "baseline_phic_omgc_xsdlag",
+                varied_axis="state_coordinates",
+                n_toas=base_n_toas,
+                block_size=base_block_size,
+                fourier_coefficients=base_fourier_coefficients,
+                state_coordinates="phic_omgc_xsdlag",
             )
         )
     return cases
@@ -191,7 +209,6 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
     """Declare physical/GP coordinates and measurement prior patterns."""
     parameters = {
         "tau": _parameter("log_uniform", low=0.5 * TAU_S, high=2.0 * TAU_S),
-        "lag": _parameter("fixed", value=0.0),
         "delta_omgc_dot": _parameter("uniform", low=-2.0e-12, high=0.0),
         "ratio": _parameter("log_uniform", low=0.1, high=0.4),
         "Q_xitot": _parameter("log_uniform", low=1.0e-26, high=1.0e-22),
@@ -200,6 +217,8 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
         "delta_omgc_0": _parameter("uniform", low=-2.0e-7, high=4.0e-7),
         "delta_lag_0": _parameter("uniform", low=-4.0e-7, high=2.0e-7),
     }
+    if case["state_coordinates"] == "phic_omgc_omgs":
+        parameters["lag"] = _parameter("fixed", value=0.0)
     if case["n_design_coeffs"]:
         parameters.update(
             {
@@ -221,7 +240,10 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
                     "*_log10_ecorr": _parameter("uniform", low=-8.0, high=-6.0),
                 },
             },
-            "physical": {"kind": "two_component"},
+            "physical": {
+                "kind": "two_component",
+                "state_coordinates": case["state_coordinates"],
+            },
             "linear_components": {
                 "n_dm_fourier_modes": case["n_dm_fourier_modes"],
                 "n_chromatic_fourier_modes": 0,
@@ -1126,6 +1148,11 @@ def _parser() -> argparse.ArgumentParser:
         help="add a pure-KF K=0 control to the Fourier sweep",
     )
     parser.add_argument(
+        "--compare-state-coordinates",
+        action="store_true",
+        help="add the scaled-departure counterpart of the baseline case",
+    )
+    parser.add_argument(
         "--_worker",
         choices=BENCHMARK_TARGETS,
         help=argparse.SUPPRESS,
@@ -1176,6 +1203,7 @@ def main() -> None:
         block_size_values=args.block_sizes,
         fourier_coefficient_values=args.fourier_coefficients,
         include_zero_k=args.include_zero_k,
+        compare_state_coordinates=args.compare_state_coordinates,
     )
     report = run_benchmark(
         cases,

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import jax
@@ -13,14 +14,56 @@ benchmark = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(benchmark)
 
 
-@pytest.fixture(scope="module")
-def canonical_case():
+def test_coordinate_comparison_adds_only_a_baseline_counterpart():
+    original = benchmark.build_case_specifications(include_zero_k=True)
+    compared = benchmark.build_case_specifications(
+        include_zero_k=True, compare_state_coordinates=True
+    )
+    assert len(original) == 8
+    assert compared[:-1] == original
+    assert all(case["state_coordinates"] == "phic_omgc_omgs" for case in original)
+    assert compared[-1] == {
+        **original[0],
+        "case_id": "baseline_phic_omgc_xsdlag",
+        "varied_axis": "state_coordinates",
+        "state_coordinates": "phic_omgc_xsdlag",
+    }
+
+
+@pytest.mark.parametrize("compare", [False, True])
+def test_cli_passes_coordinate_comparison_to_custom_baseline(tmp_path, monkeypatch, compare):
+    output = tmp_path / "comparison.json"
+    argv = [
+        str(SCRIPT), "--output", str(output),
+        "--base-n-toas", "24", "--n-toas", "24",
+        "--base-block-size", "3", "--block-sizes", "3",
+        "--base-fourier-coefficients", "0", "--fourier-coefficients", "0",
+    ]
+    if compare:
+        argv.append("--compare-state-coordinates")
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(
+        benchmark, "run_benchmark", lambda cases, **settings: {"cases": cases}
+    )
+    benchmark.main()
+    cases = json.loads(output.read_text())["cases"]
+    assert len(cases) == (2 if compare else 1)
+    assert cases[0]["state_coordinates"] == "phic_omgc_omgs"
+    if compare:
+        assert cases[1]["state_coordinates"] == "phic_omgc_xsdlag"
+    for case in cases:
+        assert (case["n_toas"], case["block_size"], case["n_design_coeffs"]) == (24, 3, 0)
+
+
+@pytest.fixture(scope="module", params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def canonical_case(request):
     case = benchmark._case(
         "test",
         varied_axis="none",
         n_toas=18,
         block_size=3,
         fourier_coefficients=4,
+        state_coordinates=request.param,
     )
     spin_pulsar = benchmark._synthetic_pulsar(case)
     runtime = benchmark.assemble_runtime(benchmark._runtime_config(case), spin_pulsar)
@@ -115,7 +158,10 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
     assert np.isfinite(np.asarray(jax.jit(value)(theta)))
 
 
-def test_controller_runs_fresh_targets_and_writes_versioned_json(tmp_path, monkeypatch):
+@pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
+def test_controller_runs_fresh_targets_and_writes_versioned_json(
+    tmp_path, monkeypatch, coordinates
+):
     cases = [
         benchmark._case(
             "mock",
@@ -123,6 +169,7 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(tmp_path, monke
             n_toas=12,
             block_size=3,
             fourier_coefficients=4,
+            state_coordinates=coordinates,
         )
     ]
     calls = []
@@ -161,3 +208,41 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(tmp_path, monke
         "value_and_grad",
     ]
     assert all(call[2]["repeat"] == 2 for call in calls)
+
+
+@pytest.mark.parametrize("fourier_coefficients", [0, 4])
+def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(fourier_coefficients):
+    old_case = benchmark._case(
+        "original", varied_axis="none", n_toas=18, block_size=3,
+        fourier_coefficients=fourier_coefficients,
+    )
+    new_case = benchmark._case(
+        "departure", varied_axis="state_coordinates", n_toas=18, block_size=3,
+        fourier_coefficients=fourier_coefficients, state_coordinates="phic_omgc_xsdlag",
+    )
+    assert old_case["state_coordinates"] == "phic_omgc_omgs"
+    old_config = benchmark._runtime_config(old_case)
+    new_config = benchmark._runtime_config(new_case)
+    assert old_config.parameters["lag"].kind == "fixed"
+    assert old_config.parameters["lag"].value == 0.0
+    assert new_config.parameters == {
+        name: spec for name, spec in old_config.parameters.items() if name != "lag"
+    }
+    assert new_config.measurement == old_config.measurement
+    assert new_config.linear_components == old_config.linear_components
+
+    spin = benchmark._synthetic_pulsar(old_case)
+    old_runtime = benchmark.assemble_runtime(old_config, spin)
+    new_runtime = benchmark.assemble_runtime(new_config, spin)
+    assert new_runtime.hybrid_model.physical_model.state_coordinates == "phic_omgc_xsdlag"
+    assert old_runtime.registry.sampled_names == new_runtime.registry.sampled_names
+    old_value, old_theta, _ = benchmark._value_function(old_runtime)
+    new_value, new_theta, _ = benchmark._value_function(new_runtime)
+    np.testing.assert_array_equal(new_theta, old_theta)
+
+    old_result, old_gradient = jax.jit(jax.value_and_grad(old_value))(old_theta)
+    new_result, new_gradient = jax.jit(jax.value_and_grad(new_value))(new_theta)
+    assert np.isfinite(new_result)
+    assert np.all(np.isfinite(new_gradient))
+    np.testing.assert_allclose(new_result, old_result, rtol=0.0, atol=1.0e-9)
+    np.testing.assert_allclose(new_gradient, old_gradient, rtol=1.0e-8, atol=1.0e-8)

@@ -9,6 +9,7 @@ import tomllib
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
+from typing import assert_never
 
 import matplotlib
 
@@ -470,6 +471,15 @@ def _injection_preflight(
 
     dynamics_agreement = None
     if runtime.config.physical.kind == "two_component":
+        coordinates = runtime.config.physical.state_coordinates
+        if coordinates == "phic_omgc_omgs":
+            reference_lag = truth["lag"]
+        elif coordinates == "phic_omgc_xsdlag":
+            # The departure dynamics are independent of equilibrium lag. Set
+            # L=0 in the oracle so a=x_s*(omgs-omgc) is a linear state transform.
+            reference_lag = 0.0
+        else:
+            assert_never(coordinates)
         reference_F, reference_Q, reference_B = make_two_component_fqb_van_loan(
             np.diff(
                 np.asarray(
@@ -478,7 +488,7 @@ def _injection_preflight(
                 )
             ),
             tau=truth["tau"],
-            lag=truth["lag"],
+            lag=reference_lag,
             omgc_dot=(
                 0.0
                 if runtime.config.physical.marginalize_phase_spin_spindown
@@ -488,6 +498,12 @@ def _injection_preflight(
             Q_xitot=truth["Q_xitot"],
             p_xic=truth["p_xic"],
         )
+        if coordinates == "phic_omgc_xsdlag":
+            x_s = truth["ratio"] / (1.0 + truth["ratio"])
+            T = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -x_s, x_s]])
+            reference_F = T @ reference_F @ np.linalg.inv(T)
+            reference_Q = T @ reference_Q @ T.T
+            reference_B = reference_B @ T.T
         production_dynamics = (
             np.asarray(kf_inputs.F, dtype=np.float64),
             np.asarray(kf_inputs.Q, dtype=np.float64),
@@ -532,6 +548,7 @@ def _injection_preflight(
                 runtime.spin_pulsar.state_time_s[-1] / truth["tau"]
             ),
             "initial_delta_lag": runtime.config.physical.initial_delta_lag,
+            "state_coordinates": runtime.config.physical.state_coordinates,
         }
         if "delta_lag_0" in truth:
             physical_design["A_lag_rad_s"] = float(x_s * truth["delta_lag_0"])

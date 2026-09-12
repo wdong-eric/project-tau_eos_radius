@@ -75,18 +75,56 @@ CONFIG.toml + SpinPulsar
   residual simulator using the assembled physical dynamics, Discovery
   measurement terms, and marginalized linear components in dataset array order.
 
-The physical two-component state is
-`(delta_phic, delta_omgc, delta_omgs)`. Its always-explicit public parameters
-are `tau`, `lag`, `ratio`, `Q_xitot`, and `p_xic`. The
-`phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
+## Two-component state coordinates
+
+`physical.state_coordinates` selects the three-state representation:
+
+| Setting | State | Equilibrium `lag` parameter |
+| --- | --- | --- |
+| `phic_omgc_omgs` (default when omitted) | `(delta_phic, delta_omgc, delta_omgs)` | Required and fixed |
+| `phic_omgc_xsdlag` | `(delta_phic, delta_omgc, a)` | Omitted |
+
+Here `a = x_s * (lag - delta_omgc + delta_omgs)` and
+`x_s = ratio / (1 + ratio)`. The scaled departure has units of rad/s and starts
+at `a_0 = x_s * delta_lag_0`. Equilibrium `lag` locates the original hidden
+frequency coordinate; phase-only data cannot identify it. It drops out of the
+scaled-departure dynamics. The registry rejects a `lag` declaration in that mode.
+
+The scaled representation has an upper-triangular transition matrix. Its process
+covariance remains correlated, including crust-frequency/departure noise
+cross terms. Transforming the complete dynamics and initial prior preserves the
+observable distribution and likelihood; triangular structure alone does not
+establish a speedup. The [benchmark guide](../../benchmark/README.md) records the
+local comparison. `resolved_config.toml` records the selected coordinates, and
+the recovery-study preflight labels its saved physical-design summary with them.
+Simulated state columns follow this setting; the third column is not always a
+superfluid frequency. Equal random seeds need not produce identical realizations
+across coordinate choices because covariance factorizations can differ.
+
+The common explicit physical parameters are `tau`, `ratio`, `Q_xitot`, and
+`p_xic`. The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
 `delta_omgc_dot` as explicit parameters or integrates their physical response
 columns under an improper flat prior after KF whitening. The two-component-only
-`initial_delta_lag` mode either retains `delta_lag_0` explicitly or incorporates
-its stationary Gaussian variance into `P0`. Discovery parameter names are
-retained exactly as produced by its pinned factories. Here `lag` is the
-equilibrium lag: phase-only data are exactly invariant to it, so
-inference requires it to be fixed. It remains in the dynamics only to locate
-the hidden superfluid-frequency coordinate. In the deterministic `Q_xitot=0` limit,
+`initial_delta_lag` mode selects one of three priors independently of the state
+coordinates:
+
+- `explicit_parameter` conditions on `delta_lag_0`, with `P0 = 0`.
+- `stationary_marginalized` integrates a zero-mean Gaussian departure with its
+  stationary variance.
+- `scaled_stationary_marginalized` multiplies that stationary variance by
+  `initial_lag_variance_multiplier`, a nonnegative dimensionless parameter.
+
+An explicit `delta_lag_0` always retains its physical rad/s units and prior.
+With marginalization, the conditional `P0` has only its third diagonal entry
+nonzero. In scaled coordinates its stationary value is
+`tau * (ratio**2 * Q_xic + Q_xis) / 2`, evaluated directly to avoid division by
+`x_s**2`. The multiplier, when selected, is applied once to this variance.
+Phase and common-spin uncertainty handled by sampling or external marginalization
+is not counted again in `P0`. Stationarity here refers to the relaxing departure,
+not the full phase/frequency process.
+
+Discovery parameter names are retained exactly as produced by its pinned
+factories. In the deterministic `Q_xitot=0` limit,
 `ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
 the crust mean identifies only their product `x_s * delta_lag_0`.
 
