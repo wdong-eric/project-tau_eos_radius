@@ -187,7 +187,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
 }
 
 /// Propagate the mean state between consecutive observation epochs.
-fn predict_state<T: RealField, const STATE_DIM: usize>(
+pub(crate) fn predict_state<T: RealField, const STATE_DIM: usize>(
     x: &VecS<T, STATE_DIM>,
     t_transition: &MatrixSxS<T, STATE_DIM>,
     b_control: &VecS<T, STATE_DIM>,
@@ -197,7 +197,7 @@ fn predict_state<T: RealField, const STATE_DIM: usize>(
 }
 
 /// Propagate the covariance between consecutive observation epochs.
-fn predict_covariance<T: RealField, const STATE_DIM: usize>(
+pub(crate) fn predict_covariance<T: RealField, const STATE_DIM: usize>(
     p: &MatrixSxS<T, STATE_DIM>,
     t_transition: &MatrixSxS<T, STATE_DIM>,
     q_process_noise: &MatrixSxS<T, STATE_DIM>,
@@ -249,7 +249,7 @@ fn update_covariance<T: RealField, const STATE_DIM: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nalgebra::{Const, dmatrix, dvector};
+    use nalgebra::Const;
 
     #[test]
     fn test_predict() {
@@ -387,6 +387,9 @@ mod tests {
 
     #[test]
     fn test_run_whitening_matches_dense() {
+        use crate::reference::materialize_state_space_observation_moments;
+        use nalgebra::{dmatrix, dvector};
+
         const STATE_DIM: usize = 2;
         let kf = KalmanFilter::<f64, STATE_DIM>::new(
             VecS::<f64, STATE_DIM>::from_vec(vec![1.0, -2.0]),
@@ -413,17 +416,33 @@ mod tests {
         )
         .unwrap();
 
-        let (z_whitened, design_whitened, logdet_sum) = kf
-            .run_whitening(&[epoch_obs1, epoch_obs2], &[transitions])
-            .unwrap();
-
         // Check that the whitened innovation and design match the expected values from a dense Kalman filter implementation.
-        let mean = dvector![1.0, 0.25, -1.975];
-        let cov_dense = dmatrix![2.5, 2.15, 1.375; 2.15, 3.15, 2.325; 1.375, 2.325, 2.9375];
+        let epochs = [epoch_obs1, epoch_obs2];
+        let state_transitions = [transitions];
+        let (mean_ref, cov_ref) = materialize_state_space_observation_moments(
+            &kf.moments.x,
+            &kf.moments.p,
+            &state_transitions,
+            &epochs,
+        )
+        .unwrap();
 
-        let chol_c = cov_dense.cholesky().unwrap();
+        let expected_mean = dvector![1.0, 0.25, -1.975];
+        let expected_cov = dmatrix![
+            2.5,   2.15,  1.375;
+            2.15,  3.15,  2.325;
+            1.375, 2.325, 2.9375
+        ];
+        assert!((&mean_ref - &expected_mean).abs().max() < 1e-12);
+        assert!((&cov_ref - &expected_cov).abs().max() < 1e-12);
+
+        // Run the whitening and compare to the dense solution.
+        let (z_whitened, design_whitened, logdet_sum) =
+            kf.run_whitening(&epochs, &state_transitions).unwrap();
+
+        let chol_c = cov_ref.cholesky().unwrap();
         let y = nalgebra::DVector::<f64>::from_vec(vec![1.2, -0.3, 0.8]);
-        let z_dense = chol_c.l().solve_lower_triangular(&(y - mean)).unwrap();
+        let z_dense = chol_c.l().solve_lower_triangular(&(y - mean_ref)).unwrap();
         let design_dense = chol_c
             .l()
             .solve_lower_triangular(&nalgebra::DMatrix::<f64>::from_vec(

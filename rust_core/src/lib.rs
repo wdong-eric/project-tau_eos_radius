@@ -1,6 +1,7 @@
 pub mod kalman;
 pub mod likelihood;
 pub mod observation;
+pub mod reference;
 
 use nalgebra::{Const, DMatrix, DVector, Dyn, OMatrix, SMatrix, SVector};
 
