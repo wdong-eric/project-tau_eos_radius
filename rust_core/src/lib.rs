@@ -17,3 +17,6 @@ pub type MatrixMxM<T> = DMatrix<T>;
 pub type MatrixMxD<T> = DMatrix<T>;
 /// Type alias for a `nalgebra::DMatrix`, used for the auxiliary design-response state matrix with shape `state_dim × rhs_dim` in the whitening step.
 pub type MatrixSxD<T, const S: usize> = OMatrix<T, Const<S>, Dyn>;
+
+#[cfg(feature = "python")]
+mod python;
