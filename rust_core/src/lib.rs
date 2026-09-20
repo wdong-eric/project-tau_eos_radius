@@ -2,6 +2,9 @@ pub mod kalman;
 pub mod likelihood;
 pub mod observation;
 pub mod reference;
+pub mod state_space_models {
+    pub mod two_component;
+}
 
 use nalgebra::{Const, DMatrix, DVector, Dyn, OMatrix, SMatrix, SVector};
 
