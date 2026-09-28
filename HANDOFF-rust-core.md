@@ -1,22 +1,25 @@
 # Rust numerical core: implementation handoff
 
-## Current checkpoint — 2026-09-15
+## Current checkpoint — 2026-09-28
 
-The supplied-dynamics whitening slice is implemented and compared with JAX and dense Cholesky. The next stage is Rust-native two-component dynamics. Its module declaration exists, but `rust_core/src/state_space_models/two_component.rs` is still empty. Resume with the small parameter-representation slice below; do not restart whitening or treat the physical model as already ported.
+Rust-native two-component dynamics and initial-state support now exist for both coordinate systems. The compact native-model-to-whitening integration test passes: residuals, design, and log determinant agree with dense Cholesky and between coordinates at absolute tolerance `1e-12`. The next chat should start a small autodiff feasibility experiment through the native model and filter, before expanding the complete likelihood. Do not restart the model port or whitening implementation.
 
 - Development worktree: `/Users/Eric.Dong/Downloads/project-tau_eos_radius-rust`, branch `rust-core`.
-- Current HEAD: `6ac09b5c259b95e1ec316229f3f061d3a22a5f9b`, `feat(rust-core): expose rust whitening to python via PyO3`.
+- Current HEAD: `c37d379`, `feat(rust-core): discretize two-component dynamics in phic-omgc-xsdlag and phic-omgc-omgs coordinates`.
 - Original Python scientific reference: `37179a2a19d507e205255132db825ecaf2093c07`, `feat(psrspin): allow a shifted state coordinates: opt-in (phic, omgc, x_s * delta_lag) coordinates`.
-- This worktree now has its own `.venv`: Python 3.11.9, editable `psrspin` resolves to this worktree, and importing `psrspin` enables JAX x64. The optional `psrspin_core` extension is installed separately.
+- The earlier environment checkpoint established this worktree's own `.venv`: Python 3.11.9, editable `psrspin` resolving here, and JAX x64 enabled by importing `psrspin`. The optional `psrspin_core` extension was installed separately. This documentation update did not refresh the Python environment or rebuild that extension.
 - Original checkout: `/Users/Eric.Dong/Downloads/project-tau_eos_radius`. Use it only as a read-only reference. Its earlier branch/status snapshot is not a current assertion. This worktree has no local `AGENTS.md`; read current conversation instructions and the original checkout's `AGENTS.md` for guidance.
-- At the start of this documentation update, the index contained this handoff, the draft benchmark, the `lib.rs` model-module declaration, and the empty two-component file. The whitening/binding/test changes listed below are committed. This handoff update does not stage or commit anything; refresh `git status` before acting on the snapshot.
+- At this checkpoint, the index contains the handoff, draft benchmark, and changes to `two_component.rs` including initial-state support and the native whitening integration test. The dynamics and module declaration were already committed. This update changes only the handoff in the working tree, without staging or committing; its revised text still needs staging. Refresh `git status` before acting on this snapshot.
 
 Historical profiling inputs may be read from the original directory, with fresh results written only under the Rust worktree. Do not assume an example TOML is ready for real-data execution.
 
 ## Collaboration mode and accepted implementation decisions
 
-- Continue in **code-guide mode**: Eric is the primary author. Inspect the exact live files after each "done", run the smallest meaningful check, explain any correction, then give one small dependency-ordered slice. Do not edit implementation files unless he explicitly delegates that work. The earlier delegation covered the benchmark; this handoff update was separately authorized.
+- Continue in **code-guide mode**: Eric is the primary author. Inspect the exact live files after each "done", run the smallest meaningful check, explain any correction, then give one small dependency-ordered slice. Do not edit implementation files unless he explicitly delegates that work. Delegation of original-coordinate builders and this handoff update does not authorize taking over the autodiff experiment.
 - Explain unfamiliar Rust/PyO3 syntax with concrete shapes and examples. Prefer existing functions, notation, and minimal APIs; avoid broad validation or abstractions without a demonstrated need.
+- Keep tests compact and local. Eric removed an assistant-added CSV reference fixture, generation script, and 348-case covariance test as too complicated. Do not restore that infrastructure. The native whitening check is one test in the existing model module, with no extra files or helpers.
+- In guidance, pair descriptive Rust kernel names with their original Python symbols (mapping below). Keep Eric's `sigma2_c` / `sigma2_s` naming: these are renamed `Q_xic` / `Q_xis`, not different scientific quantities. No explanatory renaming doc comment was requested.
+- Scalar arithmetic remains `T: RealField`, with explicit clones. `Copy` was discussed but not adopted. Cloning `f64` copies a scalar without allocation; changing sampled values does not make it more expensive. A `Copy` bound restricts eligible scalar representations, not differentiation mathematics. Resolve compatibility using an actual derivative experiment rather than treating either `RealField` or `Copy` as evidence of AD support.
 - The old `rusty_kf`/`rust_kf` draft directory was removed intentionally. If old pieces are copied back, evaluate and improve them against the current goal; they are not an immutable compatibility requirement.
 - Keep `StateMoments` and `StateTransition` in `kalman.rs`, and `EpochObservation` in `observation.rs`. Pure numerical helpers live in `kalman.rs`; public methods orchestrate filtering. `predict_state` and `predict_covariance` are `pub(crate)` so the dense reference can reuse them. That reuse is accepted, with helper tests and hand-computed dense moments retained; do not repeatedly demand duplicated propagation equations.
 - The dense builder borrows validated `EpochObservation` objects, even though its equations use only `H`, `R`, and row counts. It trusts constructor-owned shape invariants. Borrowing does not copy the unused observations/design.
@@ -34,9 +37,11 @@ Historical profiling inputs may be read from the original directory, with fresh 
 | Synthetic Rust timing example | `rust_core/examples/benchmark_whitening.rs` exists as a staged draft. Three states, two observations per epoch, two design columns. Exact benchmark details remain open to refinement. |
 | Optional Python binding | Committed in `6ac09b5`. PyO3/NumPy conversions, shape checks, `ValueError` translation, and `psrspin_core.run_whitening`. |
 | Persistent Python comparison | Also in `6ac09b5`. Three-state fixture; JAX versus realized dense Cholesky and Rust versus JAX compare all three whitening outputs. |
-| Native two-component model | Module declared in staged `lib.rs`; source file empty. Parameter representation was proposed but has not been implemented. |
+| Native two-component dynamics | Committed in `c37d379`: physical parameters, stable kernels, coordinate-specific `F`, `Q`, `b`, and single-interval public discretization functions. |
+| Initial-state support | Present in the working tree: stationary variance methods and both initial mean/covariance builders, returning `StateMoments`. |
+| Native-model whitening integration | Present in the working tree: `test_native_model_whitening` compares both coordinate systems with dense Cholesky and each other. Passed on 2026-09-28. |
 
-The matrix implementation uses `nalgebra` 0.35.0 with fixed-size state matrices and dynamic observation/design dimensions. Storage aliases use `Scalar` where required; arithmetic uses `RealField`. The toolchain checked at this checkpoint is `rustc 1.97.1`, Rust edition 2024. Keep this working numerical-library choice for the current stages.
+The matrix implementation uses `nalgebra` 0.35.0 with fixed-size state matrices and dynamic observation/design dimensions. Storage aliases use `Scalar` where required; arithmetic uses `RealField`. The earlier toolchain checkpoint was `rustc 1.97.1`, Rust edition 2024. Keep this working numerical-library choice unless the derivative experiment supplies a concrete reason to revisit it.
 
 The binding uses optional `pyo3` 0.29.2 and `numpy` 0.29 behind Cargo feature `python`. `rust_core/pyproject.toml` selects Maturin and enables that feature; the root Python build backend is unchanged. Cargo package name is `psrspin-core`, but `[lib] name = "psrspin_core"` is required for the Python module name, with crate types `rlib` and `cdylib`. Omitting that library name previously caused Maturin's minus-sign module-name error.
 
@@ -49,6 +54,35 @@ No differentiation backend, complete parameter gradient, or JAX-native integrati
 - `KalmanFilter::run_whitening(self, epochs, transitions)` consumes a fresh filter and returns `Result<(z, design, logdet), String>`. It validates sequence length and common design-column count, packs successive real rows, and adds epoch context to failures. Cholesky/solve failures are returned rather than panicking.
 - `reference::materialize_state_space_observation_moments(x0, p0, transitions, epochs)` returns unconditional observation mean and covariance over realized rows. It is a numerical reference, not the production whitening path.
 - `likelihood.rs::log_likelihood` is only an `f64` Gaussian vector calculation given a covariance Cholesky factor. It is not the complete hybrid/proper/flat marginalized likelihood.
+
+### Native two-component interfaces and coverage
+
+All functions are in `rust_core/src/state_space_models/two_component.rs`:
+
+- `TwoComponentParameters<T>` has public `tau`, `xratio`, `sigma2_c`, and `sigma2_s` fields. Constructors are `new`, `from_sigma2tot_sigma2cfrac`, and `from_xc_sigma2tot_sigma2cfrac`. Fractions use the direct methods `x_c()` and `x_s()`.
+- `stationary_lag_variance()` returns `(sigma2_c / x_c^2 + sigma2_s / x_s^2) * tau / 2`. `stationary_xsdlag_variance()` directly returns `(sigma2_c * xratio^2 + sigma2_s) * tau / 2`; do not derive it from a potentially overflowing unscaled variance. A variance multiplier remains the caller's responsibility.
+- `make_initial_state_phic_omgc_xsdlag(phic_0, omgc_0, delta_lag_0, x_s, xsdlag_var)` returns mean `(phic_0, omgc_0, x_s * delta_lag_0)` and covariance `diag(0, 0, xsdlag_var)`.
+- `make_initial_state_phic_omgc_omgs(phic_0, omgc_0, lag, delta_lag_0, lag_var)` returns mean `(phic_0, omgc_0, omgc_0 - lag + delta_lag_0)` and covariance `diag(0, 0, lag_var)`.
+- Both initial builders borrow their scalar arguments and return `StateMoments<T, 3>`. Supplied variances are already in the target coordinates; do not scale them again or add externally marginalized phase/common-spin uncertainty.
+- `discretize_transition_phic_omgc_xsdlag(dt, params, omgc_dot)` and `discretize_transition_phic_omgc_omgs(dt, params, omgc_dot, lag)` borrow inputs and return `StateTransition<T, 3>` for one interval. `dt` is seconds; private scalar kernels take `u = dt / tau`.
+- The existing PyO3 API still accepts supplied dynamics. These native physical-model builders are not yet exposed through a new binding or integrated into production Python sampling.
+
+| Rust helper | Python notation |
+|---|---|
+| `decay` | `k = exp(-u)` |
+| `relaxation` | `h = 1 - exp(-u)` |
+| `integrated_relaxation` | `g = K_h1` |
+| `integral_decay_squared` | `K_kk` |
+| `integral_relaxation_squared` | `K_hh` |
+| `integral_time_relaxation` | `K_hu` |
+| `integral_integrated_relaxation_decay` | `K_gk` |
+| `integral_integrated_relaxation_squared` | `K_gg` |
+
+`polyval` uses Horner evaluation with descending coefficients. Preserve strict Taylor thresholds: `abs(u) < 1e-3` for the usual small-interval kernels, and `abs(u) < 0.1` for `K_gg`.
+
+Six persistent model tests cover scalar reference values, initial moments, a transition half-life, coordinate consistency of `F/Q/b` including the affine lag offset, and native whitening. The new integration test uses `tau=2`, `xratio=0.37`, intensities `0.03/0.02`, nonzero phase/spin/departure and equilibrium lag, stationary initial departure variance, and one `dt=1.6` transition. Two epochs have block sizes `[1, 2]`, phase-only observations in radians, correlated measurement noise in the second block, and one shared design column. Both coordinates compare residuals, design and log determinant with dense Cholesky and each other at absolute tolerance `1e-12`.
+
+These are focused numerical and integration checks. The dense path uses the same supplied physical moments, so it does not independently validate every physical formula. The removed covariance fixture check passed historically, but is not current persistent coverage. Do not claim a comprehensive native-model/JAX/Van Loan parity suite, full likelihood validation, gradient validation, or performance evidence.
 
 Python entry point:
 
@@ -122,21 +156,20 @@ Start with the existing stable Cholesky/solve operations on actual block sizes. 
 
 ## Remaining stages and immediate next slice
 
-The reference environment, numerical-library choice, and agreed synthetic whitening comparison are established. Continue in this order:
+The native model, initialization, and compact whitening integration check are implemented. Continue in this order:
 
-1. **Rust-native two-component model — next.** Build the common parameter representation, stable scalar kernels, coordinate-specific `F`, `Q`, and `b`, then initial moments and stationary variances. Preserve both supported coordinate systems and compare with the existing Python and independent Van Loan/noise-integral references. Feed native model outputs into the already-working whitening core.
+1. **Small autodiff feasibility experiment — next chat.** Establish a compatible scalar/backend and differentiate a scalar Gaussian objective through the native dynamics, parameter-dependent initial variance, filtering, Cholesky and triangular solves. Keep it a narrow experiment; do not implement a sampler or a generic backend framework.
 2. **Complete likelihood.** Compose whitening with proper GP/timing coefficient marginalization and improper-flat columns, preserving all normalization terms. Move the remaining parameter-dependent noise/design evaluation into the core to reach the accepted boundary. Validate pure-KF and hybrid cases and the existing initial-state/flat-timing modes.
 3. **Complete parameter gradient.** Establish a working differentiation mechanism, then validate derivatives through every parameter-dependent contribution, including initialization and basis scaling. Compare with JAX/dense gradients and independent directional checks over scientifically relevant parameter regimes. Account for likelihood-coordinate derivatives separately from sampler transformations and priors; resolve scalar/backend compatibility early enough to inform the model port.
 4. **Performance and sampler integration.** Benchmark setup, warm likelihood, warm value-and-gradient, and memory separately with identical data, precision, model, parameters, and block structure. Include binding overhead in end-to-end evaluator timing and compare heterogeneous real-block shapes. Only then integrate with the existing sampler and assess effective samples per second and convergence before considering a native sampler. Current work is CPU-based; accelerator support has not been promised.
 
-The **last proposed code-guide slice, not yet implemented**, is:
+Suggested scope for the **first autodiff slice**, subject to live dependency inspection:
 
-- In `rust_core/src/state_space_models/two_component.rs`, add `TwoComponentParamSet<T>` with public `ratio`, `q_xitot`, and `p_xic` fields, following the canonical Python representation. `#[derive(Debug, Clone)]` is sufficient; no constructor or extra validation layer was requested.
-- Add methods under `impl<T: RealField> TwoComponentParamSet<T>`. The fields alone do not need an arithmetic bound. Methods borrow `&self`, use `T::one()`, and clone scalar fields when needed rather than imposing `Copy`.
-- Implement `x_c = 1 / (1 + ratio)`, `x_s = ratio / (1 + ratio)`, `q_xic = q_xitot * p_xic`, and `q_xis = q_xitot * (1 - p_xic)`. Preserve the direct `x_s` formula instead of `1 - x_c`, which loses precision for tiny ratios.
-- The inline `pub mod state_space_models { pub mod two_component; }` declaration is already present in `lib.rs`; inspect it rather than adding it twice. Check this slice with `cargo check --manifest-path rust_core/Cargo.toml --locked --offline`.
-
-After reviewing those methods, guide the shared `_transition_kernels_2C` port from `src/psrspin/statespace/models/two_component.py`: `u = dt / tau`, decay, relaxation using `expm1`, and integrated relaxation with the existing small-`u` Taylor branch. Preserve the Python thresholds and coefficients, including the separate wider Taylor interval needed later by the process-covariance kernel. Do not replace stable formulas with subtractive equivalents or silently change physical coordinates.
+- Reuse the small setup from `test_native_model_whitening`; do not add a fixture framework. A scalar pure-Gaussian objective is `-0.5 * (z.dot(z) + logdet + N * ln(2*pi))`. It does not yet marginalize the design column or include sampler priors/Jacobians.
+- Start with one physical derivative, such as `tau`, at a point away from Taylor thresholds. Rebuild `u`, dynamics and the stationary initial variance from the differentiated parameter; do not freeze any of these at their baseline values. Convert fixed observations and constants into the candidate scalar type without seeding derivatives for them.
+- Verify actual compatibility with the installed nalgebra version and the operations used by the filter. No AD crate/backend has been chosen, installed, or validated. The earlier `Copy` discussion did not select one; `RealField` alone is not an AD contract.
+- Compare the derivative with an independent directional/central-difference check over several sensible step sizes, then expand parameter coverage only after the mechanism works. A single derivative is feasibility evidence, not a complete parameter gradient or a performance result.
+- Discuss any required trait-bound/dependency change before a broad refactor. Keep the existing `f64` reference path and both coordinate contracts. Code-guide remains active unless Eric explicitly delegates implementation.
 
 These are stages of one target, not separate permanent execution modes. Keep changes scoped to the Rust worktree, preserve the existing scientific interfaces, use small reviewable commits, and follow a concise dependency-ordered plan. Ask about choices that materially change scientific meaning; make routine implementation choices from evidence without repeated permission requests. No extra agents are requested by this handoff.
 
@@ -149,7 +182,7 @@ These are stages of one target, not separate permanent execution modes. Keep cha
 | Rust unconditional dense reference | `rust_core/src/reference.rs` |
 | Optional NumPy/PyO3 boundary | `rust_core/src/python.rs`, `rust_core/pyproject.toml`, `rust_core/Cargo.toml` |
 | Persistent Rust/JAX/dense comparison | `tests/test_skf_innov_whitening.py` |
-| Next Rust model file, currently empty | `rust_core/src/state_space_models/two_component.rs` |
+| Rust dynamics, initial moments, stationary variances and model/whitening tests | `rust_core/src/state_space_models/two_component.rs` |
 | Hybrid composition and flat projection | `src/psrspin/hybrid.py` |
 | Innovation whitening and Kalman updates | `src/psrspin/statespace/filtering/whitening.py`, `_kalman_core.py`, `kalman.py` |
 | Observation layout, full measurement covariance | `src/psrspin/observations/timing_blocks.py`, `measurement_noise.py` |
@@ -161,7 +194,20 @@ These are stages of one target, not separate permanent execution modes. Keep cha
 
 ## Verification record and reproducible commands
 
-During this handoff update, from the Rust worktree:
+Current check on 2026-09-28, from the Rust worktree:
+
+```bash
+cargo test --manifest-path rust_core/Cargo.toml --lib --locked --offline test_native_model_whitening
+# 1 passed, 0 failed, 10 filtered out.
+```
+
+The completed test was inspected for actual assertions of residuals, design, and log determinant against dense Cholesky and between coordinates. Earlier in this implementation session, the five pre-integration model tests passed. They were not all rerun during this documentation update. To select the current six model tests when a relevant new change warrants it:
+
+```bash
+cargo test --manifest-path rust_core/Cargo.toml --lib --locked --offline state_space_models::two_component::tests
+```
+
+Historical verification from the 2026-09-15 handoff (not rerun on 2026-09-28):
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_two_component_numerics.py tests/test_two_component_van_loan.py tests/test_timing_models.py tests/test_skf_innov_whitening.py tests/test_hybrid_likelihood.py -rs
@@ -172,7 +218,7 @@ cargo test --manifest-path rust_core/Cargo.toml --lib --locked --offline --targe
 # single-epoch run, and multi-epoch whitening versus dense moments.
 ```
 
-Earlier in this same session, a fresh Maturin wheel built from the Rust sources was explicitly imported from a temporary extraction directory, and `tests/test_skf_innov_whitening.py` passed all **3 tests** in 1.32s. This separately checked the current binding rather than relying only on an older installed binary. The three persistent tests are JAX/dense agreement, dense exclusion of padded rows, and Rust/JAX agreement at `1e-10`.
+During that earlier binding session, a fresh Maturin wheel built from the Rust sources was explicitly imported from a temporary extraction directory, and `tests/test_skf_innov_whitening.py` passed all **3 tests** in 1.32s. This separately checked the binding sources from that checkpoint rather than relying only on an older installed binary. The three persistent tests are JAX/dense agreement, dense exclusion of padded rows, and Rust/JAX agreement at `1e-10`.
 
 An additional temporary binding check exercised a two-epoch, three-state case with Fortran-layout and reversed-stride arrays, compared all outputs with NumPy dense Cholesky at `1e-12`, and checked that a wrong-length `x0` raises `ValueError`. That check was not added as a persistent test; distinguish it from the committed coverage.
 
@@ -208,4 +254,4 @@ The historical real-config profiler and JSONs under the original checkout's `pro
 
 ## Suggested opening request for the next chat
 
-> Work in `/Users/Eric.Dong/Downloads/project-tau_eos_radius-rust` on `rust-core`. Read `HANDOFF-rust-core.md` and the applicable repository guidance, then inspect the live files and Git status. Continue in code-guide mode: I remain the primary author, and you review each update and give one small next slice. Supplied-dynamics whitening, the optional PyO3 binding, and the Rust/JAX/dense comparison are already working. We are about to start the Rust-native two-component model; its module is declared but its file was empty at handoff. Start with the proposed `TwoComponentParamSet<T>` slice, or review it if I have since written it, then move to stable transition kernels. Preserve both physical coordinate contracts and the complete-likelihood/value-and-gradient goal. Treat copied old drafts as revisable, preserve staged work, and do not restart completed stages or implement the whole model for me unless I ask.
+> Work in `/Users/Eric.Dong/Downloads/project-tau_eos_radius-rust` on `rust-core`. Read `HANDOFF-rust-core.md`, then inspect the live files and Git status. Continue in code-guide mode: I write the code, and you guide small slices and review each update. Both native two-component coordinate systems now have dynamics, stationary variances and initial moments. The compact native-model-to-whitening test passes against dense Cholesky and across coordinates. Start a minimal autodiff feasibility experiment through that path, including parameter-dependent initialization and Cholesky/solves. Establish scalar/backend compatibility before claiming gradients or changing broad trait bounds. Keep tests local and short; do not restore the removed fixture infrastructure, restart completed stages, or build a sampler. Preserve staged work and the eventual complete-likelihood/value-and-gradient target.
