@@ -1,4 +1,7 @@
-use crate::{MatrixSxS, VecS, kalman::StateTransition};
+use crate::{
+    MatrixSxS, VecS,
+    kalman::{StateMoments, StateTransition},
+};
 use nalgebra::RealField;
 
 const STATE_DIM: usize = 3;
@@ -60,6 +63,53 @@ impl<T: RealField> TwoComponentParameters<T> {
         let sigma2_s = sigma2_tot * (T::one() - sigma2_cfrac);
         (sigma2_c, sigma2_s)
     }
+
+    pub fn stationary_lag_variance(&self) -> T {
+        T::from_f64(0.5).unwrap()
+            * self.tau.clone()
+            * (self.sigma2_c.clone() / self.x_c().powi(2)
+                + self.sigma2_s.clone() / self.x_s().powi(2))
+    }
+
+    pub fn stationary_xsdlag_variance(&self) -> T {
+        T::from_f64(0.5).unwrap()
+            * self.tau.clone()
+            * (self.sigma2_s.clone() + self.sigma2_c.clone() * self.xratio.clone().powi(2))
+    }
+}
+
+pub fn make_initial_state_phic_omgc_xsdlag<T: RealField>(
+    phic_0: &T,
+    omgc_0: &T,
+    delta_lag_0: &T,
+    x_s: &T,
+    xsdlag_var: &T,
+) -> StateMoments<T, STATE_DIM> {
+    let x0 = VecS::<T, STATE_DIM>::new(
+        phic_0.clone(),
+        omgc_0.clone(),
+        x_s.clone() * delta_lag_0.clone(),
+    );
+    let mut p0 = MatrixSxS::<T, STATE_DIM>::zeros();
+    p0[(2, 2)] = xsdlag_var.clone();
+    StateMoments { x: x0, p: p0 }
+}
+
+pub fn make_initial_state_phic_omgc_omgs<T: RealField>(
+    phic_0: &T,
+    omgc_0: &T,
+    lag: &T,
+    delta_lag_0: &T,
+    lag_var: &T,
+) -> StateMoments<T, STATE_DIM> {
+    let x0 = VecS::<T, STATE_DIM>::new(
+        phic_0.clone(),
+        omgc_0.clone(),
+        omgc_0.clone() - lag.clone() + delta_lag_0.clone(),
+    );
+    let mut p0 = MatrixSxS::<T, STATE_DIM>::zeros();
+    p0[(2, 2)] = lag_var.clone();
+    StateMoments { x: x0, p: p0 }
 }
 
 pub fn discretize_transition_phic_omgc_xsdlag<T: RealField>(
@@ -367,7 +417,29 @@ fn integral_integrated_relaxation_squared<T: RealField>(u: &T) -> T {
 
 #[cfg(test)]
 mod tests {
+    use crate::MatrixMxD;
+
     use super::*;
+
+    #[test]
+    fn test_initial_states() {
+        // Nonzero equilibrium lag and departure distinguish the two means.
+        for lag_var in [0.0_f64, 8.0] {
+            let original = make_initial_state_phic_omgc_omgs(&1.0, &2.0, &3.0, &4.0, &lag_var);
+            let xsdlag_var = 0.25_f64.powi(2) * lag_var;
+            let scaled = make_initial_state_phic_omgc_xsdlag(&1.0, &2.0, &4.0, &0.25, &xsdlag_var);
+            assert_eq!(original.x, VecS::<f64, STATE_DIM>::new(1.0, 2.0, 3.0));
+            assert_eq!(scaled.x, VecS::<f64, STATE_DIM>::new(1.0, 2.0, 1.0));
+            assert_eq!(
+                original.p,
+                MatrixSxS::from_diagonal(&VecS::<f64, STATE_DIM>::new(0.0, 0.0, lag_var))
+            );
+            assert_eq!(
+                scaled.p,
+                MatrixSxS::from_diagonal(&VecS::<f64, STATE_DIM>::new(0.0, 0.0, xsdlag_var))
+            );
+        }
+    }
 
     #[test]
     fn test_transition_kernels() {
@@ -559,5 +631,98 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_native_model_whitening() {
+        let params = TwoComponentParameters::new(2.0_f64, 0.37, 0.03, 0.02);
+        let (phic_0, omgc_0, delta_lag_0) = (0.1, 0.2, -0.3);
+        let (lag, omgc_dot, dt) = (0.07, -0.03, 1.6);
+
+        let lag_var = params.stationary_lag_variance();
+        // (initial states, transitions) -- xsdlag
+        let original_initials =
+            make_initial_state_phic_omgc_omgs(&phic_0, &omgc_0, &lag, &delta_lag_0, &lag_var);
+        let scaled_initials = make_initial_state_phic_omgc_xsdlag(
+            &phic_0,
+            &omgc_0,
+            &delta_lag_0,
+            &params.x_s(),
+            &params.stationary_xsdlag_variance(),
+        );
+        let original_transition =
+            discretize_transition_phic_omgc_omgs(&dt, &params, &omgc_dot, &lag);
+        let scaled_transition = discretize_transition_phic_omgc_xsdlag(&dt, &params, &omgc_dot);
+
+        // EpochObservations
+        let y1 = crate::VecM::<f64>::from_vec(vec![0.15]);
+        let shared_ep1 = crate::observation::EpochObservation::new(
+            y1.clone(),
+            crate::MatrixMxS::<f64, STATE_DIM>::from_vec(vec![1.0, 0.0, 0.0]),
+            crate::MatrixMxM::<f64>::from_vec(y1.len(), y1.len(), vec![0.1]),
+            crate::MatrixMxD::<f64>::from_vec(y1.len(), 1, vec![1.0]),
+        )
+        .unwrap();
+        let y2 = crate::VecM::<f64>::from_vec(vec![0.4, 0.5]);
+        let shared_ep2 = crate::observation::EpochObservation::new(
+            y2.clone(),
+            crate::MatrixMxS::<f64, STATE_DIM>::from_vec(vec![1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+            crate::MatrixMxM::<f64>::from_vec(y2.len(), y2.len(), vec![0.2, 0.04, 0.04, 0.3]),
+            crate::MatrixMxD::<f64>::from_vec(y2.len(), 1, vec![1.0, 1.0]),
+        )
+        .unwrap();
+        let shared_epochs = [shared_ep1, shared_ep2];
+        let y = nalgebra::dvector![0.15, 0.4, 0.5];
+        let design = MatrixMxD::<f64>::from_element(3, 1, 1.0);
+        let outputs = [
+            (original_initials, original_transition),
+            (scaled_initials, scaled_transition),
+        ]
+        .map(|(initial, transition)| {
+            let transitions = [transition];
+            let (mean_ref, cov_ref) =
+                crate::reference::materialize_state_space_observation_moments(
+                    &initial.x,
+                    &initial.p,
+                    &transitions,
+                    &shared_epochs,
+                )
+                .unwrap();
+            let (z, d, logdet) = crate::kalman::KalmanFilter::new(initial.x, initial.p)
+                .run_whitening(&shared_epochs, &transitions)
+                .unwrap();
+
+            let chol_c = cov_ref.cholesky().unwrap();
+            let z_dense = chol_c.l().solve_lower_triangular(&(&y - mean_ref)).unwrap();
+            let d_dense = chol_c.l().solve_lower_triangular(&design).unwrap();
+            // make sure two whitening methods produce the same results
+            assert!(
+                (&z - &z_dense).abs().max() < 1e-12,
+                "whitened innovation vector {z:?} does not match expected {z_dense:?}",
+            );
+            assert!(
+                (&d - &d_dense).abs().max() < 1e-12,
+                "whitened design matrix {d:?} does not match expected {d_dense:?}",
+            );
+            assert!(
+                (logdet - chol_c.ln_determinant()).abs() < 1e-12,
+                "logdet {logdet:?} does not match expected {:?}",
+                chol_c.ln_determinant()
+            );
+            (z, d, logdet)
+        });
+        // compare the two coordinate systems
+        assert!(
+            (&outputs[0].0 - &outputs[1].0).abs().max() < 1e-12,
+            "whitened innovation vectors do not match between coordinate systems"
+        );
+        assert!(
+            (&outputs[0].1 - &outputs[1].1).abs().max() < 1e-12,
+            "whitened design matrices do not match between coordinate systems"
+        );
+        assert!(
+            (outputs[0].2 - outputs[1].2).abs() < 1e-12,
+            "whitened log determinants do not match between coordinate systems"
+        );
     }
 }
