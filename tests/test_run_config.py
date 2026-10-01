@@ -42,6 +42,11 @@ kind = "log_uniform"
 low = 1.0
 high = 100.0
 
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-32
+high = 1.0e-23
+
 [parameters.delta_phic_0]
 kind = "fixed"
 value = 0.0
@@ -97,7 +102,9 @@ def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
     assert "J1234+5678_A_efac" in config.measurement.parameters
     assert config.parameters["tau"].kind == "log_uniform"
 
-    round_trip = RunConfig.model_validate(__import__("tomllib").loads(resolved_config_toml(config)))
+    round_trip = RunConfig.model_validate(
+        __import__("tomllib").loads(resolved_config_toml(config))
+    )
     assert round_trip == config
 
 
@@ -144,9 +151,11 @@ def test_state_coordinates_are_preserved_in_resolved_toml(tmp_path, coordinates)
 
 def test_config_rejects_unknown_state_coordinates(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text(_toml().replace(
-        "[physical]", '[physical]\nstate_coordinates = "phic_omgc_dlag"'
-    ))
+    path.write_text(
+        _toml().replace(
+            "[physical]", '[physical]\nstate_coordinates = "phic_omgc_dlag"'
+        )
+    )
     with pytest.raises(ValidationError, match="state_coordinates"):
         load_run_config(path)
 
@@ -164,9 +173,10 @@ def test_input_time_cut_requires_finite_nonnegative_days(tmp_path, value):
 
 def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
     document = _toml()
-    document = document[: document.index("[input]")] + document[
-        document.index("[measurement]") :
-    ]
+    document = (
+        document[: document.index("[input]")]
+        + document[document.index("[measurement]") :]
+    )
     path = tmp_path / "synthetic.toml"
     path.write_text(document)
 
@@ -240,14 +250,20 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
     specifications = config.measurement.parameter_specifications(names)
 
     assert tuple(specifications) == names
-    assert specifications[names[0]] == specifications[names[2]] == LogUniformParameterSpec(
-        low=0.1, high=10.0
+    assert (
+        specifications[names[0]]
+        == specifications[names[2]]
+        == LogUniformParameterSpec(low=0.1, high=10.0)
     )
-    assert specifications[names[1]] == specifications[names[5]] == UniformParameterSpec(
-        low=-10.0, high=-3.0
+    assert (
+        specifications[names[1]]
+        == specifications[names[5]]
+        == UniformParameterSpec(low=-10.0, high=-3.0)
     )
-    assert specifications[names[3]] == specifications[names[4]] == FixedParameterSpec(
-        value=-7.0
+    assert (
+        specifications[names[3]]
+        == specifications[names[4]]
+        == FixedParameterSpec(value=-7.0)
     )
     resolved = __import__("tomllib").loads(resolved_config_toml(config))
 
@@ -350,6 +366,25 @@ def test_schema_rejects_legacy_fourier_component_count_names():
 
 
 @pytest.mark.parametrize(
+    "specification",
+    [
+        FixedParameterSpec(value=0.0),
+        LogUniformParameterSpec(low=1.0e-32, high=1.0e-23),
+    ],
+    ids=("fixed-zero-diffusion", "log-diffusion"),
+)
+def test_two_component_noise_declaration_survives_resolved_toml(specification):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["Q_c"] = specification.model_dump()
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"]["Q_c"] == specification.model_dump()
+    assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize(
     ("physical_update", "removed_parameters", "message"),
     (
         ({}, ("delta_lag_0",), "missing explicit parameters=.*delta_lag_0"),
@@ -409,7 +444,12 @@ def test_physical_modes_require_explicit_and_forbid_marginalized_parameters(
             "declared marginalized parameters=.*delta_lag_0",
         ),
     ],
-    ids=("explicit-forbids", "stationary-forbids", "scaled-requires", "scaled-forbids-lag"),
+    ids=(
+        "explicit-forbids",
+        "stationary-forbids",
+        "scaled-requires",
+        "scaled-forbids-lag",
+    ),
 )
 def test_initial_lag_mode_owns_multiplier_declaration(
     initial_delta_lag, declarations, message
@@ -524,7 +564,7 @@ def test_jaxns_sample_capacity_must_hold_its_live_points():
 
 def test_schema_rejects_scalar_type_coercion_and_unbounded_seeds(tmp_path):
     for replacement in (
-        ("low = 1.0", "low = false"),
+        ("low = 1.0\n", "low = false\n"),
         ("seed = 4", 'seed = "4"'),
         ("allow_reduced_precision = true", 'allow_reduced_precision = "true"'),
         ("seed = 4", f"seed = {2**63 - 1}"),
@@ -618,9 +658,7 @@ def test_timing_mode_is_explicit_in_resolved_toml_and_round_trips(timing):
     config = RunConfig.model_validate(payload)
 
     resolved = __import__("tomllib").loads(resolved_config_toml(config))
-    expected_mode = (
-        "improper_flat_marginalized" if timing is None else timing["mode"]
-    )
+    expected_mode = "improper_flat_marginalized" if timing is None else timing["mode"]
     assert resolved["linear_components"]["timing"]["mode"] == expected_mode
     assert "timing_prior" not in resolved["linear_components"]
     assert RunConfig.model_validate(resolved) == config
@@ -634,7 +672,12 @@ def test_timing_mode_is_explicit_in_resolved_toml_and_round_trips(timing):
         {"mode": "gaussian_marginalized"},
         {"mode": "improper_flat_marginalized", "covariance": [[1.0]]},
     ),
-    ids=("missing-mode", "unknown-mode", "missing-gaussian-prior", "prior-in-flat-mode"),
+    ids=(
+        "missing-mode",
+        "unknown-mode",
+        "missing-gaussian-prior",
+        "prior-in-flat-mode",
+    ),
 )
 def test_timing_mode_requires_an_unambiguous_prior_contract(timing):
     payload = __import__("tomllib").loads(_toml())

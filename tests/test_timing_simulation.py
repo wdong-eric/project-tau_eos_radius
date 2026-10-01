@@ -72,7 +72,7 @@ def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
         "delta_phic_0": 0.02,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 1.0e-3,
@@ -216,7 +216,12 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
     initial_delta_lag, coordinates
 ):
     template, parameters = _hybrid_model_and_parameters(flat_timing=True)
-    parameters.update(Q_xitot=1.0e-14, delta_omgc_0=1.0e-5, delta_omgc_dot=-3.0e-7)
+    parameters.update(
+        Q_xitot=1.0e-14,
+        Q_c=1.0e-14 * 0.4 * 1.25**2,
+        delta_omgc_0=1.0e-5,
+        delta_omgc_dot=-3.0e-7,
+    )
     if coordinates == "phic_omgc_xsdlag":
         parameters.pop("lag")
     if initial_delta_lag != "explicit_parameter":
@@ -243,7 +248,8 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
         template.linear_design_model,
     )
     flat = {
-        name: parameters[name] for name in marginalized.physical_model.flat_parameter_names
+        name: parameters[name]
+        for name in marginalized.physical_model.flat_parameter_names
     }
     conditional_parameters = {
         name: parameters[name] for name in marginalized.parameter_names
@@ -261,7 +267,9 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
         rtol=1.0e-13,
         atol=1.0e-17,
     )
-    np.testing.assert_allclose(simulation.residual_s, reference.residual_s, rtol=1.0e-13)
+    np.testing.assert_allclose(
+        simulation.residual_s, reference.residual_s, rtol=1.0e-13
+    )
     np.testing.assert_array_equal(
         simulation.measurement_noise_s, reference.measurement_noise_s
     )
@@ -275,8 +283,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
         initial_mean = np.asarray(dynamics.x0)
         spin_offset = flat["delta_omgc_0"] if coordinates == "phic_omgc_omgs" else 0.0
         assert (
-            simulation.simulated_physical_states[0, 2]
-            != initial_mean[2] + spin_offset
+            simulation.simulated_physical_states[0, 2] != initial_mean[2] + spin_offset
         )
 
 
@@ -286,4 +293,6 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
 def test_conditional_flat_simulation_rejects_missing_unknown_or_nonfinite(coefficients):
     model, parameters = _hybrid_model_and_parameters(flat_timing=True)
     with pytest.raises(ValueError):
-        model.simulate_hybrid_residuals(parameters, seed=314, flat_coefficients=coefficients)
+        model.simulate_hybrid_residuals(
+            parameters, seed=314, flat_coefficients=coefficients
+        )

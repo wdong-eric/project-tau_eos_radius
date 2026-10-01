@@ -57,7 +57,7 @@ covariance = [[1.0e-12]]
 
 # Physical parameters use the likelihood coordinates directly: tau is the
 # coupling time in seconds; angular-frequency offsets/lags are in rad/s; phase
-# is in radians; ratio = I_s/I_c; and p_xic partitions total torque-noise power.
+# is in radians; ratio = I_s/I_c; and Q_c = Q_xic / x_c^2.
 [parameters.tau]
 kind = "log_uniform"
 low = 1.0e3
@@ -68,15 +68,17 @@ kind = "log_uniform"
 low = 1.0e-3
 high = 1.0e3
 
-[parameters.Q_xitot]
+[parameters.Q_c]
 kind = "log_uniform"
 low = 1.0e-30
 high = 1.0e-18
 
-[parameters.p_xic]
-kind = "uniform"
-low = 0.0
-high = 1.0
+# Its log-uniform lower bound is max(low, Q_c / (1 + ratio)^2),
+# ensuring non-negative superfluid noise.
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-18
 
 # Declare lag only with state_coordinates = "phic_omgc_omgs". It locates the
 # hidden superfluid-frequency coordinate and must be fixed in phase-only fits.

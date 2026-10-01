@@ -36,7 +36,7 @@ def _config(**overrides):
         "delta_omgc_dot": _parameter(value=0.0),
         "ratio": _parameter(value=0.25),
         "Q_xitot": _parameter(value=1.0e-26),
-        "p_xic": _parameter(value=0.4),
+        "Q_c": _parameter(value=1.0e-26 * 0.4 * 1.25**2),
         "delta_phic_0": _parameter(value=0.0),
         "delta_omgc_0": _parameter(value=0.0),
         "delta_lag_0": _parameter(value=0.0),
@@ -224,12 +224,19 @@ def test_build_runtime_time_cut_restarts_the_configured_initial_prior(
     )
     x_c = 1.0 / (1.0 + parameters["ratio"])
     x_s = 1.0 - x_c
-    stationary_variance = 0.5 * parameters["Q_xitot"] * parameters["tau"] * (
-        parameters["p_xic"] / x_c**2 + (1.0 - parameters["p_xic"]) / x_s**2
+    stationary_variance = (
+        0.5
+        * parameters["tau"]
+        * (
+            parameters["Q_c"]
+            + (parameters["Q_xitot"] - parameters["Q_c"] * x_c**2) / x_s**2
+        )
     )
     np.testing.assert_allclose(
-        dynamics.P0, np.diag([0.0, 0.0, 100.0 * stationary_variance]),
-        rtol=1.0e-14, atol=0.0,
+        dynamics.P0,
+        np.diag([0.0, 0.0, 100.0 * stationary_variance]),
+        rtol=1.0e-14,
+        atol=0.0,
     )
     assert retained.config.input.ignore_first_days == ignore_first_days
 
@@ -262,17 +269,24 @@ def test_build_runtime_time_cut_rebuilds_gp_on_the_retained_span(
     log10_amplitude = parameters["J1234+5678_dmGP_log10_A"]
     # The first Fourier bin has df = f; each sine/cosine coefficient gets PSD*df.
     dm_variance = (
-        10.0 ** (2.0 * log10_amplitude) / (12.0 * np.pi**2)
-        * const.fyr ** (gamma - 3.0) * frequency_hz ** (-gamma) * frequency_hz
+        10.0 ** (2.0 * log10_amplitude)
+        / (12.0 * np.pi**2)
+        * const.fyr ** (gamma - 3.0)
+        * frequency_hz ** (-gamma)
+        * frequency_hz
     )
     expected_covariance = np.diag([dm_variance, dm_variance, 1.0e-12])
     np.testing.assert_allclose(
-        retained_linear.evaluate_design_matrix(parameters), expected_design,
-        rtol=1.0e-14, atol=0.0,
+        retained_linear.evaluate_design_matrix(parameters),
+        expected_design,
+        rtol=1.0e-14,
+        atol=0.0,
     )
     np.testing.assert_allclose(
         retained_linear.evaluate_coefficient_covariance(parameters),
-        expected_covariance, rtol=1.0e-14, atol=0.0,
+        expected_covariance,
+        rtol=1.0e-14,
+        atol=0.0,
     )
     assert retained_linear.gaussian_design_labels == ("A1",)
     assert retained_linear.gaussian_design_units == ("1 / (Hz lsec)",)
@@ -306,8 +320,10 @@ def test_build_runtime_time_cut_sampler_uses_the_final_hybrid_model(
 
     assert set(retained.registry.sampled_names) == set(sampled_values)
     np.testing.assert_allclose(
-        trace["log_likelihood"]["fn"].log_factor, expected,
-        rtol=1.0e-13, atol=1.0e-10,
+        trace["log_likelihood"]["fn"].log_factor,
+        expected,
+        rtol=1.0e-13,
+        atol=1.0e-10,
     )
 
 
@@ -515,29 +531,39 @@ def test_runtime_coordinates_preserve_hybrid_likelihood_and_gradient(
         else:
             payload["parameters"]["delta_lag_0"] = _parameter(value=1.0e-9)
         if initial_lag == "scaled_stationary_marginalized":
-            payload["parameters"]["initial_lag_variance_multiplier"] = _parameter(value=100.0)
+            payload["parameters"]["initial_lag_variance_multiplier"] = _parameter(
+                value=100.0
+            )
         if flat_timing:
             payload["physical"]["phase_spin_spindown"] = "improper_flat_marginalized"
             for name in ("delta_phic_0", "delta_omgc_0", "delta_omgc_dot"):
                 payload["parameters"].pop(name)
-        assembled = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
+        assembled = assemble_runtime(
+            RunConfig.model_validate(payload), runtime.spin_pulsar
+        )
         parameters = {**assembled.registry.fixed_values, "tau": 1.0e5}
 
         def loglike(theta):
-            # Log coordinates compare derivatives of the three positive physical
+            # Log coordinates compare derivatives of the four positive physical
             # scales without allowing their different units to hide discrepancies.
-            return assembled.hybrid_model.log_likelihood({
-                **parameters,
-                "tau": jnp.exp(theta[0]),
-                "ratio": jnp.exp(theta[1]),
-                "Q_xitot": jnp.exp(theta[2]),
-                "p_xic": theta[3],
-            })
+            return assembled.hybrid_model.log_likelihood(
+                {
+                    **parameters,
+                    "tau": jnp.exp(theta[0]),
+                    "ratio": jnp.exp(theta[1]),
+                    "Q_xitot": jnp.exp(theta[2]),
+                    "Q_c": jnp.exp(theta[3]),
+                }
+            )
 
-        theta = jnp.array([
-            np.log(parameters["tau"]), np.log(parameters["ratio"]),
-            np.log(parameters["Q_xitot"]), parameters["p_xic"],
-        ])
+        theta = jnp.array(
+            [
+                np.log(parameters["tau"]),
+                np.log(parameters["ratio"]),
+                np.log(parameters["Q_xitot"]),
+                np.log(parameters["Q_c"]),
+            ]
+        )
         value, gradient = jax.jit(jax.value_and_grad(loglike))(theta)
         assert np.isfinite(value)
         assert np.all(np.isfinite(gradient))
@@ -554,7 +580,7 @@ def test_runtime_assembles_one_component_flat_marginalization(runtime):
         "lag",
         "ratio",
         "Q_xitot",
-        "p_xic",
+        "Q_c",
         "delta_phic_0",
         "delta_omgc_0",
         "delta_omgc_dot",
@@ -989,7 +1015,8 @@ def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
     if saved_days == 0.0:
         before = {
             path.relative_to(output): path.read_bytes()
-            for path in output.rglob("*") if path.is_file()
+            for path in output.rglob("*")
+            if path.is_file()
         }
         payload["input"]["ignore_first_days"] = 1.0
         changed = build_runtime(RunConfig.model_validate(payload))
@@ -1000,7 +1027,8 @@ def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
         assert len(calls) == 2
         assert {
             path.relative_to(output): path.read_bytes()
-            for path in output.rglob("*") if path.is_file()
+            for path in output.rglob("*")
+            if path.is_file()
         } == before
 
 
@@ -1012,19 +1040,23 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
     output.mkdir()
     source = (
         _config(output={"directory": output})
-        if backend == "nuts" else _jaxns_config(output)
+        if backend == "nuts"
+        else _jaxns_config(output)
     )
     payload = source.model_dump()
     payload["input"]["ignore_first_days"] = 1.0
     saved = RunConfig.model_validate(payload)
     (output / "resolved_config.toml").write_text(resolved_config_toml(saved))
-    checkpoint = "nuts_checkpoint.pkl" if backend == "nuts" else "nested_checkpoint.json"
+    checkpoint = (
+        "nuts_checkpoint.pkl" if backend == "nuts" else "nested_checkpoint.json"
+    )
     (output / checkpoint).write_bytes(b"existing checkpoint\n")
     (output / "inputs").mkdir()
     (output / "inputs" / "source.tim").write_bytes(b"existing input snapshot\n")
     before = {
         path.relative_to(output): path.read_bytes()
-        for path in output.rglob("*") if path.is_file()
+        for path in output.rglob("*")
+        if path.is_file()
     }
     monkeypatch.setattr(
         "psrspin.runtime.load_spin_pulsar", lambda config: time_cut_runtime.spin_pulsar
@@ -1045,7 +1077,8 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
 
     assert {
         path.relative_to(output): path.read_bytes()
-        for path in output.rglob("*") if path.is_file()
+        for path in output.rglob("*")
+        if path.is_file()
     } == before
 
 

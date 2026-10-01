@@ -298,12 +298,16 @@ def _validate_truth(runtime, truth: dict, *, owner: str) -> None:
                 f"{owner} truth for fixed parameter "
                 f"{entry.name!r} must equal {specification.value}"
             )
-        if specification.low < value < specification.high:
+        low = specification.low
+        if entry.owner == "physical" and entry.name == "Q_xitot":
+            x_c = 1.0 / (1.0 + truth["ratio"])
+            low = max(low, truth["Q_c"] * x_c**2)
+        if low < value < specification.high:
             continue
         raise ValueError(
             f"{owner} injected truth for sampled parameter "
             f"{entry.name!r} must lie strictly inside "
-            f"({specification.low}, {specification.high})"
+            f"({low}, {specification.high})"
         )
 
 
@@ -496,7 +500,7 @@ def _injection_preflight(
             ),
             ratio=truth["ratio"],
             Q_xitot=truth["Q_xitot"],
-            p_xic=truth["p_xic"],
+            Q_c=truth["Q_c"],
         )
         if coordinates == "phic_omgc_xsdlag":
             x_s = truth["ratio"] / (1.0 + truth["ratio"])
@@ -809,13 +813,20 @@ def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.n
 
 
 def _derived_parameters(truth: dict, baseline_s: float) -> dict:
-    """Evaluate covariance combinations and any explicit mean amplitudes."""
+    """Evaluate noise diagnostics for positive total noise and explicit means.
+
+    Zero-noise runs omit the undefined normalized noise diagnostics.
+    """
     ratio = truth["ratio"]
-    p_xic = truth["p_xic"]
-    derived = {
-        "kappa1": p_xic * (1.0 + ratio) - 1.0,
-        "kappa2": p_xic * ratio**2 + (1.0 - p_xic),
-    }
+    total = np.asarray(truth["Q_xitot"])
+    derived = {}
+
+    if np.all(total > 0.0):
+        crust_fraction = truth["Q_c"] / ((1.0 + ratio) ** 2 * total)
+        derived.update(
+            kappa1=crust_fraction * (1.0 + ratio) - 1.0,
+            kappa2=crust_fraction * ratio**2 + (1.0 - crust_fraction),
+        )
     if "delta_lag_0" in truth:
         derived["A_lag"] = ratio / (1.0 + ratio) * truth["delta_lag_0"]
     if "delta_omgc_dot" in truth:
@@ -852,7 +863,11 @@ def summarize_recovery(
         specification = specifications.get(name)
         if specification is not None and specification.kind == "uniform":
             contraction = float((high - low) / (specification.high - specification.low))
-        elif specification is not None and specification.kind == "log_uniform":
+        elif (
+            specification is not None
+            and specification.kind == "log_uniform"
+            and not (name == "Q_xitot" and runtime.registry.owner_by_name[name] == "physical")
+        ):
             contraction = float(
                 np.log(high / low) / np.log(specification.high / specification.low)
             )

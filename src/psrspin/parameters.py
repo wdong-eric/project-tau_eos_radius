@@ -3,8 +3,9 @@
 The canonical runtime does not rename parameters or hide transformations in a
 sampler-specific vector.  :class:`ParameterRegistry` instead preserves the
 hybrid model's ordered public names, assigns each name to one model component,
-and records either one proper scalar prior or one fixed value.  The resulting
-registry constructs the same NumPyro model for NUTS and local jaxns.
+and records either one proper scalar prior or one fixed value. The physical
+``Q_xitot`` prior is conditional on ``Q_c`` and ``ratio``. The registry
+constructs the same NumPyro model for NUTS and local jaxns.
 
 ``ParameterSpec`` is a discriminated union used in type annotations and
 Pydantic validation. Construct declarations with :class:`FixedParameterSpec`,
@@ -255,6 +256,11 @@ class ParameterRegistry:
         :class:`ParameterDomain`.  Returned entries preserve the hybrid model's
         public order and component ownership.
 
+        Physical ``Q_xitot`` is fixed or log-uniform. When sampled, its lower
+        bound is ``max(low, Q_c / (1 + ratio)**2)``, ensuring ``Q_xis >= 0``.
+        The declared parent supports must leave a nonempty conditional interval,
+        or satisfy the fixed total, throughout their full extent.
+
         Examples
         --------
         A lightweight stand-in declares the complete parameter contract supplied
@@ -316,6 +322,30 @@ class ParameterRegistry:
         for name, domain in domains.items():
             domain.validate(name, specifications[name])
 
+        if owners.get("Q_xitot") == "physical":
+            if specifications["Q_xitot"].kind not in ("fixed", "log_uniform"):
+                raise ValueError(
+                    "physical Q_xitot must be fixed or log_uniform, got "
+                    f"{specifications['Q_xitot'].kind}"
+                )
+            ratio_spec = specifications["ratio"]
+            qc_spec = specifications["Q_c"]
+            ratio_min = (
+                ratio_spec.low if ratio_spec.kind != "fixed" else ratio_spec.value
+            )
+            qc_max = qc_spec.high if qc_spec.kind != "fixed" else qc_spec.value
+            required_qxitot = qc_max / (1.0 + ratio_min) ** 2
+
+            qxitot_spec = specifications["Q_xitot"]
+            if (
+                qxitot_spec.kind == "log_uniform"
+                and required_qxitot >= qxitot_spec.high
+            ) or (qxitot_spec.kind == "fixed" and required_qxitot > qxitot_spec.value):
+                raise ValueError(
+                    "Q_xitot support is incompatible with Q_xis >= 0; "
+                    f"maximum required crust torque strength is {required_qxitot}"
+                )
+
         return cls(
             tuple(
                 ParameterEntry(name, owners[name], specifications[name])
@@ -359,6 +389,9 @@ class ParameterRegistry:
         also exposes ``_psrspin_sampled_param_names`` in registry order for NUTS
         checkpoint compatibility checks.
 
+        A sampled physical ``Q_xitot`` uses a normalized log-uniform prior
+        conditional on ``Q_c`` and ``ratio``, preserving their marginal priors.
+
         Schematic example
         -----------------
         With ``tau`` sampled and ``lag`` fixed, tracing the returned model has
@@ -382,7 +415,11 @@ class ParameterRegistry:
         import numpyro
         import numpyro.distributions as dist
 
-        entries = self.entries
+        # Evaluate both parents before their conditional total-noise draw.
+        entries = sorted(
+            self.entries,
+            key=lambda entry: entry.owner == "physical" and entry.name == "Q_xitot",
+        )
         sampled_names = self.sampled_names
 
         def model() -> None:
@@ -397,7 +434,14 @@ class ParameterRegistry:
                     case UniformParameterSpec(low=low, high=high):
                         distribution = dist.Uniform(low, high)
                     case LogUniformParameterSpec(low=low, high=high):
-                        distribution = dist.LogUniform(low, high)
+                        if entry.owner == "physical" and entry.name == "Q_xitot":
+                            x_c = 1.0 / (1.0 + parameters["ratio"])
+                            conditional_low = jnp.maximum(
+                                low, parameters["Q_c"] * x_c**2
+                            )
+                            distribution = dist.LogUniform(conditional_low, high)
+                        else:
+                            distribution = dist.LogUniform(low, high)
                     case _:
                         assert_never(spec)
                 parameters[entry.name] = numpyro.sample(entry.name, distribution)

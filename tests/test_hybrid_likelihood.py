@@ -16,6 +16,12 @@ from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
 )
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
+from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
+    ParameterRegistry,
+    UniformParameterSpec,
+)
 from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
 
@@ -34,11 +40,11 @@ def _spin_pulsar() -> SpinPulsar:
     pulsar.freqs = np.array([700.0, 900.0, 1200.0, 800.0, 1400.0, 1000.0])
     pulsar.pos = np.array([1.0, 0.0, 0.0])
     pulsar.Mmat = np.column_stack(
-            (
-                np.linspace(-1.0, 1.0, 6),
-                np.array([0.3, -0.2, 0.1, 0.4, -0.1, 0.2]),
-            )
+        (
+            np.linspace(-1.0, 1.0, 6),
+            np.array([0.3, -0.2, 0.1, 0.4, -0.1, 0.2]),
         )
+    )
     pulsar.fitpars = ("PX", "DMX_0001")
     pulsar.flags = {"be": np.array(["A", "A", "B", "A", "B", "B"])}
     return SpinPulsar(
@@ -84,7 +90,7 @@ def _physical_parameters():
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 1.0e-26,
-        "p_xic": 0.4,
+        "Q_c": 1.0e-26 * 0.4 * 1.25**2,
         "delta_phic_0": 0.0,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 0.0,
@@ -122,6 +128,147 @@ def hybrid_case():
         **_linear_model_parameters(linear_model),
     }
     return hybrid_model, linear_model, observation_model, parameters
+
+
+@pytest.mark.parametrize(
+    "ratio_spec",
+    [
+        FixedParameterSpec(value=1.0),
+        UniformParameterSpec(low=1.0, high=3.0),
+        LogUniformParameterSpec(low=1.0, high=3.0),
+    ],
+    ids=("fixed-ratio", "uniform-ratio", "log-ratio"),
+)
+@pytest.mark.parametrize(
+    "crust_spec",
+    [
+        FixedParameterSpec(value=16.0e-24),
+        UniformParameterSpec(low=0.0, high=16.0e-24),
+        LogUniformParameterSpec(low=1.0e-24, high=16.0e-24),
+    ],
+    ids=("fixed-crust", "uniform-crust", "log-crust"),
+)
+@pytest.mark.parametrize(
+    "total_spec, accepted",
+    [
+        (LogUniformParameterSpec(low=1.0e-24, high=8.0e-24), True),
+        (LogUniformParameterSpec(low=1.0e-24, high=4.0e-24), False),
+        (LogUniformParameterSpec(low=1.0e-24, high=3.0e-24), False),
+        (FixedParameterSpec(value=4.0e-24), True),
+        (FixedParameterSpec(value=3.0e-24), False),
+        (UniformParameterSpec(low=1.0e-24, high=8.0e-24), False),
+    ],
+    ids=(
+        "conditional",
+        "empty-boundary",
+        "empty-support",
+        "fixed-boundary",
+        "fixed-invalid",
+        "uniform-total",
+    ),
+)
+def test_registry_two_component_joint_support(
+    hybrid_case, ratio_spec, crust_spec, total_spec, accepted
+):
+    """Preserve parent supports while allowing non-negative superfluid noise."""
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    specifications.update(ratio=ratio_spec, Q_c=crust_spec, Q_xitot=total_spec)
+
+    # The worst parent combination requires Q_xitot >= 16e-24 / (1+1)^2.
+    if accepted:
+        registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+        assert {
+            entry.name: entry.specification for entry in registry.entries
+        } == specifications
+    else:
+        with pytest.raises(ValueError, match="Q_xitot"):
+            ParameterRegistry.from_hybrid_model(hybrid, specifications)
+
+
+def test_registry_two_component_allows_fixed_zero_noise(hybrid_case):
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    specifications.update(
+        Q_c=FixedParameterSpec(value=0.0), Q_xitot=FixedParameterSpec(value=0.0)
+    )
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    assert registry.fixed_values["Q_c"] == registry.fixed_values["Q_xitot"] == 0.0
+
+
+@pytest.mark.parametrize("parent_kind", ["fixed", "uniform", "log_uniform"])
+@pytest.mark.parametrize(
+    "ratio, crust, expected_low",
+    [(1.5, 12.5e-24, 2.0e-24), (3.0, 4.0e-24, 1.0e-24)],
+    ids=("physical-lower-bound", "configured-lower-bound"),
+)
+def test_registry_conditional_total_is_normalized_and_preserves_parent_priors(
+    hybrid_case, parent_kind, ratio, crust, expected_low
+):
+    from numpyro import handlers
+
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    parent_values = {"ratio": ratio, "Q_c": crust}
+    parent_bounds = {"ratio": (1.0, 4.0), "Q_c": (1.0e-24, 16.0e-24)}
+    for name, value in parent_values.items():
+        low, high = parent_bounds[name]
+        if parent_kind == "fixed":
+            specifications[name] = FixedParameterSpec(value=value)
+        elif parent_kind == "uniform":
+            specifications[name] = UniformParameterSpec(low=low, high=high)
+        else:
+            specifications[name] = LogUniformParameterSpec(low=low, high=high)
+    total_high = 8.0e-24
+    specifications["Q_xitot"] = LogUniformParameterSpec(low=1.0e-24, high=total_high)
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    model = registry.make_numpyro_model(hybrid)
+    total_value = np.sqrt(expected_low * total_high)
+    trace = handlers.trace(
+        handlers.seed(
+            handlers.substitute(model, data={**parent_values, "Q_xitot": total_value}),
+            rng_seed=0,
+        )
+    ).get_trace()
+
+    total_prior = trace["Q_xitot"]["fn"]
+    np.testing.assert_allclose(
+        total_prior.icdf(jnp.array([0.0, 0.5, 1.0])),
+        [expected_low, total_value, total_high],
+        rtol=1.0e-13,
+        atol=0.0,
+    )
+    # Integrate p(Q) dQ in log coordinates, including the dQ/dlogQ Jacobian.
+    nodes, weights = np.polynomial.legendre.leggauss(8)
+    log_low, log_high = np.log(expected_low), np.log(total_high)
+    half_width = (log_high - log_low) / 2.0
+    log_q = (log_high + log_low) / 2.0 + half_width * nodes
+    mass = half_width * np.dot(
+        weights, np.exp(np.asarray(total_prior.log_prob(jnp.exp(log_q))) + log_q)
+    )
+    assert mass == pytest.approx(1.0, rel=1.0e-12)
+
+    for name, value in parent_values.items():
+        if parent_kind == "fixed":
+            assert name not in trace
+            continue
+        low, high = parent_bounds[name]
+        expected_log_prob = (
+            -np.log(high - low)
+            if parent_kind == "uniform"
+            else -np.log(value) - np.log(np.log(high / low))
+        )
+        assert float(trace[name]["fn"].log_prob(value)) == pytest.approx(
+            expected_log_prob
+        )
+        assert list(trace).index(name) < list(trace).index("Q_xitot")
+    assert model._psrspin_sampled_param_names == registry.sampled_names
 
 
 def _dense_value(hybrid_model, linear_model, parameters):
@@ -221,16 +368,19 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
     elapsed = np.asarray(measurement.state_time_s - measurement.state_time_s[0])
     for block, rows in enumerate(rows_by_block):
         if n_physical_flat:
-            expected_flat[block, :rows.size, :n_physical_flat] = -np.array(
-                [1.0, elapsed[block], 0.5 * elapsed[block] ** 2]
-            ) / spin_pulsar.omega_ref_rad_s
-        expected_flat[block, :rows.size, n_physical_flat:] = spin_pulsar.pulsar.Mmat[
+            expected_flat[block, : rows.size, :n_physical_flat] = (
+                -np.array([1.0, elapsed[block], 0.5 * elapsed[block] ** 2])
+                / spin_pulsar.omega_ref_rad_s
+            )
+        expected_flat[block, : rows.size, n_physical_flat:] = spin_pulsar.pulsar.Mmat[
             rows
         ]
     np.testing.assert_allclose(hybrid._flat_design_mat, expected_flat, rtol=1.0e-15)
 
     kf_inputs, proper_design = hybrid.prepare(parameters)
-    covariance = linear.evaluate_coefficient_covariance(_linear_model_parameters(linear))
+    covariance = linear.evaluate_coefficient_covariance(
+        _linear_model_parameters(linear)
+    )
     expected = dense_hybrid_loglike(
         kf_inputs, proper_design, covariance, flat_design_matrix=expected_flat
     )

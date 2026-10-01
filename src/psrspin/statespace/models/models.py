@@ -155,7 +155,7 @@ class TwoComponentTimingModel(_TimingModelBase):
             "tau",
             "ratio",
             "Q_xitot",
-            "p_xic",
+            "Q_c",
             "delta_phic_0",
             "delta_omgc_0",
             "delta_omgc_dot",
@@ -168,7 +168,7 @@ class TwoComponentTimingModel(_TimingModelBase):
         "tau": ParameterDomain(low=0.0, low_inclusive=False),
         "ratio": ParameterDomain(low=0.0, low_inclusive=False),
         "Q_xitot": ParameterDomain(low=0.0),
-        "p_xic": ParameterDomain(low=0.0, high=1.0),
+        "Q_c": ParameterDomain(low=0.0),
         "initial_lag_variance_multiplier": ParameterDomain(low=0.0),
     }
 
@@ -268,8 +268,8 @@ class TwoComponentTimingModel(_TimingModelBase):
             delta_omgc_0 = params["delta_omgc_0"]
             delta_omgc_dot = params["delta_omgc_dot"]
 
-        _rqp = two_component.TwoComponentParamSet(
-            params["ratio"], params["Q_xitot"], params["p_xic"]
+        _pset = two_component.TwoComponentParamSet(
+            params["tau"], params["ratio"], params["Q_c"], params["Q_xitot"]
         )
         if (
             self.initial_delta_lag == "stationary_marginalized"
@@ -284,10 +284,10 @@ class TwoComponentTimingModel(_TimingModelBase):
         if self.state_coordinates == "phic_omgc_omgs":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_omgs(
                 dts=self.dts,
-                tau=params["tau"],
-                ratio=params["ratio"],
-                Q_xitot=params["Q_xitot"],
-                p_xic=params["p_xic"],
+                tau=_pset.tau,
+                ratio=_pset.ratio,
+                Q_xitot=_pset.Q_xitot,
+                Q_c=_pset.Q_c,
                 omgc_dot=delta_omgc_dot,
                 lag=params["lag"],
             )
@@ -297,7 +297,7 @@ class TwoComponentTimingModel(_TimingModelBase):
                 "scaled_stationary_marginalized",
             ):
                 lag_variance = two_component.stationary_lag_variance(
-                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
+                    _pset.Q_xic, _pset.Q_xis, _pset.tau, _pset.x_c, _pset.x_s
                 )
                 if self.initial_delta_lag == "scaled_stationary_marginalized":
                     lag_variance *= params["initial_lag_variance_multiplier"]
@@ -312,10 +312,10 @@ class TwoComponentTimingModel(_TimingModelBase):
         elif self.state_coordinates == "phic_omgc_xsdlag":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
                 dts=self.dts,
-                tau=params["tau"],
-                ratio=params["ratio"],
-                Q_xitot=params["Q_xitot"],
-                p_xic=params["p_xic"],
+                tau=_pset.tau,
+                ratio=_pset.ratio,
+                Q_xitot=_pset.Q_xitot,
+                Q_c=_pset.Q_c,
                 omgc_dot=delta_omgc_dot,
             )
             xsdlag_variance: Scalar = 0.0
@@ -324,7 +324,7 @@ class TwoComponentTimingModel(_TimingModelBase):
                 "scaled_stationary_marginalized",
             ):
                 xsdlag_variance = two_component.stationary_xsdlag_variance(
-                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], params["ratio"]
+                    _pset.Q_xic, _pset.Q_xis, _pset.tau, _pset.ratio
                 )
                 if self.initial_delta_lag == "scaled_stationary_marginalized":
                     xsdlag_variance *= params["initial_lag_variance_multiplier"]
@@ -332,7 +332,7 @@ class TwoComponentTimingModel(_TimingModelBase):
                 delta_phic_0,
                 delta_omgc_0,
                 delta_lag_0,
-                x_s=_rqp.x_s,
+                x_s=_pset.x_s,
                 xsdlag_variance=xsdlag_variance,
             )
         else:

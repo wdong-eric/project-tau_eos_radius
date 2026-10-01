@@ -212,7 +212,7 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
         "delta_omgc_dot": _parameter("uniform", low=-2.0e-12, high=0.0),
         "ratio": _parameter("log_uniform", low=0.1, high=0.4),
         "Q_xitot": _parameter("log_uniform", low=1.0e-26, high=1.0e-22),
-        "p_xic": _parameter("uniform", low=0.2, high=0.6),
+        "Q_c": _parameter("log_uniform", low=5.76e-27, high=5.76e-23),
         "delta_phic_0": _parameter("uniform", low=-0.02, high=0.04),
         "delta_omgc_0": _parameter("uniform", low=-2.0e-7, high=4.0e-7),
         "delta_lag_0": _parameter("uniform", low=-4.0e-7, high=2.0e-7),

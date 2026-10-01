@@ -24,9 +24,10 @@ from .._shapes import (
 class TwoComponentParamSet(NamedTuple):
     """Canonical two-component inertia and torque-noise parameterization."""
 
+    tau: Scalar
     ratio: Scalar
+    Q_c: Scalar
     Q_xitot: Scalar
-    p_xic: Scalar
 
     @property
     def x_c(self) -> Scalar:
@@ -38,11 +39,11 @@ class TwoComponentParamSet(NamedTuple):
 
     @property
     def Q_xic(self) -> Scalar:
-        return self.Q_xitot * self.p_xic
+        return self.Q_c * self.x_c**2
 
     @property
     def Q_xis(self) -> Scalar:
-        return self.Q_xitot * (1.0 - self.p_xic)
+        return self.Q_xitot - self.Q_xic
 
 
 dtype = jnp.float64
@@ -54,11 +55,11 @@ def make_KFmats_FQB_phic_omgc_xsdlag(
     tau: Scalar,
     ratio: Scalar,
     Q_xitot: Scalar,
-    p_xic: Scalar,
+    Q_c: Scalar,
     omgc_dot: Scalar,
 ) -> tuple[MatrixSxSByTransition, MatrixSxSByTransition, VectorSByTransition]:
     """Build ``F``, ``Q``, and ``B`` for state `(phic, omgc, xsdlag)` from total-inertia-normalized torque noise."""
-    params = TwoComponentParamSet(ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic)
+    params = TwoComponentParamSet(tau=tau, ratio=ratio, Q_xitot=Q_xitot, Q_c=Q_c)
     dts = jnp.asarray(dts, dtype=dtype)
     tau = jnp.asarray(tau, dtype=dtype)
     u = dts / tau
@@ -88,13 +89,13 @@ def make_KFmats_FQB_phic_omgc_omgs(
     tau: Scalar,
     ratio: Scalar,
     Q_xitot: Scalar,
-    p_xic: Scalar,
+    Q_c: Scalar,
     omgc_dot: Scalar,
     *,
     lag: Scalar,
 ):
     """Build ``F``, ``Q``, and ``B`` for state `(phic, omgc, omgs)` from total-inertia-normalized torque noise."""
-    params = TwoComponentParamSet(ratio=ratio, Q_xitot=Q_xitot, p_xic=p_xic)
+    params = TwoComponentParamSet(tau=tau, ratio=ratio, Q_xitot=Q_xitot, Q_c=Q_c)
     dts = jnp.asarray(dts, dtype=dtype)
     tau = jnp.asarray(tau, dtype=dtype)
     u = dts / tau

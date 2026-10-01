@@ -13,7 +13,7 @@ PARAMS = {
     "omgc_dot": 7.0e-12,
     "ratio": 0.23 / 0.77,
     "Q_xitot": 4.0e-24,
-    "p_xic": 0.61,
+    "Q_c": 4.0e-24 * 0.61 / 0.77**2,
 }
 
 
@@ -24,8 +24,8 @@ def test_projected_four_state_oracle_agrees_with_production(tau):
     F_reference, Q_reference, B_reference = project_four_state_to_observed_three_state(
         F4, Q4, B4
     )
-    F_production, Q_production, B_production = two_component.make_KFmats_FQB_phic_omgc_omgs(
-        dts=dts, tau=tau, **PARAMS
+    F_production, Q_production, B_production = (
+        two_component.make_KFmats_FQB_phic_omgc_omgs(dts=dts, tau=tau, **PARAMS)
     )
 
     assert F4.shape == (dts.size, 4, 4)
@@ -42,8 +42,8 @@ def test_projected_four_state_oracle_agrees_with_production(tau):
     )
 
 
-@pytest.mark.parametrize("p_xic", [0.0, 1.0e-6, 0.61, 1.0 - 1.0e-6, 1.0])
-def test_process_covariance_matches_oracle_near_torque_endpoints(p_xic):
+@pytest.mark.parametrize("crust_fraction", [0.0, 1.0e-6, 0.61, 1.0 - 1.0e-6, 1.0])
+def test_process_covariance_matches_oracle_near_torque_endpoints(crust_fraction):
     _PARAMS = {
         "tau": 1e8,
         "ratio": 1.0,
@@ -56,10 +56,11 @@ def test_process_covariance_matches_oracle_near_torque_endpoints(p_xic):
         [1.0e-8, 9.9e-6, 1.01e-5, 0.99 * switch, 1.01 * switch, 0.099, 0.1, 0.101]
     )
     dts = u * _PARAMS["tau"]
-    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, p_xic=p_xic, **_PARAMS)
+    Q_c = _PARAMS["Q_xitot"] * crust_fraction * (1.0 + _PARAMS["ratio"]) ** 2
+    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, Q_c=Q_c, **_PARAMS)
     _, Q_ref, _ = project_four_state_to_observed_three_state(F4, Q4, B4)
     _, Q_production, _ = two_component.make_KFmats_FQB_phic_omgc_omgs(
-        dts=dts, p_xic=p_xic, **_PARAMS
+        dts=dts, Q_c=Q_c, **_PARAMS
     )
     np.testing.assert_allclose(np.asarray(Q_production), Q_ref, rtol=1.0e-8, atol=0.0)
 
@@ -94,3 +95,16 @@ def test_van_loan_zero_interval_has_exact_identity_transition():
     np.testing.assert_array_equal(F[0], np.eye(4))
     np.testing.assert_array_equal(Q[0], np.zeros((4, 4)))
     np.testing.assert_array_equal(B[0], np.zeros(4))
+
+
+def test_van_loan_rejects_negative_superfluid_noise():
+    with pytest.raises(ValueError, match="Q_xis.*non-negative"):
+        make_two_component_fqb_van_loan_four_state(
+            np.array([1.0]),
+            tau=2.0,
+            ratio=1.0,
+            Q_c=4.0,
+            Q_xitot=0.5,
+            lag=0.0,
+            omgc_dot=0.0,
+        )

@@ -102,7 +102,10 @@ superfluid frequency. Equal random seeds need not produce identical realizations
 across coordinate choices because covariance factorizations can differ.
 
 The common explicit physical parameters are `tau`, `ratio`, `Q_xitot`, and
-`p_xic`. The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
+`Q_c = Q_xic / x_c**2`. A sampled `Q_xitot` has a conditional log-uniform
+lower bound `max(low, Q_c / (1 + ratio)**2)` to keep superfluid noise
+non-negative. The declared priors on `Q_c` and `ratio` retain their marginals.
+The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
 `delta_omgc_dot` as explicit parameters or integrates their physical response
 columns under an improper flat prior after KF whitening. The two-component-only
 `initial_delta_lag` mode selects one of three priors independently of the state

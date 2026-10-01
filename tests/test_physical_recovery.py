@@ -99,7 +99,7 @@ def _truth(observation_model):
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
         "delta_phic_0": 0.02,
         "delta_omgc_0": 3.0e-7,
         "delta_lag_0": 2.0e-6,
@@ -112,9 +112,7 @@ def _truth(observation_model):
 def _injected_case():
     truth_hybrid_model, truth_measurement_model = _hybrid_model(_spin_pulsar())
     truth = _truth(truth_measurement_model)
-    simulation = truth_hybrid_model.simulate_hybrid_residuals(
-        truth, seed=20260816
-    )
+    simulation = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260816)
     fit_hybrid_model, _ = _hybrid_model(_spin_pulsar(simulation.residual_s))
     return truth_hybrid_model, fit_hybrid_model, truth, simulation
 
@@ -177,9 +175,14 @@ def test_stochastic_covariance_breaks_ratio_degeneracy_with_crust_torque_noise()
     truth = {
         **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
-        "p_xic": 0.4,
+        "Q_c": 1.0e-18 * 0.4 * 1.25**2,
     }
-    alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
+    alternate = {
+        **truth,
+        "ratio": 1.0,
+        "delta_lag_0": 8.0e-7,
+        "Q_c": truth["Q_c"] * (2.0 / 1.25) ** 2,
+    }
 
     truth_moments = materialize_state_space_observation_moments(
         hybrid_model.prepare(truth)[0]
@@ -208,7 +211,7 @@ def test_ratio_degeneracy_survives_pure_superfluid_torque_noise():
     truth = {
         **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
-        "p_xic": 0.0,
+        "Q_c": 0.0,
     }
     alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
     truth_moments = materialize_state_space_observation_moments(
@@ -258,7 +261,7 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
     idata = run_numpyro_model_nuts(
         registry.make_numpyro_model(hybrid_model),
         num_warmup=500,
-        num_samples_per_chain=500,
+        num_samples_per_chain=1000,
         num_chains=4,
         chain_method="sequential",
         seed=731,

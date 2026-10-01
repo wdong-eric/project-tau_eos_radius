@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, MeasurementConfig
+from psrspin.config import FlatTimingConfig, MeasurementConfig, NUTSSamplerConfig
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     load_nested_results,
@@ -105,7 +103,7 @@ def sampler_case():
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
         "delta_phic_0": PHASE_TRUTH_RAD,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 2.0e-6,
@@ -142,6 +140,82 @@ def _assert_phase_recovery(samples):
     assert abs(float(np.mean(values)) - PHASE_TRUTH_RAD) < (
         PHASE_RECOVERY_TOLERANCE_RAD
     )
+
+
+@pytest.mark.parametrize("backend", ["nuts", "jaxns"])
+def test_conditional_noise_prior_sampler_and_exact_evidence(
+    backend, monkeypatch, tmp_path
+):
+    """L=r/4 gives a uniform posterior in r and Z=3/(4 log 4)."""
+    hybrid, _ = _hybrid_model(_spin_pulsar())
+    # Use the canonical registry and physical domains with a known likelihood.
+    monkeypatch.setattr(hybrid, "log_likelihood", lambda p: jnp.log(p["ratio"] / 4.0))
+    specifications = {
+        name: FixedParameterSpec(value=0.0) for name in hybrid.parameter_names
+    }
+    for name in hybrid.measurement_parameter_names:
+        specifications[name] = FixedParameterSpec(
+            value=1.0 if name.endswith("_efac") else -8.0
+        )
+    specifications.update(
+        tau=FixedParameterSpec(value=1.0),
+        ratio=LogUniformParameterSpec(low=1.0, high=4.0),
+        Q_c=LogUniformParameterSpec(low=1.0e-24, high=16.0e-24),
+        Q_xitot=LogUniformParameterSpec(low=1.0e-27, high=8.0e-24),
+    )
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    model = registry.make_numpyro_model(hybrid)
+    if backend == "nuts":
+        idata = run_numpyro_model_nuts(
+            model,
+            num_warmup=400,
+            num_samples_per_chain=800,
+            num_chains=2,
+            chain_method="sequential",
+            seed=918,
+            acceptance_prob=0.9,
+            progress_bar=False,
+        )
+        diagnostics = summarize_nuts_diagnostics(idata)
+        assert diagnostics["divergence_count"] == 0
+        assert diagnostics["r_hat_max"] < 1.03
+    else:
+        idata = run_numpyro_model_nested(
+            model,
+            num_samples=2000,
+            seed=918,
+            constructor_kwargs={
+                "num_live_points": 128,
+                "max_samples": 4096,
+                "verbose": False,
+            },
+            termination_kwargs={"dlogZ": 0.05},
+            results_path=str(tmp_path / "conditional_results.json"),
+            checkpoint_every=100,
+        )
+        exact_log_z = np.log(3.0 / (4.0 * np.log(4.0)))
+        assert idata.attrs["converged"] == 1
+        assert abs(idata.attrs["log_z_mean"] - exact_log_z) < max(
+            0.08, 4.0 * idata.attrs["log_z_uncert"]
+        )
+    assert set(idata.posterior.data_vars) == set(registry.sampled_names)
+    r, qc, total = (
+        np.asarray(idata.posterior[name]).ravel()
+        for name in ("ratio", "Q_c", "Q_xitot")
+    )
+    assert np.all((1.0 < r) & (r < 4.0))
+    assert np.all((1.0e-24 < qc) & (qc < 16.0e-24))
+    lower = qc / (1.0 + r) ** 2
+    assert np.all((lower < total) & (total < 8.0e-24))
+    assert abs(np.mean(r) - 2.5) < 0.15
+    # These two transformed coordinates must remain uniform and independent of r.
+    log_crust_unit = np.log(qc / 1.0e-24) / np.log(16.0)
+    total_unit = np.log(total / lower) / np.log(8.0e-24 / lower)
+    for unit in (log_crust_unit, total_unit):
+        assert abs(np.mean(unit) - 0.5) < 0.07
+        assert abs(np.var(unit) - 1.0 / 12.0) < 0.025
+        assert abs(np.corrcoef(r, unit)[0, 1]) < 0.15
+    idata.to_netcdf(tmp_path / f"conditional_{backend}.nc")
 
 
 def _likelihood_at_posterior_mean(hybrid_model, registry, posterior):
@@ -193,7 +267,8 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
         hybrid_model,
         {"scale": LogUniformParameterSpec(low=1.0e3, high=1.0e7)},
     )
-    sampler = SimpleNamespace(
+    sampler = NUTSSamplerConfig(
+        backend="nuts",
         seed=419,
         num_warmup=80,
         num_samples_per_chain=80,
@@ -202,15 +277,9 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
         target_accept=0.85,
         checkpoint_every=80,
     )
-    runtime = SimpleNamespace(
-        config=SimpleNamespace(
-            sampler=sampler, output=SimpleNamespace(directory=tmp_path)
-        ),
-        registry=registry,
-        numpyro_model=registry.make_numpyro_model(hybrid_model),
+    idata = _run_nuts(
+        registry.make_numpyro_model(hybrid_model), sampler, tmp_path, progress_bar=False
     )
-
-    idata = _run_nuts(runtime, progress_bar=False)
 
     scale = np.asarray(idata.posterior["scale"], dtype=np.float64)
     assert scale.shape == (2, sampler.num_samples_per_chain)

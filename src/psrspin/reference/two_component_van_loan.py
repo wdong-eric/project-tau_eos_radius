@@ -8,7 +8,8 @@ delta_omega_s)``.  In continuous time its frequency drift is
 
 where ``N_c = omgc_dot + x_s * lag / tau`` and
 ``N_s = omgc_dot - x_c * lag / tau``.  Independent crust and superfluid
-torque noises have intensities ``Q_xic / x_c**2`` and ``Q_xis / x_s**2``.
+angular-acceleration noises have intensities ``Q_xic / x_c**2`` and
+``Q_xis / x_s**2``.
 
 This module deliberately derives the discrete matrices from SciPy matrix
 exponentials instead of repeating the production closed forms.
@@ -30,7 +31,7 @@ def make_two_component_fqb_van_loan_four_state(
     omgc_dot,
     ratio,
     Q_xitot,
-    p_xic,
+    Q_c,
 ):
     r"""Return full four-state reference ``F``, ``Q``, and ``B`` arrays.
 
@@ -63,8 +64,9 @@ def make_two_component_fqb_van_loan_four_state(
         Positive inertia ratio ``I_s / I_c``.
     Q_xitot
         Non-negative total-inertia-normalized torque-noise intensity.
-    p_xic
-        Fraction of ``Q_xitot`` assigned to the crust, in ``[0, 1]``.
+    Q_c
+        Non-negative crust angular-acceleration diffusion strength
+        ``Q_xic / x_c**2``.
 
     Returns
     -------
@@ -84,7 +86,7 @@ def make_two_component_fqb_van_loan_four_state(
     ...     omgc_dot=0.0,
     ...     ratio=0.25,
     ...     Q_xitot=0.0,
-    ...     p_xic=0.4,
+    ...     Q_c=0.0,
     ... )
     >>> F.shape, Q.shape, B.shape
     ((1, 4, 4), (1, 4, 4), (1, 4))
@@ -103,11 +105,17 @@ def make_two_component_fqb_van_loan_four_state(
         raise ValueError("lag and omgc_dot must be finite.")
     if not np.isfinite(Q_xitot) or Q_xitot < 0.0:
         raise ValueError("Q_xitot must be finite and non-negative.")
-    if not np.isfinite(p_xic) or not 0.0 <= p_xic <= 1.0:
-        raise ValueError("p_xic must lie in [0, 1].")
+    if not np.isfinite(Q_c) or Q_c < 0.0:
+        raise ValueError("Q_c must be finite and non-negative.")
 
     x_c = 1.0 / (1.0 + ratio)
     x_s = ratio / (1.0 + ratio)
+    Q_xic = Q_c * x_c**2
+    Q_xis = Q_xitot - Q_xic
+    if Q_xis < 0.0:
+        raise ValueError(
+            f"Q_xis = Q_xitot - Q_c * x_c**2 must be non-negative, but got {Q_xis}."
+        )
 
     # Use u = t / tau and z = (phi_c/tau, phi_s/tau, omega_c, omega_s),
     # so the matrix exponentials contain only dimensionless order-unity terms.
@@ -127,9 +135,7 @@ def make_two_component_fqb_van_loan_four_state(
             tau * omgc_dot - x_c * lag,
         ]
     )
-    Q_xic = Q_xitot * p_xic
-    Q_xis = Q_xitot * (1.0 - p_xic)
-    diffusion = np.diag([0.0, 0.0, tau * Q_xic / x_c**2, tau * Q_xis / x_s**2])
+    diffusion = np.diag([0.0, 0.0, tau * Q_c, tau * Q_xis / x_s**2])
 
     state_scale = np.diag([tau, tau, 1.0, 1.0])
     state_scale_inv = np.diag([1.0 / tau, 1.0 / tau, 1.0, 1.0])
@@ -210,7 +216,7 @@ def make_two_component_fqb_van_loan(dts, **parameters):
     --------
     >>> F, Q, B = make_two_component_fqb_van_loan(
     ...     [0.0], tau=1.0, lag=0.0, omgc_dot=0.0,
-    ...     ratio=1.0, Q_xitot=0.0, p_xic=0.5,
+    ...     ratio=1.0, Q_xitot=0.0, Q_c=0.0
     ... )
     >>> F.shape, Q.shape, B.shape
     ((1, 3, 3), (1, 3, 3), (1, 3))

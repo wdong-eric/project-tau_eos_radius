@@ -31,13 +31,26 @@ def test_coordinate_comparison_adds_only_a_baseline_counterpart():
 
 
 @pytest.mark.parametrize("compare", [False, True])
-def test_cli_passes_coordinate_comparison_to_custom_baseline(tmp_path, monkeypatch, compare):
+def test_cli_passes_coordinate_comparison_to_custom_baseline(
+    tmp_path, monkeypatch, compare
+):
     output = tmp_path / "comparison.json"
     argv = [
-        str(SCRIPT), "--output", str(output),
-        "--base-n-toas", "24", "--n-toas", "24",
-        "--base-block-size", "3", "--block-sizes", "3",
-        "--base-fourier-coefficients", "0", "--fourier-coefficients", "0",
+        str(SCRIPT),
+        "--output",
+        str(output),
+        "--base-n-toas",
+        "24",
+        "--n-toas",
+        "24",
+        "--base-block-size",
+        "3",
+        "--block-sizes",
+        "3",
+        "--base-fourier-coefficients",
+        "0",
+        "--fourier-coefficients",
+        "0",
     ]
     if compare:
         argv.append("--compare-state-coordinates")
@@ -52,7 +65,11 @@ def test_cli_passes_coordinate_comparison_to_custom_baseline(tmp_path, monkeypat
     if compare:
         assert cases[1]["state_coordinates"] == "phic_omgc_xsdlag"
     for case in cases:
-        assert (case["n_toas"], case["block_size"], case["n_design_coeffs"]) == (24, 3, 0)
+        assert (case["n_toas"], case["block_size"], case["n_design_coeffs"]) == (
+            24,
+            3,
+            0,
+        )
 
 
 @pytest.fixture(scope="module", params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
@@ -211,14 +228,23 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
 
 
 @pytest.mark.parametrize("fourier_coefficients", [0, 4])
-def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(fourier_coefficients):
+def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(
+    fourier_coefficients,
+):
     old_case = benchmark._case(
-        "original", varied_axis="none", n_toas=18, block_size=3,
+        "original",
+        varied_axis="none",
+        n_toas=18,
+        block_size=3,
         fourier_coefficients=fourier_coefficients,
     )
     new_case = benchmark._case(
-        "departure", varied_axis="state_coordinates", n_toas=18, block_size=3,
-        fourier_coefficients=fourier_coefficients, state_coordinates="phic_omgc_xsdlag",
+        "departure",
+        varied_axis="state_coordinates",
+        n_toas=18,
+        block_size=3,
+        fourier_coefficients=fourier_coefficients,
+        state_coordinates="phic_omgc_xsdlag",
     )
     assert old_case["state_coordinates"] == "phic_omgc_omgs"
     old_config = benchmark._runtime_config(old_case)
@@ -234,11 +260,27 @@ def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(fourier_coe
     spin = benchmark._synthetic_pulsar(old_case)
     old_runtime = benchmark.assemble_runtime(old_config, spin)
     new_runtime = benchmark.assemble_runtime(new_config, spin)
-    assert new_runtime.hybrid_model.physical_model.state_coordinates == "phic_omgc_xsdlag"
+    assert (
+        new_runtime.hybrid_model.physical_model.state_coordinates == "phic_omgc_xsdlag"
+    )
     assert old_runtime.registry.sampled_names == new_runtime.registry.sampled_names
-    old_value, old_theta, _ = benchmark._value_function(old_runtime)
+    old_value, old_theta, point = benchmark._value_function(old_runtime)
     new_value, new_theta, _ = benchmark._value_function(new_runtime)
     np.testing.assert_array_equal(new_theta, old_theta)
+    # Preserve the physical benchmark point across the noise-coordinate migration.
+    np.testing.assert_allclose(
+        [point["ratio"], point["Q_xitot"], point["Q_c"]],
+        [0.2, 1.0e-24, 5.76e-25],
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    crust_torque = point["Q_c"] / (1.0 + point["ratio"]) ** 2
+    np.testing.assert_allclose(
+        [crust_torque, point["Q_xitot"] - crust_torque],
+        [4.0e-25, 6.0e-25],
+        rtol=1.0e-14,
+        atol=0.0,
+    )
 
     old_result, old_gradient = jax.jit(jax.value_and_grad(old_value))(old_theta)
     new_result, new_gradient = jax.jit(jax.value_and_grad(new_value))(new_theta)
