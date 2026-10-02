@@ -313,7 +313,10 @@ def test_build_runtime_time_cut_sampler_uses_the_final_hybrid_model(
 
     trace = handlers.trace(
         handlers.seed(
-            handlers.substitute(retained.numpyro_model, data=sampled_values),
+            handlers.substitute(
+                retained.registry.make_numpyro_model(retained.hybrid_model),
+                data=sampled_values,
+            ),
             rng_seed=0,
         )
     ).get_trace()
@@ -617,7 +620,6 @@ def test_runtime_components_are_shallow_frozen_identity_objects(runtime):
         "spin_pulsar",
         "hybrid_model",
         "registry",
-        "numpyro_model",
     )
     assert runtime != replace(runtime)
     with pytest.raises(FrozenInstanceError):
@@ -703,7 +705,10 @@ def test_runtime_hybrid_model_and_shared_sampler_model_are_finite(
 
     trace = handlers.trace(
         handlers.seed(
-            handlers.substitute(assembled.numpyro_model, data=sampled_values),
+            handlers.substitute(
+                assembled.registry.make_numpyro_model(assembled.hybrid_model),
+                data=sampled_values,
+            ),
             rng_seed=0,
         )
     ).get_trace()
@@ -944,27 +949,32 @@ def _jaxns_config(output):
             "backend": "jaxns",
             "seed": 2,
             "posterior_samples": 4,
-            "num_live_points": 16,
-            "max_samples": 200,
+            "root_alloc_degree_per_dim": 16,
             "dlogz": 0.5,
-            "checkpoint_every": 10,
+            "logz_uncertainty": 0.3,
+            "checkpoint_every_s": 10.0,
         },
     )
 
 
-def _fake_jaxns(model_fn, **kwargs):
-    assert model_fn._psrspin_sampled_param_names == ("tau",)
-    Path(kwargs["results_path"]).write_text("raw")
-    Path(kwargs["checkpoint_path"]).write_text("checkpoint")
+def _fake_jaxns(model, posterior_samples, **kwargs):
+    values = model.transform_to_X(model.sample_U(jax.random.PRNGKey(0))).to_dict()
+    assert set(values) == {"tau"}
+    assert posterior_samples == 4
+    output = kwargs["output_dir"]
+    (output / "ns_results.pkl").write_text("raw")
+    checkpoint = output / "nested_checkpoint"
+    checkpoint.mkdir(exist_ok=True)
+    (checkpoint / "CHECKPOINT").write_text("checkpoint")
     idata = az.from_dict(posterior={"tau": np.array([[9.0e4, 1.1e5]])})
     idata.attrs.update(
         {
-            "backend": "numpyro_nested",
+            "backend": "jaxns",
             "ess": 12.0,
             "information": 1.5,
             "log_z_mean": -8.0,
             "log_z_uncert": 0.2,
-            "termination_reason": 4,
+            "termination_reason": 0,
             "converged": 1,
             "total_num_samples": 40,
             "total_num_likelihood_evaluations": 80,
@@ -983,11 +993,11 @@ def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
     )
     calls = []
 
-    def fake_jaxns(model_fn, **kwargs):
+    def fake_jaxns(model, posterior_samples, **kwargs):
         calls.append(kwargs)
-        return _fake_jaxns(model_fn, **kwargs)
+        return _fake_jaxns(model, posterior_samples, **kwargs)
 
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", fake_jaxns)
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", fake_jaxns)
     payload = _jaxns_config(output).model_dump()
     payload["input"]["ignore_first_days"] = saved_days
     runtime = build_runtime(RunConfig.model_validate(payload))
@@ -1048,8 +1058,9 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
     saved = RunConfig.model_validate(payload)
     (output / "resolved_config.toml").write_text(resolved_config_toml(saved))
     checkpoint = (
-        "nuts_checkpoint.pkl" if backend == "nuts" else "nested_checkpoint.json"
+        "nuts_checkpoint.pkl" if backend == "nuts" else "nested_checkpoint/CHECKPOINT"
     )
+    (output / checkpoint).parent.mkdir(parents=True, exist_ok=True)
     (output / checkpoint).write_bytes(b"existing checkpoint\n")
     (output / "inputs").mkdir()
     (output / "inputs" / "source.tim").write_bytes(b"existing input snapshot\n")
@@ -1066,7 +1077,7 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
         pytest.fail("A changed cutoff reached the sampler")
 
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", unexpected_sampler)
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", unexpected_sampler)
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", unexpected_sampler)
     payload["input"]["ignore_first_days"] = 0.5
     changed = build_runtime(RunConfig.model_validate(payload))
 
@@ -1085,7 +1096,14 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
 def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
     monkeypatch, tmp_path, caplog
 ):
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
+    def unexpected_numpyro_model(*args, **kwargs):
+        pytest.fail("JAXNS must not construct a NumPyro model")
+
+    monkeypatch.setattr(
+        "psrspin.runtime.ParameterRegistry.make_numpyro_model",
+        unexpected_numpyro_model,
+    )
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", _fake_jaxns)
     output = tmp_path / "nested"
     runtime = build_runtime(_jaxns_config(output))
     run_configured_runtime(runtime, progress_bar=False)
@@ -1097,10 +1115,10 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
         "information": 1.5,
         "log_z_mean": -8.0,
         "log_z_uncert": 0.2,
-        "termination_reason": 4,
+        "termination_reason": 0,
     }
-    assert (output / "ns_results.json").exists()
-    assert (output / "nested_checkpoint.json").exists()
+    assert (output / "ns_results.pkl").exists()
+    assert (output / "nested_checkpoint/CHECKPOINT").exists()
     resolved_config = (output / "resolved_config.toml").read_text()
 
     parameters = dict(runtime.config.parameters)
@@ -1119,7 +1137,7 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
 def test_jaxns_warns_and_persists_evidence_with_improper_flat_components(
     monkeypatch, tmp_path, caplog, runtime, flat_source
 ):
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", _fake_jaxns)
     output = tmp_path / flat_source
     payload = _jaxns_config(output).model_dump()
     payload["input"] = None
@@ -1145,11 +1163,11 @@ def test_jaxns_warns_and_persists_evidence_with_improper_flat_components(
     assert evidence["log_z_mean"] == idata.attrs["log_z_mean"] == -8.0
     assert evidence["log_z_uncert"] == idata.attrs["log_z_uncert"] == 0.2
     assert (output / "samples.nc").exists()
-    assert (output / "ns_results.json").read_text() == "raw"
+    assert (output / "ns_results.pkl").read_text() == "raw"
 
 
 def test_existing_pint_snapshot_is_trusted_not_overwritten(monkeypatch, tmp_path):
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", _fake_jaxns)
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", _fake_jaxns)
     output = tmp_path / "snapshot-reuse"
     runtime = build_runtime(_jaxns_config(output))
     run_configured_runtime(runtime, progress_bar=False)
@@ -1181,23 +1199,26 @@ def test_sampling_failure_leaves_only_first_run_inputs(monkeypatch, tmp_path):
 
 
 def test_jaxns_nonconvergence_is_persisted_and_fails_clearly(monkeypatch, tmp_path):
-    def nonconverged_jaxns(model_fn, **kwargs):
-        idata = _fake_jaxns(model_fn, **kwargs)
-        idata.attrs["termination_reason"] = 2
+    def nonconverged_jaxns(model, posterior_samples, **kwargs):
+        idata = _fake_jaxns(model, posterior_samples, **kwargs)
+        # No hard stop does not establish that the precision goal was met.
+        idata.attrs["log_z_uncert"] = 0.5
         idata.attrs["converged"] = 0
         return idata
 
-    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nested", nonconverged_jaxns)
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", nonconverged_jaxns)
     output = tmp_path / "nonconverged"
     runtime = build_runtime(_jaxns_config(output))
 
-    with pytest.raises(RuntimeError, match="without satisfying.*dlogZ"):
+    with pytest.raises(
+        RuntimeError, match="without satisfying.*log-evidence uncertainty"
+    ):
         run_configured_runtime(runtime, progress_bar=False)
 
     diagnostics = json.loads((output / "sampler_diagnostics.json").read_text())
     evidence = json.loads((output / "evidence.json").read_text())
-    assert diagnostics["termination_reason"] == 2
+    assert diagnostics["termination_reason"] == 0
     assert diagnostics["converged"] == 0
-    assert evidence["termination_reason"] == 2
+    assert evidence["termination_reason"] == 0
     assert evidence["converged"] == 0
     assert (output / "samples.nc").exists()

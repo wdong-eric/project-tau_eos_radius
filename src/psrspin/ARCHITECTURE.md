@@ -18,8 +18,9 @@ state-space formulation.
 5. One Kalman scan produces the whitened residual and combined whitened design
    matrix; the normalized likelihood includes every retained TOA.
 6. `ParameterRegistry` assigns every public likelihood parameter one owner and
-   one proper prior or fixed value. It creates the same NumPyro model for NUTS
-   and local jaxns.
+   one proper prior or fixed value. Its NumPyro builder serves NUTS and its
+   native JAXNS builder serves local nested sampling. Both use the same
+   likelihood and normalized conditional-prior convention.
 
 ```text
 PINT .par/.tim ---------> SpinPulsar
@@ -52,8 +53,9 @@ CONFIG.toml + SpinPulsar
   requires matching labels, units, and a proper covariance.
 - `psrspin.hybrid.HybridModel`: one assembled physical, measurement, and linear
   design model with a JAX-float64 normalized likelihood.
-- `psrspin.runtime.RuntimeComponents`: the five top-level runtime products:
-  `config`, `spin_pulsar`, `hybrid_model`, `registry`, and `numpyro_model`.
+- `psrspin.runtime.RuntimeComponents`: the four top-level runtime products:
+  `config`, `spin_pulsar`, `hybrid_model`, and `registry`. Execution uses the
+  registry to construct only the selected backend's model.
   Scientific collaborators are reached through `hybrid_model`, not duplicated
   here.
 - `psrspin.config.RunConfig`: strict schema v2 with unknown fields rejected;
@@ -156,7 +158,7 @@ Each run records:
 - `samples.nc`
 - `sampler_diagnostics.json`
 - for NUTS, `nuts_checkpoint.pkl`
-- for jaxns, `ns_results.json`, `nested_checkpoint.json`, and `evidence.json`
+- for JAXNS, `ns_results.pkl`, a `nested_checkpoint/` directory, and `evidence.json`
 
 Observational runs additionally copy the configured top-level `.par` and `.tim`
 files as exact bytes under `inputs/`. The current workflow does not use nested
@@ -171,10 +173,24 @@ unrelated runs or concurrent writers at the same directory. The runtime does
 not add a lock, dataset fingerprint, or second resume-identity protocol around
 that convention. It enforces the pinned Discovery revision and logs that
 revision together with the main dataset and block dimensions. Final artifacts
-are published atomically. Jaxns retains its native checkpoint/results files and
-their schema-v3 sampler-compatibility checks; the checkpoint metadata contains
-no separate run identity. Nested evidence is marked complete only when jaxns
-reports the requested `dlogZ` termination criterion.
+are published atomically. JAXNS owns native checkpoint publication, schema and
+checksum checks, and continuation. The caller is responsible for compatible
+model and sampler settings. Existing weighted results are loaded without
+rerunning the sampler or rewriting `ns_results.pkl`.
+
+`root_alloc_degree_per_dim` times the sampled dimension sets the initial root
+population. `allocation_target` selects where additional sampling is allocated.
+`dlogz` is the remaining-evidence fraction used to bound each depth pass;
+`logz_uncertainty` is the outer classic log-evidence uncertainty target.
+`unlimited_samples=True` lets native buffers grow without a finite sample cap.
+`checkpoint_every_s` controls the minimum time between periodic checkpoints at
+completed depth boundaries. `posterior_samples` controls the final equal-weight
+resample count, not the nested exploration effort or independent-sample count.
+
+Nested output is marked converged when JAXNS returns no hard-stop reason and
+the classic estimated log-evidence uncertainty meets the configured target.
+That precision estimate does not certify that all likelihood modes were found.
+Diagnostic artifacts are written before an unmet goal raises an error.
 
 Jaxns runs with active improper-flat components emit a warning and still save
 their computed evidence. Absolute evidence depends on arbitrary improper-prior
@@ -193,8 +209,8 @@ this.
 - `psrspin.observations`: canonical timing data, one-shot PINT preprocessing,
   pinned-Discovery measurement noise and marginalized design construction, and
   timing-block observation geometry.
-- `psrspin.inference`: NUTS and nested-sampling execution plus posterior
-  plotting; priors come from the registry.
+- `psrspin.inference`: NUTS and native JAXNS execution, weighted-result loading,
+  posterior resampling, and NUTS diagnostics; priors come from the registry.
 - `psrspin.hybrid`: the assembled model, normalized likelihood, and
   residual-space injection; it is not a native-TOA writer.
 - `psrspin.reference`: independent NumPy/SciPy three-/four-state Van Loan and

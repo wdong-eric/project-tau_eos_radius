@@ -240,16 +240,15 @@ class JaxnsSamplerConfig(_StrictModel):
     backend: Literal["jaxns"]
     seed: StrictInt = Field(ge=0, le=_MAX_SEED)
     posterior_samples: StrictInt = Field(gt=0)
-    num_live_points: StrictInt = Field(gt=0)
-    max_samples: StrictInt = Field(gt=0)
-    dlogz: StrictFloat = Field(gt=0.0)
-    checkpoint_every: StrictInt = Field(gt=0)
-
-    @model_validator(mode="after")
-    def validate_nested_budget(self):
-        if self.max_samples < self.num_live_points:
-            raise ValueError("max_samples must be at least num_live_points")
-        return self
+    root_alloc_degree_per_dim: StrictInt = Field(gt=0)
+    # remaining-evidence fraction used to finish each depth pass
+    dlogz: StrictFloat = Field(gt=0.0, lt=1.0)
+    # target estimated standard deviation of log evidence
+    logz_uncertainty: StrictFloat = Field(default=0.05, gt=0.0)
+    checkpoint_every_s: StrictFloat = Field(default=1800.0, gt=0.0)
+    allocation_target: Literal[
+        "uniform", "evidence_improving", "posterior_improving"
+    ] = "posterior_improving"
 
 
 SamplerConfig = Annotated[

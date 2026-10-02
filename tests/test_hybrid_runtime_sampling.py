@@ -8,11 +8,10 @@ from psrspin.config import FlatTimingConfig, MeasurementConfig, NUTSSamplerConfi
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     load_nested_results,
-    run_numpyro_model_nested,
+    run_jaxns_model,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
-from psrspin.inference.nested import load_nested_checkpoint
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
@@ -180,18 +179,19 @@ def test_conditional_noise_prior_sampler_and_exact_evidence(
         assert diagnostics["divergence_count"] == 0
         assert diagnostics["r_hat_max"] < 1.03
     else:
-        idata = run_numpyro_model_nested(
-            model,
-            num_samples=2000,
+        idata = run_jaxns_model(
+            registry.make_jaxns_model(hybrid),
+            2000,
             seed=918,
-            constructor_kwargs={
-                "num_live_points": 128,
-                "max_samples": 4096,
-                "verbose": False,
-            },
-            termination_kwargs={"dlogZ": 0.05},
-            results_path=str(tmp_path / "conditional_results.json"),
-            checkpoint_every=100,
+            root_alloc_degree_per_dim=43,
+            allocation_target="uniform",
+            dlogz=0.001,
+            # The independence checks also need resolved nuisance marginals;
+            # 0.05 can be satisfied by the initial prior population alone.
+            logz_uncertainty=0.01,
+            output_dir=tmp_path,
+            checkpoint_every_s=60.0,
+            progress_bar=False,
         )
         exact_log_z = np.log(3.0 / (4.0 * np.log(4.0)))
         assert idata.attrs["converged"] == 1
@@ -291,23 +291,21 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
 
 
 def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_path):
-    hybrid_model, registry, model = sampler_case
-    results_path = tmp_path / "hybrid_nested_results.json"
-    checkpoint_path = tmp_path / "hybrid_nested_checkpoint.json"
+    hybrid_model, registry, _ = sampler_case
+    model = registry.make_jaxns_model(hybrid_model)
+    results_path = tmp_path / "ns_results.pkl"
+    checkpoint_path = tmp_path / "nested_checkpoint" / "CHECKPOINT"
     sampler_options = {
-        "num_samples": 120,
         "seed": 947,
-        "constructor_kwargs": {
-            "num_live_points": 32,
-            "max_samples": 1000,
-            "verbose": False,
-        },
-        "termination_kwargs": {"dlogZ": 0.3},
-        "results_path": str(results_path),
-        "checkpoint_path": str(checkpoint_path),
-        "checkpoint_every": 20,
+        "root_alloc_degree_per_dim": 16,
+        "allocation_target": "posterior_improving",
+        "dlogz": 0.001,
+        "logz_uncertainty": 0.15,
+        "output_dir": tmp_path,
+        "checkpoint_every_s": 60.0,
+        "progress_bar": False,
     }
-    idata = run_numpyro_model_nested(model, **sampler_options)
+    idata = run_jaxns_model(model, 120, **sampler_options)
 
     assert set(idata.posterior.data_vars) == set(registry.sampled_names)
     phase = np.asarray(idata.posterior["delta_phic_0"])
@@ -324,16 +322,17 @@ def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_p
     assert checkpoint_path.exists()
 
     raw = load_nested_results(str(results_path))
-    n_raw = int(raw.total_num_samples)
-    assert np.isfinite(np.asarray(raw.log_L_samples)[:n_raw]).all()
-    assert np.isfinite(np.asarray(raw.log_dp_mean)[:n_raw]).all()
-    assert set(raw.samples) == set(registry.sampled_names)
-    checkpoint = load_nested_checkpoint(str(checkpoint_path))
-    assert checkpoint.metadata.phase == "complete"
-    assert checkpoint.metadata.param_names == list(registry.sampled_names)
+    assert np.isfinite(np.asarray(raw.log_L)).all()
+    assert np.isfinite(np.asarray(raw.log_dp)).all()
+    assert set(raw.X_samples.to_dict()) == set(registry.sampled_names)
+    assert idata.attrs["converged"] == 1
 
-    replay = run_numpyro_model_nested(model, **sampler_options)
-    assert replay.attrs["nested_resumed_from_checkpoint"] == 1
+    original_results = results_path.read_bytes(), results_path.stat().st_mtime_ns
+    replay = run_jaxns_model(model, 120, **sampler_options)
+    assert (
+        results_path.read_bytes(),
+        results_path.stat().st_mtime_ns,
+    ) == original_results
     assert replay.attrs["log_z_mean"] == idata.attrs["log_z_mean"]
     for name in registry.sampled_names:
         np.testing.assert_array_equal(replay.posterior[name], idata.posterior[name])

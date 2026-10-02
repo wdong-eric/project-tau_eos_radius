@@ -271,6 +271,79 @@ def test_registry_conditional_total_is_normalized_and_preserves_parent_priors(
     assert model._psrspin_sampled_param_names == registry.sampled_names
 
 
+@pytest.mark.parametrize("parent_kind", ["fixed", "uniform", "log_uniform"])
+def test_registry_jaxns_model_matches_numpyro_prior_and_likelihood(
+    hybrid_case, parent_kind
+):
+    """Both native builders represent the same conditional prior and likelihood."""
+    from numpyro import handlers
+
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    if parent_kind == "fixed":
+        specifications.update(
+            ratio=FixedParameterSpec(value=1.0),
+            Q_c=FixedParameterSpec(value=16.0e-24),
+        )
+    else:
+        prior_spec = (
+            UniformParameterSpec
+            if parent_kind == "uniform"
+            else LogUniformParameterSpec
+        )
+        specifications.update(
+            ratio=prior_spec(low=1.0, high=4.0),
+            Q_c=prior_spec(low=1.0e-24, high=16.0e-24),
+        )
+    specifications["Q_xitot"] = LogUniformParameterSpec(low=1.0e-24, high=8.0e-24)
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    native = registry.make_jaxns_model(hybrid)
+    numpyro_model = registry.make_numpyro_model(hybrid)
+    unit_template = native.sample_U(jax.random.PRNGKey(0))
+
+    for fraction in (0.2, 0.5, 0.8):
+        unit_values = jax.tree.map(
+            lambda value: jnp.full_like(value, fraction), unit_template
+        )
+        values = native.transform_to_X(unit_values).to_dict()
+        assert set(values) == set(registry.sampled_names)
+        assert all(value.dtype == jnp.float64 for value in values.values())
+        trace = handlers.trace(
+            handlers.seed(handlers.substitute(numpyro_model, data=values), rng_seed=0)
+        ).get_trace()
+        log_prior = sum(
+            site["fn"].log_prob(site["value"]).sum()
+            for site in trace.values()
+            if site["type"] == "sample" and not site["is_observed"]
+        )
+        np.testing.assert_allclose(
+            native.log_prior(unit_values), log_prior, rtol=1.0e-12, atol=1.0e-12
+        )
+        np.testing.assert_allclose(
+            native.log_likelihood(unit_values),
+            trace["log_likelihood"]["fn"].log_factor,
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
+
+        # Check the physical transform too: density agreement alone does not
+        # establish that uniform unit coordinates induce the intended prior.
+        realized = {**registry.fixed_values, **values}
+        lower = max(
+            1.0e-24, float(realized["Q_c"]) / (1.0 + float(realized["ratio"])) ** 2
+        )
+        # JAXNS stores unit coordinates in float32; use the represented value.
+        unit_total = float(unit_values.to_dict()["Q_xitot"])
+        expected_total = np.exp(
+            np.log(lower) + unit_total * (np.log(8.0e-24) - np.log(lower))
+        )
+        np.testing.assert_allclose(
+            values["Q_xitot"], expected_total, rtol=1.0e-12, atol=0.0
+        )
+
+
 def _dense_value(hybrid_model, linear_model, parameters):
     kf_inputs, design_matrix = hybrid_model.prepare(parameters)
     linear_model_parameters = {

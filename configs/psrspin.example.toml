@@ -166,17 +166,20 @@ chain_method = "sequential"
 target_accept = 0.9
 
 # To use jaxns, replace the sampler table above with the following fields.
-# posterior_samples is the final equal-weight resample count, not the nested
-# exploration budget. checkpoint_every is measured in nested samples; jaxns
-# may round num_live_points and max_samples upward for its execution geometry.
-# dlogz is the dimensionless remaining-log-evidence tolerance.
+# posterior_samples is the final equal-weight resample count. The initial root
+# population is root_alloc_degree_per_dim times the sampled dimension; native
+# buffers grow without a finite sample ceiling. dlogz bounds the remaining-
+# evidence fraction per depth pass; logz_uncertainty sets the outer precision
+# target. checkpoint_every_s is a minimum elapsed interval, checked at depth
+# boundaries. These example tolerances are starting values for validation.
 # backend = "jaxns"
 # seed = 0
 # posterior_samples = 1000
-# num_live_points = 500
-# max_samples = 1000000
-# dlogz = 0.1
-# checkpoint_every = 250
+# root_alloc_degree_per_dim = 30
+# dlogz = 0.001
+# logz_uncertainty = 0.05
+# checkpoint_every_s = 1800.0
+# allocation_target = "posterior_improving"
 
 # The CLI may override only this operational destination (and progress display).
 [output]

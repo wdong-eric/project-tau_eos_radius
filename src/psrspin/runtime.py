@@ -3,7 +3,9 @@
 Assembly accepts one repository-owned
 :class:`~psrspin.observations.SpinPulsar`, connects pinned Discovery
 measurement and linear-model components to one physical state-space model, and
-creates the shared NumPyro model.  Execution is kept separate:
+creates the parameter registry. Execution builds the selected backend's model
+from that registry, using the same priors and likelihood for NUTS and JAXNS.
+Execution is kept separate:
 :func:`run_configured_runtime` checks the pinned Discovery revision, dispatches
 the sampler, and writes the small set of run artifacts.
 """
@@ -21,6 +23,7 @@ from typing import assert_never
 
 import arviz as az
 import numpy as np
+from jaxns.model import Model as JaxnsModel
 
 from psrspin.config import (
     JaxnsSamplerConfig,
@@ -31,7 +34,7 @@ from psrspin.config import (
 )
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
-    run_numpyro_model_nested,
+    run_jaxns_model,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
@@ -47,7 +50,6 @@ from psrspin.parameters import ParameterRegistry
 from psrspin.statespace import OneComponentTimingModel, TwoComponentTimingModel
 
 _DISCOVERY_REVISION = "e981c0c607f6d8563e8801f3ccf83cb14e557d12"
-_JAXNS_DLOGZ_TERMINATION_BIT = 4
 logger = logging.getLogger(__name__)
 
 
@@ -56,9 +58,10 @@ class RuntimeComponents:
     """Hold one fully assembled, parameter-ready inference problem.
 
     The pulsar and hybrid-model collaborators are established before sampling.
-    Only sampled public values described by ``registry`` vary; fixed values are
-    injected when ``numpyro_model`` evaluates ``hybrid_model.log_likelihood``.
-    The same callable is passed unchanged to NUTS or local jaxns.
+    Only sampled public values described by ``registry`` vary. Its NumPyro and
+    native JAXNS builders supply fixed values and the same hybrid likelihood.
+    Execution builds only the selected backend's model from ``registry`` and
+    ``hybrid_model``.
 
     Schematic example
     -----------------
@@ -81,7 +84,6 @@ class RuntimeComponents:
     spin_pulsar: SpinPulsar
     hybrid_model: HybridModel
     registry: ParameterRegistry
-    numpyro_model: Callable[[], None]
 
 
 def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
@@ -128,8 +130,8 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
     :class:`HybridModel` then owns their disjoint parameter partition.
     Measurement patterns expand only against its measurement-owned names and
     merge with the exact physical/linear declarations, rejecting overlap.
-    :class:`ParameterRegistry` checks the resulting exact specifications before
-    constructing the shared NumPyro model.
+    :class:`ParameterRegistry` checks the resulting exact specifications.
+    The selected backend's model is constructed later, during execution.
 
     Schematic example
     -----------------
@@ -192,13 +194,11 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
         )
     specifications.update(measurement_specs)
     registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
-    numpyro_model = registry.make_numpyro_model(hybrid_model)
     return RuntimeComponents(
         config=config,
         spin_pulsar=spin_pulsar,
         hybrid_model=hybrid_model,
         registry=registry,
-        numpyro_model=numpyro_model,
     )
 
 
@@ -303,7 +303,7 @@ def _run_nuts(
 
 
 def _run_jaxns(
-    model: Callable[[], None],
+    model: JaxnsModel,
     sampler: JaxnsSamplerConfig,
     output: Path,
     *,
@@ -311,13 +311,18 @@ def _run_jaxns(
 ) -> az.InferenceData:
     """Run resumable local jaxns with paths owned by the run directory.
 
-    The configured nested-sampling budget and ``dlogz`` criterion are forwarded
-    to the shared NumPyro model.  ``posterior_samples`` controls only the final
-    equal-weight resample; jaxns may round its live-point count and static sample
-    capacity upward.  ``checkpoint_every`` is a cadence in nested samples.  Raw
-    weighted results and resumable checkpoint state use ``ns_results.json`` and
-    ``nested_checkpoint.json`` respectively. jaxns checks its native sampler
-    contract before resuming. ``progress_bar`` controls jaxns verbosity.
+    Reuse existing weighted results from ``ns_results.pkl`` without rewriting
+    them. Otherwise, native JAXNS starts or resumes from the ``nested_checkpoint``
+    directory, then the weighted results are saved atomically. The output
+    directory is assumed to belong to this model and sampling configuration.
+
+    ``dlogz`` bounds the remaining-evidence fraction for a depth pass;
+    ``logz_uncertainty`` sets the outer classic log-evidence uncertainty goal.
+    Sampling has no finite sample ceiling. ``checkpoint_every_s`` is the
+    minimum elapsed interval between periodic checkpoints at depth boundaries.
+    ``posterior_samples`` sets the equal-weight resample count. The returned
+    ``InferenceData`` carries those draws and native evidence diagnostics;
+    ``progress_bar`` controls JAXNS verbosity.
 
     Schematic example
     -----------------
@@ -325,24 +330,23 @@ def _run_jaxns(
 
         idata = _run_jaxns(model, sampler, output, progress_bar=False)
         (idata.attrs["log_z_mean"], idata.attrs["termination_reason"])
-        # (-123.4, 4)
+        # (-123.4, 0)
 
-    The numerical values are illustrative.  Evidence and diagnostics artifacts
-    are written downstream by :func:`run_configured_runtime`.
+    The numerical values are illustrative. A zero termination reason alone
+    does not establish that the uncertainty goal was met. NetCDF, evidence,
+    and diagnostics artifacts are written by :func:`run_configured_runtime`.
     """
-    return run_numpyro_model_nested(
+    return run_jaxns_model(
         model,
-        num_samples=sampler.posterior_samples,
+        sampler.posterior_samples,
+        root_alloc_degree_per_dim=sampler.root_alloc_degree_per_dim,
+        allocation_target=sampler.allocation_target,
+        dlogz=sampler.dlogz,
+        logz_uncertainty=sampler.logz_uncertainty,
         seed=sampler.seed,
-        constructor_kwargs={
-            "num_live_points": sampler.num_live_points,
-            "max_samples": sampler.max_samples,
-            "verbose": progress_bar,
-        },
-        termination_kwargs={"dlogZ": sampler.dlogz},
-        results_path=str(output / "ns_results.json"),
-        checkpoint_path=str(output / "nested_checkpoint.json"),
-        checkpoint_every=sampler.checkpoint_every,
+        output_dir=output,
+        checkpoint_every_s=sampler.checkpoint_every_s,
+        progress_bar=progress_bar,
     )
 
 
@@ -354,14 +358,17 @@ def run_configured_runtime(
     On the first run, the configured top-level PINT files and an output-local
     resolved configuration are saved. The directory is thereafter treated as
     belonging to that run: NUTS refuses to overwrite ``samples.nc``, while
-    jaxns owns compatibility checks for its checkpoint and weighted results.
+    JAXNS reuses existing weighted results or resumes its native checkpoint.
+    JAXNS verifies checkpoint schema and integrity; the caller owns model and
+    sampler compatibility when reusing a directory.
     Reuse also requires the saved and requested early-data cutoffs to agree.
     Final sampler artifacts are atomically published.
 
-    A jaxns termination reason satisfies the configured evidence criterion only
-    when its ``dlogZ`` bit is set.  Nonconverged nested output, diagnostics, and
-    evidence are deliberately persisted before :class:`RuntimeError` is raised,
-    so the immediate exception still leaves diagnostics for the failed run.
+    A JAXNS run satisfies the configured goal when there is no hard-stop reason
+    and the classic estimated log-evidence uncertainty is at or below
+    ``logz_uncertainty``. This estimated precision does not certify scientific
+    accuracy. Nonconverged output, diagnostics, and evidence are persisted
+    before :class:`RuntimeError` is raised.
 
     Schematic example
     -----------------
@@ -376,9 +383,9 @@ def run_configured_runtime(
         # ['inputs', 'nuts_checkpoint.pkl', 'resolved_config.toml',
         #  'sampler_diagnostics.json', 'samples.nc']
 
-    A successful jaxns run also has ``evidence.json``, ``ns_results.json``, and
-    ``nested_checkpoint.json``. With active improper-flat components, execution
-    logs a warning and still saves the computed evidence. Its absolute
+    A fresh successful JAXNS run also has ``evidence.json``, ``ns_results.pkl``,
+    and a ``nested_checkpoint`` directory. With active improper-flat components,
+    execution logs a warning and still saves the computed evidence. Its absolute
     normalization is arbitrary; comparisons require cancellation of the same
     improper-prior measure and normalization conventions across models.
     """
@@ -472,7 +479,10 @@ def run_configured_runtime(
     sampler = runtime.config.sampler
     if sampler.backend == "nuts":
         idata = _run_nuts(
-            runtime.numpyro_model, sampler, output, progress_bar=progress_bar
+            runtime.registry.make_numpyro_model(runtime.hybrid_model),
+            sampler,
+            output,
+            progress_bar=progress_bar,
         )
         diagnostics = {
             "backend": "nuts",
@@ -484,14 +494,16 @@ def run_configured_runtime(
         evidence = None
     elif sampler.backend == "jaxns":
         idata = _run_jaxns(
-            runtime.numpyro_model, sampler, output, progress_bar=progress_bar
+            runtime.registry.make_jaxns_model(runtime.hybrid_model),
+            sampler,
+            output,
+            progress_bar=progress_bar,
         )
-        termination_reason = int(idata.attrs["termination_reason"])
-        converged = bool(termination_reason & _JAXNS_DLOGZ_TERMINATION_BIT)
+        converged = bool(idata.attrs["converged"])
         diagnostics = {
             "backend": "jaxns",
-            "converged": int(converged),
-            "termination_reason": termination_reason,
+            "converged": converged,
+            "termination_reason": idata.attrs["termination_reason"],
             "ess": idata.attrs["ess"],
             "total_num_samples": idata.attrs["total_num_samples"],
             "total_num_likelihood_evaluations": idata.attrs[
@@ -499,8 +511,8 @@ def run_configured_runtime(
             ],
         }
         evidence = {
-            "converged": int(converged),
-            "termination_reason": termination_reason,
+            "converged": converged,
+            "termination_reason": idata.attrs["termination_reason"],
             "log_z_mean": idata.attrs["log_z_mean"],
             "log_z_uncert": idata.attrs["log_z_uncert"],
             "information": idata.attrs["information"],
@@ -524,8 +536,7 @@ def run_configured_runtime(
             )
     if not converged:
         raise RuntimeError(
-            "jaxns terminated without satisfying the requested dlogZ "
-            f"criterion (termination_reason={termination_reason})"
+            "jaxns terminated without satisfying the requested log-evidence uncertainty target; see evidence.json and sampler_diagnostics.json for details"
         )
     return idata
 

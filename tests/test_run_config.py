@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
@@ -546,22 +544,6 @@ def test_schema_rejects_invalid_prior_and_sampler_bounds(tmp_path):
             load_run_config(path)
 
 
-def test_jaxns_sample_capacity_must_hold_its_live_points():
-    payload = __import__("tomllib").loads(_toml())
-    payload["sampler"] = {
-        "backend": "jaxns",
-        "seed": 4,
-        "posterior_samples": 20,
-        "num_live_points": 16,
-        "max_samples": 15,
-        "dlogz": 0.1,
-        "checkpoint_every": 10,
-    }
-
-    with pytest.raises(ValidationError, match="at least num_live_points"):
-        RunConfig.model_validate(payload)
-
-
 def test_schema_rejects_scalar_type_coercion_and_unbounded_seeds(tmp_path):
     for replacement in (
         ("low = 1.0\n", "low = false\n"),
@@ -584,10 +566,9 @@ def test_schema_rejects_scalar_type_coercion_and_unbounded_seeds(tmp_path):
         "backend": "jaxns",
         "seed": maximum_seed,
         "posterior_samples": 20,
-        "num_live_points": 16,
-        "max_samples": 100,
+        "root_alloc_degree_per_dim": 16,
         "dlogz": 0.1,
-        "checkpoint_every": 10,
+        "checkpoint_every_s": 10.0,
     }
     assert RunConfig.model_validate(payload).sampler.seed == maximum_seed
 

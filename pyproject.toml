@@ -9,10 +9,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "arviz>=0.16.0",
+    "cloudpickle>=3",
     "corner>=2.2.3",
     "discovery",
     "jax>=0.9.0.1",
-    "jaxns>=2.6.9",
+    "jaxns>=3.0.0",
     "jaxtyping>=0.3.11",
     "marimo>=0.20.2",
     "matplotlib>=3.10.8",

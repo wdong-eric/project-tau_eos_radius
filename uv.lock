@@ -1033,6 +1033,20 @@ with-cuda = [
 ]
 
 [[package]]
+name = "jaxctx"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "jax", version = "0.11.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "tfp-nightly" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/38/64/4a590538826e5c2a914d88e2c97dbeff7cbffc5047b4f41868c15add49dd/jaxctx-1.2.0.tar.gz", hash = "sha256:6c71ecedc8c07f105190d17574d8aa16240a2f6acbad643649506b4fafc1602d", size = 47798, upload-time = "2026-08-28T11:49:31.211Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ab/94/cd192de332523173550c03df50e38b34f9447856e7b138fcb9d148b94f46/jaxctx-1.2.0-py3-none-any.whl", hash = "sha256:f531841cb7d8f30c5d5405434a6baad503eaef40ff625256ea2a44f443659dff", size = 37178, upload-time = "2026-08-28T11:49:30.085Z" },
+]
+
+[[package]]
 name = "jaxlib"
 version = "0.10.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1121,13 +1135,12 @@ wheels = [
 
 [[package]]
 name = "jaxns"
-version = "2.6.9"
+version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "jax", version = "0.11.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "jaxlib", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "jaxlib", version = "0.11.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "jaxctx" },
     { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1135,9 +1148,9 @@ dependencies = [
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "tfp-nightly" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e1/38/0dd7becd3f44605854b6a7087ad3df8da631b4d496554bb9efb42dd9bca4/jaxns-2.6.9.tar.gz", hash = "sha256:3b72e9dd27c6fdefdc86247b8d3a5cbd20d86cef69d5ac46e2528b78a44fdc11", size = 128526, upload-time = "2025-08-03T09:56:30.909Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/b7/ff493394ba671506f0985b052e41afe07ca7c13b6a891025d44a14757805/jaxns-3.0.0.tar.gz", hash = "sha256:aeed4432fa2337a4a84530a806eddedd86e6fd0a7491a23073ac2d5228efc74c", size = 193817, upload-time = "2026-09-30T17:18:27.418Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9d/89/c3a74fc0461040ebc5cb664c113f79171b80308209c51c808d41b0bad8ef/jaxns-2.6.9-py3-none-any.whl", hash = "sha256:6cf87650428e30d1fdf74e6eedcb9986561498b4cb1d6b61d0aec7f29154a4d8", size = 155338, upload-time = "2025-08-03T09:56:29.183Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/d6/2e27f654be384660030ca0ab5c6b6326d140661ceb8ba0ebe7178f49ee14/jaxns-3.0.0-py3-none-any.whl", hash = "sha256:a7ba19385bc0acb8a2c2e0c0c22f6896ca40ab18bab647c4f66706a967cb64fd", size = 212109, upload-time = "2026-09-30T17:18:25.632Z" },
 ]
 
 [[package]]
@@ -2451,6 +2464,7 @@ source = { editable = "." }
 dependencies = [
     { name = "arviz", version = "0.23.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "arviz", version = "1.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "cloudpickle" },
     { name = "corner" },
     { name = "discovery" },
     { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -2488,11 +2502,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "arviz", specifier = ">=0.16.0" },
+    { name = "cloudpickle", specifier = ">=3" },
     { name = "corner", specifier = ">=2.2.3" },
     { name = "discovery", git = "https://github.com/nanograv/discovery.git?rev=e981c0c607f6d8563e8801f3ccf83cb14e557d12" },
     { name = "jax", specifier = ">=0.9.0.1" },
     { name = "jax", extras = ["cuda12"], marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = ">=0.9.0.1" },
-    { name = "jaxns", specifier = ">=2.6.9" },
+    { name = "jaxns", specifier = ">=3.0.0" },
     { name = "jaxtyping", specifier = ">=0.3.11" },
     { name = "marimo", specifier = ">=0.20.2" },
     { name = "matplotlib", specifier = ">=3.10.8" },

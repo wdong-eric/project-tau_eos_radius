@@ -5,7 +5,7 @@ sampler-specific vector.  :class:`ParameterRegistry` instead preserves the
 hybrid model's ordered public names, assigns each name to one model component,
 and records either one proper scalar prior or one fixed value. The physical
 ``Q_xitot`` prior is conditional on ``Q_c`` and ``ratio``. The registry
-constructs the same NumPyro model for NUTS and local jaxns.
+constructs NumPyro and native JAXNS models with the same priors and likelihood.
 
 ``ParameterSpec`` is a discriminated union used in type annotations and
 Pydantic validation. Construct declarations with :class:`FixedParameterSpec`,
@@ -17,13 +17,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, Self, assert_never
 
 import jax.numpy as jnp
+from jaxns.model import Model as jaxnsModel
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 if TYPE_CHECKING:
     from psrspin.hybrid import HybridModel
+    from psrspin.statespace._shapes import Scalar
 
 
 class _StrictSpec(BaseModel):
@@ -380,7 +383,7 @@ class ParameterRegistry:
         return {entry.name: entry.owner for entry in self.entries}
 
     def make_numpyro_model(self, hybrid_model: HybridModel) -> Callable[[], None]:
-        """Return the one NumPyro model consumed by NUTS and local jaxns.
+        """Return the NumPyro model consumed by NUTS.
 
         Each sampled entry becomes a NumPyro sample site named by its exact
         likelihood coordinate.  Fixed values are inserted into the parameter
@@ -435,9 +438,8 @@ class ParameterRegistry:
                         distribution = dist.Uniform(low, high)
                     case LogUniformParameterSpec(low=low, high=high):
                         if entry.owner == "physical" and entry.name == "Q_xitot":
-                            x_c = 1.0 / (1.0 + parameters["ratio"])
-                            conditional_low = jnp.maximum(
-                                low, parameters["Q_c"] * x_c**2
+                            conditional_low = _conditional_lower_bound_qxitot(
+                                low, parameters["Q_c"], parameters["ratio"]
                             )
                             distribution = dist.LogUniform(conditional_low, high)
                         else:
@@ -454,6 +456,85 @@ class ParameterRegistry:
         # NUTS checkpoint compatibility reads metadata attached to the callable.
         model._psrspin_sampled_param_names = sampled_names  # type: ignore[attr-defined]
         return model
+
+    def make_jaxns_model(self, hybrid_model: HybridModel) -> jaxnsModel:
+        if hybrid_model.parameter_names != self.parameter_names:
+            raise ValueError("registry and hybrid-model parameter orders differ")
+        # Evaluate both parents before their conditional total-noise draw.
+        entries = sorted(
+            self.entries,
+            key=lambda entry: entry.owner == "physical" and entry.name == "Q_xitot",
+        )
+        likelihood = _JaxnsLikelihood(hybrid_model)
+        return jaxnsModel(partial(_jaxns_prior_model, entries, likelihood))
+
+
+class _JaxnsLikelihood:
+    """Wrap a hybrid model's log-likelihood, providing pickling using cloudpickle for serialization closure functions (e.g., `discovery.signals::makenoise_measurement.<locals>.getnoise`)."""
+
+    def __init__(self, hybrid_model: HybridModel):
+        self.hybrid_model = hybrid_model
+
+    def __call__(self, parameters: Mapping[str, Scalar]) -> Scalar:
+        return jnp.asarray(
+            self.hybrid_model.log_likelihood(parameters), dtype=jnp.float64
+        )
+
+    def __getstate__(self) -> bytes:
+        """Pickle the hybrid model for jaxns checkpoint serialization/restoration."""
+        import cloudpickle
+
+        return cloudpickle.dumps(self.hybrid_model)
+
+    def __setstate__(self, state: bytes) -> None:
+        """Unpickle the hybrid model for jaxns checkpoint serialization/restoration."""
+        import cloudpickle
+
+        self.hybrid_model = cloudpickle.loads(state)
+
+
+def _jaxns_prior_model(
+    entries: list[ParameterEntry], likelihood: _JaxnsLikelihood
+) -> Scalar:
+    import tensorflow_probability.substrates.jax as tfp
+    from jaxns.priors import Prior
+
+    tfpd = tfp.distributions
+    parameters = {}
+    for entry in entries:
+        spec = entry.specification
+        match spec:
+            case FixedParameterSpec(value=value):
+                parameters[entry.name] = jnp.asarray(value, dtype=jnp.float64)
+                continue
+            case UniformParameterSpec(low=low, high=high):
+                distribution = tfpd.Uniform(
+                    jnp.asarray(low, dtype=jnp.float64),
+                    jnp.asarray(high, dtype=jnp.float64),
+                )
+            case LogUniformParameterSpec(low=low, high=high):
+                effective_low: Scalar = low
+                if entry.owner == "physical" and entry.name == "Q_xitot":
+                    effective_low = _conditional_lower_bound_qxitot(
+                        low, parameters["Q_c"], parameters["ratio"]
+                    )
+                distribution = tfpd.TransformedDistribution(
+                    distribution=tfpd.Uniform(jnp.log(effective_low), jnp.log(high)),
+                    bijector=tfp.bijectors.Exp(),
+                )
+            case _:
+                assert_never(spec)
+        parameters[entry.name] = Prior(distribution, name=entry.name).realise()
+
+    return jnp.asarray(likelihood(parameters), dtype=jnp.float64)
+
+
+def _conditional_lower_bound_qxitot(
+    unconditional_low: float, q_c: Scalar, ratio: Scalar
+) -> Scalar:
+    """Return the minimum Q_xitot consistent with Q_xis >= 0."""
+    x_c = 1.0 / (1.0 + ratio)
+    return jnp.maximum(unconditional_low, q_c * x_c**2)
 
 
 __all__ = [
