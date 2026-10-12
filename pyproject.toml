@@ -32,6 +32,8 @@ dependencies = [
 psrspin = "psrspin.cli:main"
 
 [project.optional-dependencies]
+# Experimental initializer; production NUTS does not import BlackJAX.
+pathfinder = ["blackjax==1.6.2"]
 # Optional extras are project features that are installed only when requested.
 # Use `uv sync --extra cuda` on Linux HPC machines to pull the CUDA-enabled JAX stack.
 cuda = [

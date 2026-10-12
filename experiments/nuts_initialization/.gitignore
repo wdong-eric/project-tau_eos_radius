@@ -1,0 +1,9 @@
+# Generated artifacts stay local; source, configs and compact findings are tracked.
+/outputs/
+*.nc
+*.pkl
+*.npz
+*.tar.gz
+*.log
+*.png
+*.pdf

@@ -1,0 +1,300 @@
+{
+  "scope": "Historical results collected before relocation; no new sampling during relocation. Hashes identify original artifacts, not the relocated source/config bytes.",
+  "shared_settings": {
+    "n_toas": 314,
+    "simulation_seed": 20260824,
+    "sampler_seed": 731,
+    "chains": 2,
+    "chain_method": "sequential",
+    "retained_draws_per_chain": 200,
+    "target_accept": 0.95,
+    "pf_maxiter": 15,
+    "pf_elbo_draws": 8,
+    "wall_limit_s_per_method": 600,
+    "method_order": [
+      "default",
+      "pathfinder"
+    ]
+  },
+  "source_sets": {
+    "524ba0906c1a": {
+      "src/psrspin/__init__.py": "0a0d5bd52ad9fcc554003d318c006d0b778e3f77b75c7deb03cb6f6ef2ba6cd4",
+      "src/psrspin/cli.py": "487c926e29ac350c3b5720d55e6990eee78c4bf744d3fe60533c30526757c136",
+      "src/psrspin/config.py": "b311d4f31f806ac7c155d711be8667c16a74ff433bed88ace8a17b362f03b862",
+      "src/psrspin/hybrid.py": "4cc3c2156120e94efbb9ba25f958a8866c1a9f96507c155b4f01904690aa400c",
+      "src/psrspin/inference/__init__.py": "2a30c762bea13c881c9222cef4076f64f7eae7c53e86e6651eb274663055499a",
+      "src/psrspin/inference/nested.py": "8b067498ee7efa1608b62fb41060d3ed1e0163cad010c349f3336b416b006c98",
+      "src/psrspin/inference/nuts.py": "321cc61374b6936ecb8f2f8128e8a3954319e7a3e7832abd94e1afdd4dced684",
+      "src/psrspin/inference/pathfinder.py": "6efc1be34c5a775646e0db2811ceddb5db57f2b125f8b572c1aa5bb20c08285e",
+      "src/psrspin/inference/plots.py": "666e299c192633504bd32beb2e0e653bda1a38bf085bb17553d3bb435f83a412",
+      "src/psrspin/io/__init__.py": "d98d83dafa008c0d918bd5018c7f6809e9fb9d0d400e09fd1e086976a8aa5be7",
+      "src/psrspin/io/_io.py": "32cedbed193bac6e06cc34747b3ef98bb49eda709923dfcbdee64a29ac95651e",
+      "src/psrspin/observations/__init__.py": "e7e5efdecc5fdee0d11ea0ce35b0b8174a024ede714f82c6a02fa9429a1ad3ff",
+      "src/psrspin/observations/data.py": "494150931d91b03b6f1921003e7907a6e556d1fee231e682e00da8897b66d55e",
+      "src/psrspin/observations/design.py": "b0290bc3d314eb7a06539fa189e5e0f61bb117c56d8af0f3d3ef5d2f4293ad64",
+      "src/psrspin/observations/measurement_noise.py": "1699a7ebb2e0b86bd23ee17293f3e5e7e5b9f3df98a33b72d0ee006d13eb57b6",
+      "src/psrspin/observations/pint.py": "3fb994047becc94866ee4af3ca6cc5a72803cf696e3e7b88558fa24f07d77268",
+      "src/psrspin/observations/timing_blocks.py": "66922f2b4bdcee1b0e32ef3f81255c4a2396a67707e46c5b21005029061a7993",
+      "src/psrspin/parameters.py": "7028f1f737d75f024ee192c99933933817647de8e419ddb6406eddd1cb04b378",
+      "src/psrspin/reference/__init__.py": "060ce399386a9ecc9e659d045a0f2a9e973289646a5e6a1bfe4006b401b3ab1d",
+      "src/psrspin/reference/dense_likelihood.py": "370f4673f2d90f985524a6d1f7b6778b39d4f0c87159fa3e7d222825a48f4533",
+      "src/psrspin/reference/discovery_measurement.py": "ce9e1e3dc1a664b08e348a3a407d3dc4fc2d1eddf7d3ada2295c567f83e35b7d",
+      "src/psrspin/reference/two_component_van_loan.py": "e6c55e1fb3680a783da94928eb78839293085eb0e8f9434966ffb2f061705e91",
+      "src/psrspin/runtime.py": "58ce172442c63ec0b096da3da703fbafee590b248d00e660934105ff7b443ae7",
+      "src/psrspin/statespace/__init__.py": "fbfc2d6c5f22b362069077eadec4bafd517368d80bf3670121ef02c0f596a883",
+      "src/psrspin/statespace/_shapes.py": "cbe3743ba7386afc733acc30dd75fc85513553c82fca76f82a5c5eb71f4a7365",
+      "src/psrspin/statespace/filtering/__init__.py": "d4e5ec5175af0e2be059087c68ba5cba00bcb46a8b2ab348257e055e5ed3cc03",
+      "src/psrspin/statespace/filtering/_kalman_core.py": "1fd5db89d3227f27550b3dbed9a86e33562fba4289c71d403193ff5947b93f92",
+      "src/psrspin/statespace/filtering/kalman.py": "b9c877924759b65d586b0ca72ab2adc53279f5ff5838f0f7ec221691a3f3c135",
+      "src/psrspin/statespace/filtering/whitening.py": "6b1ba987abf027d684274c74a6705cae9e6b7c7cd253ccd2780a92014f80986c",
+      "src/psrspin/statespace/models/__init__.py": "07712509010370b4e73dc979a0d24cf335bd46e04260f9a21d9b1343996099b7",
+      "src/psrspin/statespace/models/models.py": "61b2dc62ea1850b9de7bd0e7b290c52b4674ab0cce0ef273e455306fb56c761f",
+      "src/psrspin/statespace/models/one_component.py": "f1eb57feb7e36e179d51321057c355d1635be3ea6340c389dbe506aa0992fbb2",
+      "src/psrspin/statespace/models/two_component.py": "ab554495463e6e0be0f16ceee0e502e3c5478ef89b1f9e14e4fd3dc25853f3b6",
+      "scripts/experiment_nuts_initialization.py": "54df25055baf1e13651c05beca91977deb8a3e98c2fe702915c6b1d38de87b1b",
+      "pyproject.toml": "dd8758243b71550112f5a2b5d82b5d5dc7ea9a5215ed5f5fba335f496e1b3a17",
+      "uv.lock": "73261fc2aa2a7e448793bb5dc38923def0e33b51690fefb2f23d2ff0f8c0a6a3",
+      "scripts/run_physical_recovery_study.py": "fba8c1a552069f8975fd86e7f7c3810e539899e209adcca4d01c438bd67d1c34"
+    },
+    "5e725307214b": {
+      "src/psrspin/__init__.py": "0a0d5bd52ad9fcc554003d318c006d0b778e3f77b75c7deb03cb6f6ef2ba6cd4",
+      "src/psrspin/cli.py": "487c926e29ac350c3b5720d55e6990eee78c4bf744d3fe60533c30526757c136",
+      "src/psrspin/config.py": "b311d4f31f806ac7c155d711be8667c16a74ff433bed88ace8a17b362f03b862",
+      "src/psrspin/hybrid.py": "4cc3c2156120e94efbb9ba25f958a8866c1a9f96507c155b4f01904690aa400c",
+      "src/psrspin/inference/__init__.py": "2a30c762bea13c881c9222cef4076f64f7eae7c53e86e6651eb274663055499a",
+      "src/psrspin/inference/nested.py": "8b067498ee7efa1608b62fb41060d3ed1e0163cad010c349f3336b416b006c98",
+      "src/psrspin/inference/nuts.py": "f1244fbd8ea169e92548f9b32f3583b1368065e4d0477ab68248f4bcfcdb290b",
+      "src/psrspin/inference/pathfinder.py": "6efc1be34c5a775646e0db2811ceddb5db57f2b125f8b572c1aa5bb20c08285e",
+      "src/psrspin/inference/plots.py": "666e299c192633504bd32beb2e0e653bda1a38bf085bb17553d3bb435f83a412",
+      "src/psrspin/io/__init__.py": "d98d83dafa008c0d918bd5018c7f6809e9fb9d0d400e09fd1e086976a8aa5be7",
+      "src/psrspin/io/_io.py": "32cedbed193bac6e06cc34747b3ef98bb49eda709923dfcbdee64a29ac95651e",
+      "src/psrspin/observations/__init__.py": "e7e5efdecc5fdee0d11ea0ce35b0b8174a024ede714f82c6a02fa9429a1ad3ff",
+      "src/psrspin/observations/data.py": "494150931d91b03b6f1921003e7907a6e556d1fee231e682e00da8897b66d55e",
+      "src/psrspin/observations/design.py": "b0290bc3d314eb7a06539fa189e5e0f61bb117c56d8af0f3d3ef5d2f4293ad64",
+      "src/psrspin/observations/measurement_noise.py": "1699a7ebb2e0b86bd23ee17293f3e5e7e5b9f3df98a33b72d0ee006d13eb57b6",
+      "src/psrspin/observations/pint.py": "3fb994047becc94866ee4af3ca6cc5a72803cf696e3e7b88558fa24f07d77268",
+      "src/psrspin/observations/timing_blocks.py": "66922f2b4bdcee1b0e32ef3f81255c4a2396a67707e46c5b21005029061a7993",
+      "src/psrspin/parameters.py": "7028f1f737d75f024ee192c99933933817647de8e419ddb6406eddd1cb04b378",
+      "src/psrspin/reference/__init__.py": "060ce399386a9ecc9e659d045a0f2a9e973289646a5e6a1bfe4006b401b3ab1d",
+      "src/psrspin/reference/dense_likelihood.py": "370f4673f2d90f985524a6d1f7b6778b39d4f0c87159fa3e7d222825a48f4533",
+      "src/psrspin/reference/discovery_measurement.py": "ce9e1e3dc1a664b08e348a3a407d3dc4fc2d1eddf7d3ada2295c567f83e35b7d",
+      "src/psrspin/reference/two_component_van_loan.py": "e6c55e1fb3680a783da94928eb78839293085eb0e8f9434966ffb2f061705e91",
+      "src/psrspin/runtime.py": "58ce172442c63ec0b096da3da703fbafee590b248d00e660934105ff7b443ae7",
+      "src/psrspin/statespace/__init__.py": "fbfc2d6c5f22b362069077eadec4bafd517368d80bf3670121ef02c0f596a883",
+      "src/psrspin/statespace/_shapes.py": "cbe3743ba7386afc733acc30dd75fc85513553c82fca76f82a5c5eb71f4a7365",
+      "src/psrspin/statespace/filtering/__init__.py": "d4e5ec5175af0e2be059087c68ba5cba00bcb46a8b2ab348257e055e5ed3cc03",
+      "src/psrspin/statespace/filtering/_kalman_core.py": "1fd5db89d3227f27550b3dbed9a86e33562fba4289c71d403193ff5947b93f92",
+      "src/psrspin/statespace/filtering/kalman.py": "b9c877924759b65d586b0ca72ab2adc53279f5ff5838f0f7ec221691a3f3c135",
+      "src/psrspin/statespace/filtering/whitening.py": "6b1ba987abf027d684274c74a6705cae9e6b7c7cd253ccd2780a92014f80986c",
+      "src/psrspin/statespace/models/__init__.py": "07712509010370b4e73dc979a0d24cf335bd46e04260f9a21d9b1343996099b7",
+      "src/psrspin/statespace/models/models.py": "61b2dc62ea1850b9de7bd0e7b290c52b4674ab0cce0ef273e455306fb56c761f",
+      "src/psrspin/statespace/models/one_component.py": "f1eb57feb7e36e179d51321057c355d1635be3ea6340c389dbe506aa0992fbb2",
+      "src/psrspin/statespace/models/two_component.py": "ab554495463e6e0be0f16ceee0e502e3c5478ef89b1f9e14e4fd3dc25853f3b6",
+      "scripts/experiment_nuts_initialization.py": "e33a06f841f5c4e43eaccad1c5883881d7099964e86675fe61f1b0cdd254ee0b",
+      "pyproject.toml": "dd8758243b71550112f5a2b5d82b5d5dc7ea9a5215ed5f5fba335f496e1b3a17",
+      "uv.lock": "73261fc2aa2a7e448793bb5dc38923def0e33b51690fefb2f23d2ff0f8c0a6a3",
+      "scripts/run_physical_recovery_study.py": "fba8c1a552069f8975fd86e7f7c3810e539899e209adcca4d01c438bd67d1c34"
+    }
+  },
+  "runs": [
+    {
+      "directory": "results-pathfinder/synthetic-314-20261012/default-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "524ba0906c1a",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-20261012/default-731/experiment.json": "f2aada2a76b8116efabd6e3f7d1e8f470c78027ad383625bee78bf6ba1a5d4f3",
+        "results-pathfinder/synthetic-314-20261012/default-731/resolved_config.toml": "4150eeb85f69f3092dcb432e84e962de74331d17cd687a729606ad1a11eabbf1",
+        "results-pathfinder/synthetic-314-20261012/default-731/parameter_summary.csv": "c87b44acccaa2d0a413a706224d83c73651fe48a3928427d2c65a234b517f328",
+        "results-pathfinder/synthetic-314-20261012/default-731/samples.nc": "5eded4ca92dcf151ab427eb195c0ad38594ba992eb15583241232a665a65063b",
+        "results-pathfinder/synthetic-314-20261012/default-731/source_snapshot.tar.gz": "7947d9c69ee4b8d2f29ad96ae71d08228d0d51521e8d76d8618762cc864bbe54",
+        "results-pathfinder/synthetic-314-20261012/default-731-execution.json": "eb28f0034802eb36051305d6b95399e5f354c4f9e3ab149c44abf0a3c5b91b56",
+        "results-pathfinder/synthetic-314-20261012/protocol.json": "51405ced66eb06ab4c895e1bd921e8203690cab8edc8b85990f747d886fc1c69",
+        "results-pathfinder/synthetic-314-20261012/comparison_summary.json": "49fce9cc429e2a84e1b5b2623e83cffad8ea42d8da161e5cd350c58b528ccf3d"
+      }
+    },
+    {
+      "directory": "results-pathfinder/synthetic-314-20261012/pathfinder-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "524ba0906c1a",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731/experiment.json": "e029de15f15bee6f7487a67c85f282130e0bbefb949fc4dfd5387776c6dffb1c",
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731/resolved_config.toml": "15bbcb6c7593206452d976568fb56fbe4f1f8df8e32dc7ed60e6399511dd794e",
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731/parameter_summary.csv": "77a01c391945e5304bcf7cc905b0ef3ccdfa711e940b7fa68f569e41b3fea580",
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731/samples.nc": "9e7034806cf177c22e0d79d52a26bfa195364e379063f97c460677de3ed5d8e6",
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731/source_snapshot.tar.gz": "c6bf74559299b5fb5bee75c6aa32a50119cc6c83962a5dd1a7fc5f773e81c35e",
+        "results-pathfinder/synthetic-314-20261012/pathfinder-731-execution.json": "d388fe377fab2a406b3f9f5e2cc8dd826df7d4c536b9a7ba760d0ca73adbee85",
+        "results-pathfinder/synthetic-314-20261012/protocol.json": "51405ced66eb06ab4c895e1bd921e8203690cab8edc8b85990f747d886fc1c69",
+        "results-pathfinder/synthetic-314-20261012/comparison_summary.json": "49fce9cc429e2a84e1b5b2623e83cffad8ea42d8da161e5cd350c58b528ccf3d"
+      }
+    },
+    {
+      "directory": "results-pathfinder/synthetic-314-dense-20261012/default-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "5e725307214b",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-dense-20261012/default-731/experiment.json": "4bf573e1918174b4406d9550137daaa49b16bd17a83ebd84806bf2c439f16e0e",
+        "results-pathfinder/synthetic-314-dense-20261012/default-731/resolved_config.toml": "4d5fc64bb00b2d53b19b98e06644f255354a39b0127e7177a3638453e898b7c5",
+        "results-pathfinder/synthetic-314-dense-20261012/default-731/parameter_summary.csv": "5ddb938c989c977cb245fde4d6b5da375a8127ba429b56f10fa522e404130f45",
+        "results-pathfinder/synthetic-314-dense-20261012/default-731/samples.nc": "f7d9bb23ec3e7e2dfc349d4a066e3bbe105d31561c01adf86614a1b036c8169b",
+        "results-pathfinder/synthetic-314-dense-20261012/default-731/source_snapshot.tar.gz": "e3cae07e7a30123e99ddfe77254c423edfabdf40c01ceec3cb5e02a451620427",
+        "results-pathfinder/synthetic-314-dense-20261012/default-731-execution.json": "a86dea4e8f384beccfe2d1abcd549fb24b218f8bbc20e1a42c3c01bd56d1a6dd",
+        "results-pathfinder/synthetic-314-dense-20261012/protocol.json": "e6a0b91c0804cf0775188a133b2cc42e4d83067f76be4b968c19b89fc4079447",
+        "results-pathfinder/synthetic-314-dense-20261012/comparison_summary.json": "317ac47349837c3e854821edb542633f02f1323609d4799b568c11794f98beb2"
+      }
+    },
+    {
+      "directory": "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "5e725307214b",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731/experiment.json": "c1c9f68a2b36531b9020114eb410966bc2dc36a1caf82f831eafa8814e6696f0",
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731/resolved_config.toml": "6ec6180f24fa164aad52acd9512034a54104c86cfd189e5141094637eb98577f",
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731/parameter_summary.csv": "be8a5e3793d2731cdfd81baac5dc530926b14814ea606a0fc1dbd75315d86649",
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731/samples.nc": "f7e118a5b70ea757bd88f11a96206882d7e076b7e4bd4f44bcad5cb32846ee3f",
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731/source_snapshot.tar.gz": "022e0ee1436b77c28268aff283caa274c63a04acb1b52188a97b30b02fb4d812",
+        "results-pathfinder/synthetic-314-dense-20261012/pathfinder-731-execution.json": "600a705bf73cdd2364b2d75415177e7476736d15eab40beb13cee4a6808de094",
+        "results-pathfinder/synthetic-314-dense-20261012/protocol.json": "e6a0b91c0804cf0775188a133b2cc42e4d83067f76be4b968c19b89fc4079447",
+        "results-pathfinder/synthetic-314-dense-20261012/comparison_summary.json": "317ac47349837c3e854821edb542633f02f1323609d4799b568c11794f98beb2"
+      }
+    },
+    {
+      "directory": "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "5e725307214b",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731/experiment.json": "1234a32b843915106e27122ce5088c78b714fe598825268a7bf8c1e1ee7efea7",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731/resolved_config.toml": "aa2237a889791a4999665e55de502511ea6ad082d4be762ca819f08c889da9ef",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731/parameter_summary.csv": "c7601352765317dd9272799adf42a18594c1fe972d370a0db6828a1de91cd702",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731/samples.nc": "eddd9168234bfbeca8b7acb9d20ad25c963f7fd71e79eae59668466084ac86b4",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731/source_snapshot.tar.gz": "7fac4aad3a231b4b267f41c69651078f16ab3c8bb6132caa9b4e7da01a06fb27",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/default-731-execution.json": "c3ac8dccd4aebf71b43c8a3d58da6035f395ba375e6bf25714096c9f80f982d8",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/protocol.json": "bf5c516567668d0da10fdb85922c2a7798b1ba0a33302016148702c9d85ba352",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/comparison_summary.json": "5a34b23372aa70935d3be0dbc3d180a4fa897fe5e3cbda0689ffadda5ef3b7ae"
+      }
+    },
+    {
+      "directory": "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731",
+      "git_revision": "f182afd88683749c6e67c31ade588e34d7f5ce88",
+      "source_set": "5e725307214b",
+      "input_sha256": {
+        "configs/studies/in_memory_pta_recovery_v1/study.toml": "46d49ff6a80de0c318a0fc006c55976b7aa2dacd4fe2981a5748cf7cdc0923a7",
+        "configs/studies/in_memory_pta_recovery_v1/physical_fixed_nuisance.toml": "f7806d80a58eed2d160c4effe94ce8972203b37f9eebcc56f65efbf12d75ab0d"
+      },
+      "injection_components_sha256": "1f01418cd6e69df77e1bf8db17c3a79db506529ed18a5e5b75ef49c42b8eab1c",
+      "artifact_sha256": {
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731/experiment.json": "1fe7d2b57e8778f671b584ea5e2653f9f9a1bf4ac9804231b4fbf5db2983bc23",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731/resolved_config.toml": "464d40d55d9ad2dab58aa74bd841f94419c64c2457f73d7d0a82a2dcecaf4bb2",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731/parameter_summary.csv": "17065d25a0d094f1239cd5b82b6ab57eb421e04ccc85e45677045eaad5784521",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731/samples.nc": "ed3622c82fbb60bd70ecbc27450a42eed3687817c039e3b24efce0c8b965ce58",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731/source_snapshot.tar.gz": "4713dd5c432ea76280610c1f8a2a83fd495473d5e59f8d1ef756f9b98fa4ecce",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/pathfinder-731-execution.json": "baaa39c9db0a02df32ddd5b1ef648dd4e26685edba55e8496b5c39072c7c22c6",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/protocol.json": "bf5c516567668d0da10fdb85922c2a7798b1ba0a33302016148702c9d85ba352",
+        "results-pathfinder/synthetic-314-dense-warmup500-20261012/comparison_summary.json": "5a34b23372aa70935d3be0dbc3d180a4fa897fe5e3cbda0689ffadda5ef3b7ae"
+      }
+    }
+  ],
+  "environment": {
+    "platform": "macOS-26.7-arm64-arm-64bit",
+    "versions": {
+      "jax": "0.10.2",
+      "jaxlib": "0.10.2",
+      "numpyro": "0.21.0",
+      "blackjax": "1.6.2",
+      "optax": "0.2.8",
+      "arviz": "0.23.4",
+      "discovery": "0.5"
+    },
+    "discovery_revision": "e981c0c607f6d8563e8801f3ccf83cb14e557d12",
+    "devices": [
+      "cpu:0"
+    ]
+  },
+  "real_pilot": {
+    "default": {
+      "directory": "results-pathfinder/pilot-20261005/default-17",
+      "termination_observation": {
+        "observed_at": "2026-10-05T21:45:40.341648+11:00",
+        "observed_status": "terminated_without_final_artifacts",
+        "cause": "unknown",
+        "original_manifest_status": "running",
+        "execution_session_id": 42847,
+        "execution_session_result": "Unknown process id 42847",
+        "process_check": "No matching experiment_nuts_initialization.py process was present",
+        "original_pids": {
+          "uv": 21220,
+          "python": 21223
+        },
+        "log_last_modified_at": "2026-10-05T20:17:06.301620+11:00",
+        "last_log_lines": [
+          "warmup:  36%|\u2588\u2588\u2588\u258c      | 89/250 [41:58<57:51, 21.56s/it, 159 steps of size 1.42e-02. acc. prob=0.91] ",
+          "warmup:  36%|\u2588\u2588\u2588\u258c      | 90/250 [42:30<1:05:48, 24.68s/it, 383 steps of size 8.87e-03. acc. prob=0.91]",
+          "warmup:  36%|\u2588\u2588\u2588\u258b      | 91/250 [43:57<1:54:54, 43.36s/it, 1023 steps of size 9.01e-03. acc. prob=0.91]",
+          "warmup:  37%|\u2588\u2588\u2588\u258b      | 92/250 [44:40<1:54:00, 43.30s/it, 511 steps of size 1.01e-02. acc. prob=0.91] "
+        ],
+        "missing_artifacts": [
+          "nuts_checkpoint.pkl",
+          "parameter_summary.csv",
+          "samples.nc"
+        ],
+        "current_source_and_input_hashes_match": true,
+        "pilot_configuration_matches_recorded_configuration_with_seed_17": true,
+        "interpretation": "The run did not produce a completed baseline. Its cause of termination is unknown; this is not evidence of a NUTS numerical failure. No completed-run speed or ESS comparison is possible from this baseline."
+      },
+      "termination_observation_sha256": "c1a50de31fb3e23afd7ca37419e46b0a9252a59104c33f88b6da7a5a762a0cf0",
+      "experiment_json_sha256": "a93c0ebdeba274c60af787d14aafa58dc7a288f8e4c83ea26e5edc0f2f1d472b"
+    },
+    "pathfinder": {
+      "directory": "results-pathfinder/pilot-20261005/pathfinder-17",
+      "termination_observation": {
+        "observed_at": "2026-10-05T23:10:17.313391+11:00",
+        "observed_status": "stopped_by_user",
+        "cause": "User requested cancellation because the experiment was too slow",
+        "signal": "SIGINT",
+        "exit_code": 130,
+        "execution_session_id": 20464,
+        "verified_exited_pids": [
+          46877,
+          46878
+        ],
+        "heartbeat_removed": "complete-j0740-pathfinder-pilot",
+        "original_manifest_status": "running",
+        "runtime_assembly_s": 16.059738208074123,
+        "pathfinder_initialization_s": 29.416497792000882,
+        "last_progress": "warmup:  38%|\u2588\u2588\u2588\u258a      | 95/250 [1:22:34<2:14:43, 52.15s/it, 95 steps of size 1.32e-02. acc. prob=0.91]",
+        "missing_artifacts": [
+          "nuts_checkpoint.pkl",
+          "parameter_summary.csv",
+          "samples.nc"
+        ],
+        "interpretation": "Pathfinder initialization completed, but NUTS was cancelled during first-chain warmup. No completed posterior or valid completed-run efficiency comparison is available. The original manifest is preserved; its running status is stale."
+      },
+      "termination_observation_sha256": "7881935efee1412828c423f66bc496f6f616a71adcdf7340d7d2e302763af9ad",
+      "experiment_json_sha256": "40e5dc4247692eb510132b414539551f336768b52846f420d9861665f7acc5a7"
+    }
+  }
+}

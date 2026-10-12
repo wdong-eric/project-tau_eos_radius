@@ -17,6 +17,7 @@ Use a declarative NumPyro `model_fn`:
 ## NumPyro multi-core chains (HPC CPU)
 - Supported `chain_method`: `parallel`, `sequential`, `vectorized`.
 - Optional `acceptance_prob` maps to NumPyro `target_accept_prob`.
+- Optional `dense_mass=True` adapts a full mass matrix; the default is diagonal.
 - `run_numpyro_model_nuts` enables x64. For `parallel`, the caller or execution
   environment must expose at least one local JAX device per chain before JAX is
   initialized; the wrapper checks the visible device count and fails clearly.
@@ -33,6 +34,8 @@ Warmup is not checkpointed. An interruption during warmup restarts warmup,
 while an interruption during posterior sampling resumes from the preceding
 completed checkpoint. The final checkpoint remains alongside `samples.nc`
 after a successful run.
+The mass-matrix setting is part of checkpoint identity: changing it requires
+a fresh run. Older checkpoints retain their original diagonal interpretation.
 
 ## Minimal workflow
 1. Build `model_fn` from priors + likelihood.
@@ -48,3 +51,11 @@ Install when needed:
 ```bash
 pip install numpyro arviz xarray
 ```
+
+## Initialization experiments
+
+The opt-in Pathfinder adapter, comparison runner, configs, tests, and findings
+are maintained in [experiments/nuts_initialization](../../../experiments/nuts_initialization/README.md).
+Pathfinder is not part of the installed `psrspin` API and does not change the
+default initializer. The production runner retains `init_params` for explicit
+starting positions and `dense_mass=False` by default.

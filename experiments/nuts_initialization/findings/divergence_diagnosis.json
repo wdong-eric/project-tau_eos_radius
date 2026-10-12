@@ -1,0 +1,156 @@
+{
+  "scope": "Read-only investigation of four saved dense-mass runs: 200/500 warmup x default/Pathfinder. No code, configuration, prior or sampler changes; no new sampling or simulation. Diagnostic artifacts only.",
+  "main_finding": "State-dependent posterior curvature in the low-Q_c region is the strongest supported explanation for the divergence clusters and poor mixing. More warmup changes the final adaptation window and sampled trajectory; these results do not show that 500 steps intrinsically learns a worse metric.",
+  "adaptation": {
+    "200_final_mass_window_one_based": [
+      101,
+      150
+    ],
+    "500_final_mass_window_one_based": [
+      251,
+      450
+    ],
+    "mass_window_estimates_are_reset": true,
+    "both_final_step_size_windows": 50
+  },
+  "evidence": {
+    "default": {
+      "divergences_in_low_Qc": {
+        "draws_inside": 198,
+        "divergences_inside": 10,
+        "divergences_outside": 5,
+        "previous_states_inside": 9,
+        "total_divergences": 15
+      },
+      "divergent_local_stiffness_above_4": {
+        "n": 15,
+        "above_4": 7,
+        "quantiles_10_50_90_100": [
+          0.1399838773657216,
+          2.2232907179431454,
+          4.637941738444941,
+          5.070504577538331
+        ]
+      },
+      "pre_divergent_local_stiffness_above_4": {
+        "n": 15,
+        "above_4": 6,
+        "quantiles_10_50_90_100": [
+          0.08085299171125367,
+          2.3845527354553697,
+          4.657036572708591,
+          5.060877721967642
+        ]
+      },
+      "baseline_settings_at_identical_divergent_states": {
+        "n": 15,
+        "above_4": 7,
+        "quantiles_10_50_90_100": [
+          0.15802109088078997,
+          2.6866581698527976,
+          5.4146344412834,
+          6.083725510358155
+        ]
+      },
+      "spearman_correlations": {
+        "log10_ratio__delta_lag_0": -0.7907805963047947,
+        "delta_omgc_0__A_lag": -0.8204123648517206,
+        "log10_Qc__log10_Qxitot": 0.5531142522986633
+      },
+      "acceptance_by_chain_and_50_draw_block": [
+        [
+          0.9806059443622379,
+          0.9130012546676285,
+          0.9443671527555693,
+          0.9627021851084008
+        ],
+        [
+          0.9731350999299804,
+          0.3874839959178235,
+          0.9629719282542579,
+          0.9888765704245706
+        ]
+      ]
+    },
+    "pathfinder": {
+      "divergences_in_low_Qc": {
+        "draws_inside": 236,
+        "divergences_inside": 39,
+        "divergences_outside": 4,
+        "previous_states_inside": 41,
+        "total_divergences": 43
+      },
+      "divergent_local_stiffness_above_4": {
+        "n": 43,
+        "above_4": 37,
+        "quantiles_10_50_90_100": [
+          3.130087970769367,
+          4.768563957022093,
+          5.205813854490957,
+          5.436142519547413
+        ]
+      },
+      "pre_divergent_local_stiffness_above_4": {
+        "n": 43,
+        "above_4": 38,
+        "quantiles_10_50_90_100": [
+          3.9722051323232836,
+          4.676489648982867,
+          5.123912349004063,
+          5.240603867902908
+        ]
+      },
+      "baseline_settings_at_identical_divergent_states": {
+        "n": 43,
+        "above_4": 33,
+        "quantiles_10_50_90_100": [
+          1.688397133695664,
+          8.543972094688007,
+          14.291998978248927,
+          14.75249957460438
+        ]
+      },
+      "spearman_correlations": {
+        "log10_ratio__delta_lag_0": -0.8726258430899669,
+        "delta_omgc_0__A_lag": -0.7541073301271336,
+        "log10_Qc__log10_Qxitot": 0.7006734594500235
+      },
+      "acceptance_by_chain_and_50_draw_block": [
+        [
+          0.9854038642334365,
+          0.9836392361240384,
+          0.451391535228143,
+          0.30668528070822915
+        ],
+        [
+          0.9299364484474869,
+          0.6908058398983488,
+          0.2986062066598716,
+          0.8498990442992519
+        ]
+      ]
+    }
+  },
+  "numerical_checks": {
+    "saved_states_checked": 4,
+    "max_abs_dense_KF_difference": 4.547473508864641e-13,
+    "max_scaled_gradient_error_h_1e_5": 3.1126612768015494e-08,
+    "all_saved_potentials_reproduced": true
+  },
+  "interpretation_limits": [
+    "These short correlated, unconverged draws do not estimate reliable posterior occupancy or correlation uncertainty.",
+    "Divergence markers denote retained states from divergent transitions, not the exact integrator failure point; predecessor states were checked as well.",
+    "The stiffness threshold of 4 is exact for a local positive quadratic mode, not a sufficient condition for an entire nonlinear NUTS trajectory.",
+    "Warmup draws were not saved, so the exact warmup path that determined each metric cannot be reconstructed from these artifacts.",
+    "The hard max in the conditional prior introduces a gradient kink and may contribute; distance of retained states alone cannot attribute trajectory failures to that kink."
+  ],
+  "recommended_next_test": {
+    "purpose": "Isolate numerical step-size sensitivity before another warmup or mass-matrix benchmark.",
+    "design": "At matched saved problematic states, hold each learned dense metric and target density fixed, compare current epsilon with epsilon/2, disable adaptation, and retain the existing ten-minute cap. Treat this as a stability diagnostic, not a fresh initialization timing comparison.",
+    "predicted_local_stiffness_max_after_halving": 1.3590356298868533,
+    "prediction_limit": "Prediction applies only at the 800 saved states; it does not establish divergence-free future trajectories.",
+    "configuration_only_alternative": "target_accept 0.99 is the existing adaptive knob, but it also changes the adaptation path and metric, so it is a less isolated experiment.",
+    "follow_on_if_divergences_fall_but_mixing_remains_poor": "Design a prior-preserving nonlinear sampler-coordinate change for the ratio/initial-lag/initial-frequency block. A_lag and delta_omgc_0 + A_lag are useful physical combinations; retain the original joint prior, conditional support and Jacobian. A state-space basis change or simply renaming a conditional Uniform variable can leave the sampler coordinates unchanged."
+  },
+  "source_hashes_still_match_experiment": true
+}

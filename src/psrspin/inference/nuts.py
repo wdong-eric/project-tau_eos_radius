@@ -21,6 +21,7 @@ class NUTSCheckpointMetadata(NamedTuple):
     seed: int
     acceptance_prob: float | None
     sampled_param_names: tuple[str, ...]
+    dense_mass: bool = False
 
 
 class NUTSCheckpoint(NamedTuple):
@@ -120,6 +121,7 @@ def run_numpyro_model_nuts(
     progress_bar: bool = True,
     init_params: Mapping[str, Any] | None = None,
     acceptance_prob: float | None = None,
+    dense_mass: bool = False,
     checkpoint_path: Path | None = None,
     checkpoint_every: int | None = None,
 ) -> az.InferenceData:
@@ -133,6 +135,8 @@ def run_numpyro_model_nuts(
     - ``init_values`` should be provided in sampled-space variable names.
     - ``init_params`` can be provided directly to `MCMC.run` (for chain-shaped
       initialization); this is mutually exclusive with ``init_values``.
+    - ``dense_mass=True`` adapts a full mass matrix during normal warmup.
+      Checkpoints must use the same mass-matrix setting when resumed.
     """
     try:
         import numpyro
@@ -177,6 +181,7 @@ def run_numpyro_model_nuts(
         seed=seed,
         acceptance_prob=acceptance_prob,
         sampled_param_names=sampled_param_names,
+        dense_mass=dense_mass,
     )
 
     idata = None
@@ -212,7 +217,7 @@ def run_numpyro_model_nuts(
 
     remaining_samples = num_samples_per_chain - completed
     if remaining_samples > 0:
-        kernel = NUTS(model_fn, **kernel_kwargs)
+        kernel = NUTS(model_fn, dense_mass=dense_mass, **kernel_kwargs)
 
         first_chunk_size = min(remaining_samples, checkpoint_every)
         sampler = MCMC(
