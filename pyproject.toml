@@ -12,6 +12,7 @@ dependencies = [
     "cloudpickle>=3",
     "corner>=2.2.3",
     "discovery",
+    "enterprise-pulsar>=3.5.0",
     "jax>=0.9.0.1",
     "jaxns>=3.0.0",
     "jaxtyping>=0.3.11",
@@ -39,6 +40,9 @@ pathfinder = ["blackjax==1.6.2"]
 cuda = [
     # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
+]
+tempo = [
+    "libstempo>=2.5.1",
 ]
 
 [tool.uv]

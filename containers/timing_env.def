@@ -4,7 +4,6 @@ From: mambaorg/micromamba:1.4.6-jammy
 %files
     pyproject.toml /opt/tau_eos_radius/pyproject.toml
     uv.lock /opt/tau_eos_radius/uv.lock
-    # tempo2-src-2026-06.tar.gz /tmp/tempo2-src-2026-06.tar.gz
 
 %post -c /bin/bash
     set -eux
@@ -12,22 +11,15 @@ From: mambaorg/micromamba:1.4.6-jammy
     export CONDA_PREFIX=/opt/conda
     export TEMPO2_PREFIX="${CONDA_PREFIX}"
     export TEMPO2="${TEMPO2_PREFIX}/share/tempo2"
-    export T2RUNTIME="${TEMPO2_PREFIX}/share/tempo2"
-    export PATH="$CONDA_PREFIX/bin:$PATH"
-    export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
 
     apt-get update
+    # build-essential supplies compiler for Python extensions;
+    # libsuitesparse-dev supplies CHOLMOD headers and libraries for scikit-sparse
     apt-get install -y \
         git \
-        curl \
-        wget \
+        ca-certificates \
         build-essential \
-        gfortran \
-        pkg-config \
-        autoconf \
-        automake \
-        libtool \
-        ca-certificates
+        libsuitesparse-dev
 
     micromamba install -qy -n base -c conda-forge \
         python=3.11 \
@@ -38,13 +30,13 @@ From: mambaorg/micromamba:1.4.6-jammy
     micromamba clean -a -y
 
     # uv layer, built on top of the mamba Python.
-    /opt/conda/bin/python -m pip install --no-cache-dir --upgrade pip
-    /opt/conda/bin/python -m pip install --no-cache-dir uv
+    "${CONDA_PREFIX}/bin/python" -m pip install --no-cache-dir uv
+
+    cd /opt/tau_eos_radius
 
     # uv layer: sync project dependencies into the mamba Python.
-    cd /opt/tau_eos_radius
-    UV_PROJECT_ENVIRONMENT=/opt/conda \
-      /opt/conda/bin/uv sync \
+    UV_PROJECT_ENVIRONMENT="${CONDA_PREFIX}" \
+      "${CONDA_PREFIX}/bin/uv" sync \
         --frozen \
         --inexact \
         --extra cuda \
@@ -52,15 +44,18 @@ From: mambaorg/micromamba:1.4.6-jammy
         --no-install-project \
         --no-managed-python
 
-    /opt/conda/bin/uv cache clean
+    "${CONDA_PREFIX}/bin/uv" cache clean
 
-    command -v tempo2
-    /opt/conda/bin/python -c "import libstempo; print(libstempo.__file__)"
-    /opt/conda/bin/python -c "import jax; print(jax.devices())"
+    "${CONDA_PREFIX}/bin/python" - <<'PY'
+import discovery, jax, pint, libstempo, enterprise.pulsar, sksparse.cholmod
+import numpy as np
+assert np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant
+print(jax.devices())
+PY
 
     BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "export BUILD_DATE=\"${BUILD_DATE}\"" >> "${APPTAINER_ENVIRONMENT}"
-    echo "export BUILD_RECIPE=\"containers/timing_env.def\"" >> "${APPTAINER_ENVIRONMENT}"
+    echo 'export BUILD_RECIPE="containers/timing_env.def"' >> "${APPTAINER_ENVIRONMENT}"
     micromamba list -n base > /opt/tau_eos_radius/conda-packages.txt
 
     apt-get clean all -y
@@ -70,10 +65,9 @@ From: mambaorg/micromamba:1.4.6-jammy
     export CONDA_PREFIX=/opt/conda
     export TEMPO2_PREFIX="${CONDA_PREFIX}"
     export TEMPO2="${TEMPO2_PREFIX}/share/tempo2"
-    export T2RUNTIME="${TEMPO2_PREFIX}/share/tempo2"
     export PATH="${CONDA_PREFIX}/bin:$PATH"
-    export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH"
     export PYTHONNOUSERSITE=1
+    export JAX_ENABLE_X64=1
 
 %runscript
     if [ "$#" -eq 0 ]; then

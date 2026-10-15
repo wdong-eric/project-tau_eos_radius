@@ -1,10 +1,10 @@
 #!/bin/bash
+set -euo pipefail
 
 module load apptainer
 
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-# DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env.def"}
-DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env-gitinstall.def"}
+DEF_FILE=${1:-"$PROJECT_ROOT/containers/timing_env.def"}
 IMAGE_DIR=${IMAGE_DIR:-"/fred/oz022/wdong/tau_eos_radius/containers"}
 echo "Project root: $PROJECT_ROOT"
 echo "Definition file: $DEF_FILE"
@@ -13,6 +13,7 @@ echo "Image directory: $IMAGE_DIR"
 mkdir -p "$IMAGE_DIR"
 
 LOCKHASH=$(sha256sum \
+    "$PROJECT_ROOT/pyproject.toml" \
     "$PROJECT_ROOT/uv.lock" \
     "$DEF_FILE" \
     | sha256sum \
