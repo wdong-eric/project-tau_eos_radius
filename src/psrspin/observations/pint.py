@@ -16,10 +16,15 @@ labeled coordinates for downstream Gaussian or improper-flat marginalization.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from psrspin.observations.data import SpinPulsar
+
+if TYPE_CHECKING:
+    from pint.models.timing_model import TimingModel
+    from pint.toa import TOAs
 
 SECONDS_PER_DAY = 86400.0
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
@@ -215,41 +220,19 @@ def load_spin_pulsar_from_pint(
     The returned SpinPulsar is the immediate output. Discovery covariance
     terms, Kalman measurement blocks, and likelihood values are built downstream.
     """
-    # Require extended ``longdouble`` precision unless explicitly waived.
-    if (
-        np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant
-        and not allow_reduced_precision
-    ):
-        raise RuntimeError(
-            "np.longdouble does not provide more precision than float64 on this platform. Re-run only for an explicitly accepted diagnostic/test with allow_reduced_precision=True; production timing preprocessing should use an extended-precision platform."
-        )
-    par_path = Path(parfile)
-    tim_path = Path(timfile)
-    if not par_path.is_file():
-        raise FileNotFoundError(f"PINT parfile does not exist: {par_path}")
-    if not tim_path.is_file():
-        raise FileNotFoundError(f"PINT timfile does not exist: {tim_path}")
+    model, toas = _load_prepared_pint_inputs(
+        parfile, timfile, allow_reduced_precision=allow_reduced_precision
+    )
 
     # Keep every PINT import on this side of the fixed-data boundary.
     import astropy.units as u
     from discovery.pulsar import Pulsar
-    from pint.models import get_model_and_toas
     from pint.residuals import Residuals
 
-    model, toas = get_model_and_toas(
-        par_path,
-        tim_path,
-        usepickle=False,
-        tdb_method="default",
-        include_pn=True,
-        limits="error",
-        allow_tcb=False,
-        allow_T2=False,
-    )
-    _validate_fixed_model(model)
-    _reject_legacy_scaled_error_commands(toas)
-    _validate_scalar_narrowband_toas(toas)
-
+    # PINT 1.1.6's AbsPhase.get_TZR_toa omits the requested BIPM version.
+    # Our existing phase centering removes the resulting common TZR phase
+    # offset; observation clock corrections still follow the timing model.
+    # TODO: resolve TZR clock propagation before supporting uncentred/absolute phase.
     residuals = Residuals(toas, model, subtract_mean=True, use_weighted_mean=False)
     residual_s = np.asarray(
         residuals.calc_time_resids(calctype="modelF0").to_value(u.s),
@@ -319,6 +302,48 @@ def load_spin_pulsar_from_pint(
     return SpinPulsar(
         discovery_psr, state_time_s[order], omega_ref_rad_s, retained_units
     )
+
+
+def _load_prepared_pint_inputs(
+    parfile: str | Path,
+    timfile: str | Path,
+    *,
+    allow_reduced_precision: bool = False,
+) -> tuple[TimingModel, TOAs]:
+    """Load and validate prepared native PINT inputs without fitting."""
+    # Require extended ``longdouble`` precision unless explicitly waived.
+    if (
+        np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant
+        and not allow_reduced_precision
+    ):
+        raise RuntimeError(
+            "np.longdouble does not provide more precision than float64 on this platform. Re-run only for an explicitly accepted diagnostic/test with allow_reduced_precision=True; production timing preprocessing should use an extended-precision platform."
+        )
+    par_path = Path(parfile)
+    tim_path = Path(timfile)
+    if not par_path.is_file():
+        raise FileNotFoundError(f"PINT parfile does not exist: {par_path}")
+    if not tim_path.is_file():
+        raise FileNotFoundError(f"PINT timfile does not exist: {tim_path}")
+
+    from pint.models import get_model_and_toas
+
+    model, toas = get_model_and_toas(
+        par_path,
+        tim_path,
+        usepickle=False,
+        tdb_method="default",
+        include_pn=True,
+        limits="error",
+        allow_tcb=False,
+        allow_T2=False,
+        planets=True,
+    )
+    _validate_fixed_model(model)
+    _reject_legacy_scaled_error_commands(toas)
+    _validate_scalar_narrowband_toas(toas)
+
+    return model, toas
 
 
 __all__ = ["load_spin_pulsar_from_pint"]
