@@ -1,6 +1,6 @@
 """Command-line interface for psrspin inference and posterior plotting.
 
-``psrspin run`` executes one PINT-backed configuration.
+``psrspin run`` executes one configuration with par/tim or prepared Feather input.
 ``psrspin corner`` loads posterior samples from a completed run directory and either displays or saves a corner plot.
 Scientific model, noise, prior, and sampler settings remain in the validated TOML configuration.
 """
@@ -26,8 +26,8 @@ def _parser() -> argparse.ArgumentParser:
     # run command
     run = commands.add_parser(
         "run",
-        help="run one PINT-backed TOML configuration",
-        description="Run one PINT-backed TOML configuration.",
+        help="run one TOML configuration with par/tim or Feather input",
+        description="Run one TOML configuration with par/tim or Feather input.",
     )
     _ = run.add_argument("config", type=Path)
     _ = run.add_argument(
@@ -188,15 +188,15 @@ def main(argv: list[str] | None = None) -> int:
 
     Return zero after the selected command completes successfully.
     """
-    from psrspin.config import PintInputConfig, load_run_config
+    from psrspin.config import load_run_config
 
     args = _parser().parse_args(argv)
     if args.command == "run":
         config = load_run_config(args.config)
         if args.ignore_first_days is not None:
             if config.input is None:
-                raise ValueError("--ignore-first-days requires a PINT input")
-            source = PintInputConfig.model_validate(
+                raise ValueError("--ignore-first-days requires a configured input")
+            source = type(config.input).model_validate(
                 {
                     **config.input.model_dump(),
                     "ignore_first_days": args.ignore_first_days,

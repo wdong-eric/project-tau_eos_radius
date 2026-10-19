@@ -6,9 +6,10 @@ state-space formulation.
 ## Data and likelihood flow
 
 1. `load_run_config` validates one versioned TOML file and resolves its paths.
-2. Observational runs use PINT to evaluate `.par/.tim` once. Synthetic work
+2. Observational runs read prepared Feather input, or use Enterprise with PINT
+   or Tempo2 to evaluate `.par/.tim` once, export Feather, and read it. Synthetic work
    constructs `SpinPulsar` and passes it directly to `assemble_runtime`.
-   Sampling never calls PINT.
+   Sampling never calls either timing engine.
 3. `TimingObservationModel` combines Discovery EFAC/EQUAD and
    singleton-inclusive ECORR with the parameter-independent timing-block
    geometry. Discovery also supplies Fourier responses, power-law coefficient
@@ -23,8 +24,9 @@ state-space formulation.
    likelihood and normalized conditional-prior convention.
 
 ```text
-PINT .par/.tim ---------> SpinPulsar
-synthetic construction -> SpinPulsar
+.par/.tim -> Enterprise (PINT or Tempo2) -> Feather -> SpinPulsar
+prepared Feather ---------------------------------> SpinPulsar
+synthetic construction ---------------------------> SpinPulsar
 CONFIG.toml + SpinPulsar
   -> TimingObservationModel + marginalized linear components
   -> physical 2C or 1C dynamics
@@ -39,9 +41,9 @@ CONFIG.toml + SpinPulsar
   pulse-emission clock, reference spin frequency, and optional timing-column
   units. Construction validates their shared row order and scientific contract.
   `pulsar.toas` holds the relative SSB clock; `state_time_s` holds the relative
-  pulse-emission clock. `pulsar.flags` preserves PINT's resolved flags in this
+  pulse-emission clock. `pulsar.flags` preserves the timing engine's flags in this
   same row order, with `None` for missing values. The measurement view checks
-  coverage of the selected flag. No live PINT objects are retained.
+  coverage of the selected flag. No live timing-engine objects are retained.
 - `psrspin.parameters.ParameterRegistry`: exact likelihood-coordinate names;
   no aliases, derived defaults, or hidden prior transforms.
 - `psrspin.observations.TimingObservationModel`: the one public owner of
@@ -58,15 +60,15 @@ CONFIG.toml + SpinPulsar
   registry to construct only the selected backend's model.
   Scientific collaborators are reached through `hybrid_model`, not duplicated
   here.
-- `psrspin.config.RunConfig`: strict schema v2 with unknown fields rejected;
-  schema-v1 run configurations are unsupported.
+- `psrspin.config.RunConfig`: strict schema v3 with unknown fields rejected;
+  older run configurations require explicit migration.
   `measurement.selection_flag` selects the exact flag key used to group
   measurement noise. `measurement.equad_convention` declares `t2equad`
   (`EFAC^2 * (sigma_TOA^2 + EQUAD^2)`) or `tnequad`
   (`EFAC^2 * sigma_TOA^2 + EQUAD^2`). The runtime forwards this validated
   configuration to Discovery's measurement factory. ECORR stays separate
-  with `enterprise=False` singleton supports. PINT environment settings come
-  from the `.par` file or pinned-PINT defaults.
+  with `enterprise=False` singleton supports. Timing settings come from the
+  `.par` file and the selected engine's loading behavior through Enterprise.
   Measurement priors and fixed values live under `[measurement.parameters]` as
   case-sensitive full-name glob patterns. Runtime assembly requires exactly one
   match for each measurement name and at least one use of each pattern. It
@@ -133,6 +135,54 @@ factories. In the deterministic `Q_xitot=0` limit,
 `ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
 the crust mean identifies only their product `x_s * delta_lag_0`.
 
+## Input configuration and migration
+
+Direct input evaluates the chosen timing engine and writes the full prepared
+dataset to `feather_path` on every load:
+
+```toml
+schema_version = 3
+
+[input]
+kind = "partim"
+timing_engine = "pint" # or "tempo2"
+parfile = "data/source.par"
+timfile = "data/source.tim"
+feather_path = "prepared/source.feather"
+allow_reduced_precision = false
+ignore_first_days = 0.0
+```
+
+For production on OzSTAR, preprocess once and replace the input section with:
+
+```toml
+[input]
+kind = "feather"
+path = "prepared/source.feather"
+ignore_first_days = 0.0
+```
+
+All paths are relative to the TOML file unless absolute. Feather input requires
+the psrspin metadata written by `export_pint_feather` or `export_tempo2_feather`;
+an ordinary Enterprise Feather file is insufficient. Precision is established
+during preprocessing, so `allow_reduced_precision` belongs only to partim input.
+Repeated Tempo2 loads can crash in the current OzSTAR image; use a fresh Python
+process for each Tempo2 export. Feather reads do not construct a native pulsar.
+
+Both inputs apply `ignore_first_days` after loading the full prepared dataset.
+The cut retains complete measurement blocks and rebases both clocks. Exported
+files remain uncut so saved runs apply the same cut exactly once.
+
+To migrate a schema-v2 run config, set `schema_version = 3`, retain its existing
+par/tim fields, and add `kind = "partim"`, `timing_engine = "pint"`, and an explicit
+`feather_path`. Alternatively, prepare Feather and replace the entire input
+section as above. In-memory configurations need only the version change.
+There is no automatic migration, including for completed-run configs used by
+`corner`. Migrating a config does not certify numerical equivalence to an old
+timing evaluation. Preserve historical results and configs before migrating;
+do not treat newly generated Feather as the original run's input snapshot.
+Study-manifest and checkpoint schema versions are independent of this run schema.
+
 ## Command and artifacts
 
 ```bash
@@ -140,15 +190,15 @@ psrspin run CONFIG.toml
 psrspin corner RUN_DIRECTORY [--save-to PATH] [--parameters NAME [NAME ...]]
 ```
 
-The `run` command executes an observational configuration and requires PINT
-`.par/.tim` input. Synthetic workflows instead call
-`assemble_runtime(config, spin_pulsar)`. Only output location and progress display
-can be overridden for `run`; scientific and sampler settings remain in TOML.
+The `run` command executes an observational configuration with partim or Feather
+input. Synthetic workflows instead call `assemble_runtime(config, spin_pulsar)`.
+Output location, progress display, and `ignore_first_days` can be overridden for
+`run`; other scientific and sampler settings remain in TOML.
 
-The `corner` command post-processes completed schema-v2 run directories containing
+The `corner` command post-processes completed schema-v3 run directories containing
 `resolved_config.toml` and `samples.nc`. It resolves each plotted name from the
 exact physical/linear declarations or the measurement pattern matcher, without
-rerunning PINT or requiring unused patterns to appear in the selected samples.
+loading timing inputs or requiring unused patterns to appear in the selected samples.
 It displays the figure interactively unless `--save-to` is supplied, and
 `--parameters` optionally selects a subset.
 
@@ -160,13 +210,14 @@ Each run records:
 - for NUTS, `nuts_checkpoint.pkl`
 - for JAXNS, `ns_results.pkl`, a `nested_checkpoint/` directory, and `evidence.json`
 
-Observational runs additionally copy the configured top-level `.par` and `.tim`
-files as exact bytes under `inputs/`. The current workflow does not use nested
-timing-file `INCLUDE` trees, so the runtime does not implement speculative tree
-discovery or path rewriting. In the persisted `resolved_config.toml`, the PINT
-input paths name those copies relative to the output directory and
-`output.directory = "."`, making it an output-local replay recipe. Synthetic
-runs assembled from in-memory `SpinPulsar` do not create `inputs/`.
+Observational runs copy the full prepared Feather file as exact bytes under
+`inputs/`. Direct partim runs also retain the top-level `.par` and `.tim` files
+for provenance, without discovering or rewriting nested `INCLUDE` trees. The
+persisted `resolved_config.toml` uses Feather input with a path relative to the
+output directory, preserves `ignore_first_days`, and sets `output.directory =
+"."`. Replay therefore reads the saved timing products without invoking a timing
+engine. Synthetic runs assembled from in-memory `SpinPulsar` do not create
+`inputs/`.
 
 An output directory is a trusted single-run workspace: the user must not point
 unrelated runs or concurrent writers at the same directory. The runtime does
@@ -206,7 +257,8 @@ this.
   whitening.
 - `psrspin.statespace`: the stable facade for the complete state-space
   formulation, including its physical models and filtering operations.
-- `psrspin.observations`: canonical timing data, one-shot PINT preprocessing,
+- `psrspin.observations`: canonical timing data, Enterprise PINT/Tempo2 preprocessing
+  and Feather persistence,
   pinned-Discovery measurement noise and marginalized design construction, and
   timing-block observation geometry.
 - `psrspin.inference`: NUTS and native JAXNS execution, weighted-result loading,

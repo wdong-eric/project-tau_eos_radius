@@ -26,8 +26,10 @@ import numpy as np
 from jaxns.model import Model as JaxnsModel
 
 from psrspin.config import (
+    FeatherConfig,
     JaxnsSamplerConfig,
     NUTSSamplerConfig,
+    PartimInputConfig,
     RunConfig,
     load_run_config,
     resolved_config_toml,
@@ -43,7 +45,6 @@ from psrspin.observations import (
     SECONDS_PER_DAY,
     SpinPulsar,
     build_timing_observation_model,
-    load_spin_pulsar_from_pint,
 )
 from psrspin.observations.design import build_discovery_linear_model
 from psrspin.parameters import ParameterRegistry
@@ -87,11 +88,12 @@ class RuntimeComponents:
 
 
 def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
-    """Load owned timing products from the configured PINT input.
+    """Load owned timing products from par/tim or prepared Feather input.
 
-    The PINT input performs one timing evaluation and converts its products at
-    the adapter boundary; no live PINT objects are returned to the sampler
-    runtime.  Configurations without an input are reserved for callers that
+    Par/tim input exports through Enterprise using the selected PINT or Tempo2
+    engine, then loads the resulting Feather file. Prepared input reads that
+    file directly. Neither path returns live timing-engine objects to the
+    sampler. Configurations without an input are reserved for callers that
     supply an in-memory pulsar directly to :func:`assemble_runtime`.
 
     Schematic example
@@ -113,11 +115,19 @@ def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
             "config.input is required to load a prepared pulsar; "
             "use assemble_runtime(config, spin_pulsar) for an in-memory pulsar"
         )
-    return load_spin_pulsar_from_pint(
-        source.parfile,
-        source.timfile,
-        allow_reduced_precision=source.allow_reduced_precision,
-    )
+    match source:
+        case PartimInputConfig():
+            return SpinPulsar.from_partim(
+                source.parfile,
+                source.timfile,
+                timing_engine=source.timing_engine,
+                feather_path=source.feather_path,
+                allow_reduced_precision=source.allow_reduced_precision,
+            )
+        case FeatherConfig():
+            return SpinPulsar.from_feather(source.path)
+        case _:
+            assert_never(source)
 
 
 def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeComponents:
@@ -135,7 +145,7 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
 
     Schematic example
     -----------------
-    Reusing an already loaded or simulated pulsar avoids repeating PINT:
+    Reusing an already loaded or simulated pulsar avoids repeating preprocessing:
 
     .. code-block:: python
 
@@ -230,17 +240,17 @@ def _subset_spin_pulsar(source: SpinPulsar, rows: np.ndarray) -> SpinPulsar:
 
 
 def build_runtime(config: RunConfig) -> RuntimeComponents:
-    """Load a PINT pulsar and apply its configured early-data cut once.
+    """Load a prepared pulsar and apply its configured early-data cut once.
 
-    ``config.input`` must declare a PINT input. The full dataset is loaded and
-    assembled first. A positive ``ignore_first_days`` retains only complete
+    ``config.input`` must declare par/tim or Feather input. The full dataset is
+    loaded and assembled first. A positive ``ignore_first_days`` retains only complete
     measurement blocks whose physical row times all reach the cutoff, measured
     in elapsed days from the first observation. Both relative clocks are
     rebased by the first retained physical row time, and the configured
     initial-state prior starts afresh on the retained measurement epochs.
 
     The GP is rebuilt on the retained TOAs, so its Fourier frequencies and
-    coefficient covariance use the retained observation span. PINT timing
+    coefficient covariance use the retained observation span. Prepared timing
     products are sliced without a refit. A zero cutoff returns the full runtime.
     Call :func:`assemble_runtime` directly for an existing in-memory pulsar;
     that function assembles the supplied data without applying this cutoff.
@@ -253,7 +263,8 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
         type(runtime).__name__
         # 'RuntimeComponents'
 
-    Sampling and artifact persistence remain downstream operations.
+    Par/tim input writes its configured Feather file during loading. Sampling
+    and run-directory snapshots remain downstream operations.
     """
     full_runtime = assemble_runtime(config, load_spin_pulsar(config))
     if config.input is None or config.input.ignore_first_days == 0.0:
@@ -355,9 +366,10 @@ def run_configured_runtime(
 ) -> az.InferenceData:
     """Run the selected backend in one trusted output directory.
 
-    On the first run, the configured top-level PINT files and an output-local
-    resolved configuration are saved. The directory is thereafter treated as
-    belonging to that run: NUTS refuses to overwrite ``samples.nc``, while
+    On the first observational run, the full prepared Feather file and an
+    output-local Feather configuration are saved. Direct par/tim input also
+    retains the top-level source files for provenance. The directory is thereafter
+    treated as belonging to that run: NUTS refuses to overwrite ``samples.nc``, while
     JAXNS reuses existing weighted results or resumes its native checkpoint.
     JAXNS verifies checkpoint schema and integrity; the caller owns model and
     sampler compatibility when reusing a directory.
@@ -430,6 +442,7 @@ def run_configured_runtime(
         raise FileExistsError("NUTS samples already exist for this run")
 
     resolved_config_path = output / "resolved_config.toml"
+    source = runtime.config.input
     if resolved_config_path.exists():
         logger.info(
             "resolved config already exists at %s; reusing it for this run",
@@ -439,11 +452,7 @@ def run_configured_runtime(
         previous_skipdays = (
             previous.input.ignore_first_days if previous.input is not None else 0.0
         )
-        requested_skipdays = (
-            runtime.config.input.ignore_first_days
-            if runtime.config.input is not None
-            else 0.0
-        )
+        requested_skipdays = source.ignore_first_days if source is not None else 0.0
         if previous_skipdays != requested_skipdays:
             raise RuntimeError(
                 f"resolved config has ignore_first_days={previous_skipdays}, different from requested ignore_first_days={requested_skipdays}"
@@ -453,22 +462,36 @@ def run_configured_runtime(
             update={"directory": Path(".")}
         )
         artifact_config = runtime.config.model_copy(update={"output": artifact_output})
-        source = runtime.config.input
+
         if source is not None:
             input_directory = output / "inputs"
             input_directory.mkdir(parents=True, exist_ok=True)
-            parfile = Path("inputs") / source.parfile.name
-            timfile = Path("inputs") / source.timfile.name
-            with atomic_destination(output / parfile) as temporary:
-                shutil.copyfile(source.parfile, temporary)
-            with atomic_destination(output / timfile) as temporary:
-                shutil.copyfile(source.timfile, temporary)
-            artifact_input = source.model_copy(
-                update={"parfile": parfile, "timfile": timfile}
+            match source.kind:
+                case "partim":
+                    parfile = Path("inputs") / source.parfile.name
+                    timfile = Path("inputs") / source.timfile.name
+                    with atomic_destination(output / parfile) as tmp:
+                        shutil.copyfile(source.parfile, tmp)
+                    with atomic_destination(output / timfile) as tmp:
+                        shutil.copyfile(source.timfile, tmp)
+                    source_feather = source.feather_path
+                case "feather":
+                    source_feather = source.path
+                case _:
+                    assert_never(source.kind)
+
+            featherfile = Path("inputs") / source_feather.name
+            with atomic_destination(output / featherfile) as tmp:
+                shutil.copyfile(source_feather, tmp)
+            artifact_input = FeatherConfig(
+                kind="feather",
+                path=featherfile,
+                ignore_first_days=source.ignore_first_days,
             )
             artifact_config = artifact_config.model_copy(
                 update={"input": artifact_input}
             )
+
         logger.info("writing resolved config to %s", resolved_config_path)
         with atomic_destination(resolved_config_path) as temporary:
             temporary.write_text(

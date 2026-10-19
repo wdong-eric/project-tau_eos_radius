@@ -110,7 +110,7 @@ def test_injected_total_support_uses_conditional_bound(
 ):
     config = RunConfig.model_validate(
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "measurement": {
                 "selection_flag": "be",
                 "equad_convention": "t2equad",

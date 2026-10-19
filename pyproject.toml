@@ -1,7 +1,7 @@
 [project]
 name = "psrspin"
 version = "0.0.0-dev"
-description = "State-space Pulsar INference (SPIN) with PINT and Discovery"
+description = "State-space Pulsar INference (SPIN) with Enterprise, PINT/Tempo2, and Discovery"
 authors = [
     {name = "Wenhao Dong",email = "wddong@student.unimelb.edu.au"}
 ]

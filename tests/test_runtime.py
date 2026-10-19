@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import RunConfig, load_run_config, resolved_config_toml
+from psrspin.config import FeatherConfig, RunConfig, load_run_config, resolved_config_toml
 from psrspin.observations import SpinPulsar
 from psrspin.parameters import UniformParameterSpec
 from psrspin.runtime import (
@@ -29,7 +29,7 @@ def _parameter(kind="fixed", **values):
     return {"kind": kind, **values}
 
 
-def _config(**overrides):
+def _config(*, feather_path=None, **overrides):
     parameters = {
         "tau": _parameter("log_uniform", low=1.0e3, high=1.0e7),
         "lag": _parameter(value=0.0),
@@ -44,12 +44,18 @@ def _config(**overrides):
         "J1234+5678_dmGP_log10_A": _parameter(value=-14.0),
     }
     payload = {
-        "schema_version": 2,
-        "input": {
-            "parfile": PINT_DATA / "binary_bt.par",
-            "timfile": PINT_DATA / "binary_bt.tim",
-            "allow_reduced_precision": True,
-        },
+        "schema_version": 3,
+        "input": (
+            {
+                "kind": "partim",
+                "timing_engine": "pint",
+                "parfile": PINT_DATA / "binary_bt.par",
+                "timfile": PINT_DATA / "binary_bt.tim",
+                "feather_path": feather_path,
+                "allow_reduced_precision": True,
+            }
+            if feather_path is not None else None
+        ),
         "measurement": {
             "selection_flag": "be",
             "equad_convention": "t2equad",
@@ -89,8 +95,53 @@ def _config(**overrides):
 
 
 @pytest.fixture(scope="module")
-def runtime():
-    return build_runtime(_config())
+def runtime(tmp_path_factory):
+    return build_runtime(
+        _config(feather_path=tmp_path_factory.mktemp("runtime") / "binary_bt.feather")
+    )
+
+
+@pytest.mark.parametrize("engine", ["pint", "tempo2"])
+def test_partim_loading_forwards_the_selected_engine(
+    runtime, monkeypatch, tmp_path, engine
+):
+    config = _config(feather_path=tmp_path / "selected.feather")
+    config = config.model_copy(
+        update={"input": config.input.model_copy(update={"timing_engine": engine})}
+    )
+    calls = []
+
+    def prepare(parfile, timfile, **kwargs):
+        calls.append((parfile, timfile, kwargs))
+        return runtime.spin_pulsar
+
+    monkeypatch.setattr(SpinPulsar, "from_partim", prepare)
+    assert load_spin_pulsar(config) is runtime.spin_pulsar
+    assert calls == [
+        (
+            config.input.parfile,
+            config.input.timfile,
+            {
+                "timing_engine": engine,
+                "feather_path": tmp_path / "selected.feather",
+                "allow_reduced_precision": True,
+            },
+        )
+    ]
+
+
+def test_feather_loading_does_not_preprocess(runtime, monkeypatch):
+    config = _config(
+        input=FeatherConfig(kind="feather", path=runtime.config.input.feather_path)
+    )
+
+    def unexpected_preprocessing(*args, **kwargs):
+        pytest.fail("Feather input must not preprocess par/tim files")
+
+    monkeypatch.setattr(SpinPulsar, "from_partim", unexpected_preprocessing)
+    restored = load_spin_pulsar(config)
+    np.testing.assert_array_equal(restored.state_time_s, runtime.spin_pulsar.state_time_s)
+    np.testing.assert_array_equal(restored.pulsar.Mmat, runtime.spin_pulsar.pulsar.Mmat)
 
 
 @pytest.fixture(scope="module")
@@ -120,8 +171,8 @@ def time_cut_runtime():
 
 
 @pytest.fixture
-def time_cut_config():
-    payload = _config().model_dump()
+def time_cut_config(tmp_path):
+    payload = _config(feather_path=tmp_path / "binary_bt.feather").model_dump()
     payload["physical"]["initial_delta_lag"] = "scaled_stationary_marginalized"
     payload["parameters"].pop("delta_lag_0")
     payload["parameters"]["initial_lag_variance_multiplier"] = _parameter(value=100.0)
@@ -636,7 +687,7 @@ def test_inputless_config_assembles_an_explicit_in_memory_dataset(runtime):
 
 
 @pytest.mark.parametrize("loader", (load_spin_pulsar, build_runtime))
-def test_loading_or_building_runtime_requires_a_pint_input(loader):
+def test_loading_or_building_runtime_requires_configured_input(loader):
     with pytest.raises(ValueError, match=r"config\.input.*assemble_runtime"):
         loader(_config(input=None))
 
@@ -749,16 +800,16 @@ def test_runtime_rejects_negative_initial_lag_variance_support(runtime, specific
         assemble_runtime(config, runtime.spin_pulsar)
 
 
-def test_runtime_reports_exact_missing_configuration_parameter():
-    config = _config()
+def test_runtime_reports_exact_missing_configuration_parameter(tmp_path):
+    config = _config(feather_path=tmp_path / "binary_bt.feather")
     parameters = dict(config.parameters)
     parameters.pop("delta_lag_0")
     with pytest.raises(ValueError, match="missing=.*delta_lag_0"):
         build_runtime(config.model_copy(update={"parameters": parameters}))
 
 
-def test_runtime_rejects_sampling_the_unidentifiable_equilibrium_lag():
-    config = _config()
+def test_runtime_rejects_sampling_the_unidentifiable_equilibrium_lag(tmp_path):
+    config = _config(feather_path=tmp_path / "binary_bt.feather")
     parameters = dict(config.parameters)
     parameters["lag"] = UniformParameterSpec(low=-1.0e-3, high=1.0e-3)
 
@@ -812,6 +863,7 @@ def test_multichain_runtime_uses_chain_specific_default_initialization(
 
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fake_nuts)
     config = _config(
+        feather_path=tmp_path / "binary_bt.feather",
         output={"directory": tmp_path / "multichain"},
         sampler={
             "backend": "nuts",
@@ -832,11 +884,27 @@ def test_multichain_runtime_uses_chain_specific_default_initialization(
     assert calls["checkpoint_every"] == config.sampler.checkpoint_every
 
 
-def test_nuts_runtime_persists_resolved_config_and_outputs(
-    monkeypatch, tmp_path, caplog
+@pytest.mark.parametrize("input_kind", ["partim", "feather"])
+@pytest.mark.parametrize("ignore_first_days", [0.0, 0.05])
+def test_nuts_runtime_persists_full_feather_and_replays_cut_once(
+    monkeypatch, tmp_path, caplog, input_kind, ignore_first_days
 ):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", _fake_nuts)
-    runtime = build_runtime(_config(output={"directory": tmp_path / "run"}))
+    monkeypatch.chdir(tmp_path)
+    config = _config(
+        feather_path=tmp_path / "binary_bt.feather",
+        output={"directory": tmp_path / "run"},
+    )
+    if input_kind == "feather":
+        load_spin_pulsar(config)
+        source = FeatherConfig(kind="feather", path=config.input.feather_path)
+    else:
+        source = config.input
+    config = config.model_copy(
+        update={"input": source.model_copy(update={"ignore_first_days": ignore_first_days})}
+    )
+    runtime = build_runtime(config)
+    source_bytes = (tmp_path / "binary_bt.feather").read_bytes()
 
     with caplog.at_level("INFO", logger="psrspin.runtime"):
         idata = run_configured_runtime(runtime, progress_bar=False)
@@ -848,10 +916,10 @@ def test_nuts_runtime_persists_resolved_config_and_outputs(
         "sampler_diagnostics.json",
         "samples.nc",
     }
-    assert set(path.name for path in (output / "inputs").iterdir()) == {
-        "binary_bt.par",
-        "binary_bt.tim",
-    }
+    expected_inputs = {"binary_bt.feather"}
+    if input_kind == "partim":
+        expected_inputs.update({"binary_bt.par", "binary_bt.tim"})
+    assert set(path.name for path in (output / "inputs").iterdir()) == expected_inputs
     assert "Discovery revision=e981c0c607f6d8563e8801f3ccf83cb14e557d12" in (
         caplog.text
     )
@@ -859,23 +927,43 @@ def test_nuts_runtime_persists_resolved_config_and_outputs(
     assert "measurement blocks=" in caplog.text
     assert "maximum block spans:" in caplog.text
     persisted_config = tomllib.loads((output / "resolved_config.toml").read_text())
-    assert persisted_config["input"]["parfile"] == "inputs/binary_bt.par"
-    assert persisted_config["input"]["timfile"] == "inputs/binary_bt.tim"
+    assert persisted_config["schema_version"] == 3
+    assert persisted_config["input"] == {
+        "kind": "feather",
+        "path": "inputs/binary_bt.feather",
+        "ignore_first_days": ignore_first_days,
+    }
     assert persisted_config["output"]["directory"] == "."
 
     replay_config = load_run_config(output / "resolved_config.toml")
-    assert replay_config.input.parfile == (output / "inputs/binary_bt.par").resolve()
-    assert replay_config.input.timfile == (output / "inputs/binary_bt.tim").resolve()
+    assert isinstance(replay_config.input, FeatherConfig)
+    assert replay_config.input.path == (output / "inputs/binary_bt.feather").resolve()
     assert replay_config.output.directory == output.resolve()
     assert replay_config.model_dump(exclude={"input", "output"}) == (
         runtime.config.model_dump(exclude={"input", "output"})
     )
-    assert (output / "inputs/binary_bt.par").read_bytes() == (
-        runtime.config.input.parfile.read_bytes()
+    assert replay_config.input.path.read_bytes() == source_bytes
+    if input_kind == "partim":
+        for suffix in ("par", "tim"):
+            assert (output / f"inputs/binary_bt.{suffix}").read_bytes() == (
+                PINT_DATA / f"binary_bt.{suffix}"
+            ).read_bytes()
+
+    def unexpected_preprocessing(*args, **kwargs):
+        pytest.fail("Saved Feather replay must not invoke a timing engine")
+
+    monkeypatch.setattr(SpinPulsar, "from_partim", unexpected_preprocessing)
+    replay = build_runtime(replay_config)
+    assert SpinPulsar.from_feather(replay_config.input.path).n_rows == 3
+    assert replay.spin_pulsar.n_rows == (3 if ignore_first_days == 0.0 else 2)
+    np.testing.assert_array_equal(
+        replay.spin_pulsar.state_time_s, runtime.spin_pulsar.state_time_s
     )
-    assert (output / "inputs/binary_bt.tim").read_bytes() == (
-        runtime.config.input.timfile.read_bytes()
-    )
+    for name in ("toas", "residuals", "toaerrs", "freqs", "Mmat"):
+        np.testing.assert_array_equal(
+            getattr(replay.spin_pulsar.pulsar, name),
+            getattr(runtime.spin_pulsar.pulsar, name),
+        )
     assert not any(name.startswith("psrspin_") for name in idata.attrs)
     reloaded = az.from_netcdf(output / "samples.nc")
     assert not any(name.startswith("psrspin_") for name in reloaded.attrs)
@@ -890,7 +978,7 @@ def test_nuts_runtime_persists_resolved_config_and_outputs(
         run_configured_runtime(runtime, progress_bar=False)
 
 
-def test_inputless_runtime_has_no_pint_input_snapshot(monkeypatch, tmp_path, runtime):
+def test_inputless_runtime_has_no_input_snapshot(monkeypatch, tmp_path, runtime):
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", _fake_nuts)
     config = _config(input=None, output={"directory": tmp_path / "synthetic"})
 
@@ -926,12 +1014,14 @@ def test_runtime_enforces_the_pinned_discovery_revision(monkeypatch, tmp_path, r
     assert list(output.iterdir()) == []
 
 
-def test_runtime_trusts_configured_pint_files_when_snapshotting(monkeypatch, tmp_path):
+def test_runtime_trusts_configured_partim_files_when_snapshotting(monkeypatch, tmp_path):
     parfile = tmp_path / "source.par"
     timfile = tmp_path / "source.tim"
     parfile.write_bytes((PINT_DATA / "binary_bt.par").read_bytes())
     timfile.write_bytes((PINT_DATA / "binary_bt.tim").read_bytes())
-    source = _config().input.model_copy(update={"parfile": parfile, "timfile": timfile})
+    source = _config(feather_path=tmp_path / "binary_bt.feather").input.model_copy(
+        update={"parfile": parfile, "timfile": timfile}
+    )
     output = tmp_path / "changed-source"
     runtime = build_runtime(_config(input=source, output={"directory": output}))
     timfile.write_bytes(timfile.read_bytes() + b"\n")
@@ -944,6 +1034,7 @@ def test_runtime_trusts_configured_pint_files_when_snapshotting(monkeypatch, tmp
 
 def _jaxns_config(output):
     return _config(
+        feather_path=output.parent / "binary_bt.feather",
         output={"directory": output},
         sampler={
             "backend": "jaxns",
@@ -983,14 +1074,11 @@ def _fake_jaxns(model, posterior_samples, **kwargs):
     return idata
 
 
-@pytest.mark.parametrize("saved_days", [0.0, 1.0])
+@pytest.mark.parametrize("saved_days", [0.0, 0.05])
 def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
-    monkeypatch, tmp_path, time_cut_runtime, saved_days
+    monkeypatch, tmp_path, saved_days
 ):
     output = tmp_path / "time-cut-resume"
-    monkeypatch.setattr(
-        "psrspin.runtime.load_spin_pulsar", lambda config: time_cut_runtime.spin_pulsar
-    )
     calls = []
 
     def fake_jaxns(model, posterior_samples, **kwargs):
@@ -1006,7 +1094,7 @@ def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
     saved_path = output / "resolved_config.toml"
     assert load_run_config(saved_path).input.ignore_first_days == saved_days
     if saved_days == 0.0:
-        # Configurations saved before this option existed mean an uncut dataset.
+        # Omitting the cutoff means an uncut dataset.
         saved_path.write_text(
             saved_path.read_text().replace("ignore_first_days = 0.0\n", "")
         )
@@ -1028,10 +1116,10 @@ def test_time_cut_is_saved_and_matching_nested_runs_can_resume(
             for path in output.rglob("*")
             if path.is_file()
         }
-        payload["input"]["ignore_first_days"] = 1.0
+        payload["input"]["ignore_first_days"] = 0.025
         changed = build_runtime(RunConfig.model_validate(payload))
         with pytest.raises(
-            RuntimeError, match=r"ignore_first_days=0\.0.*ignore_first_days=1\.0"
+            RuntimeError, match=r"ignore_first_days=0\.0.*ignore_first_days=0\.025"
         ):
             run_configured_runtime(changed, progress_bar=False)
         assert len(calls) == 2
@@ -1049,7 +1137,7 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
     output = tmp_path / backend
     output.mkdir()
     source = (
-        _config(output={"directory": output})
+        _config(feather_path=tmp_path / "binary_bt.feather", output={"directory": output})
         if backend == "nuts"
         else _jaxns_config(output)
     )
@@ -1166,12 +1254,12 @@ def test_jaxns_warns_and_persists_evidence_with_improper_flat_components(
     assert (output / "ns_results.pkl").read_text() == "raw"
 
 
-def test_existing_pint_snapshot_is_trusted_not_overwritten(monkeypatch, tmp_path):
+def test_existing_feather_snapshot_is_trusted_not_overwritten(monkeypatch, tmp_path):
     monkeypatch.setattr("psrspin.runtime.run_jaxns_model", _fake_jaxns)
     output = tmp_path / "snapshot-reuse"
     runtime = build_runtime(_jaxns_config(output))
     run_configured_runtime(runtime, progress_bar=False)
-    snapshot = output / "inputs/binary_bt.tim"
+    snapshot = output / "inputs/binary_bt.feather"
     snapshot.write_bytes(b"locally changed\n")
 
     run_configured_runtime(runtime, progress_bar=False)
@@ -1186,7 +1274,9 @@ def test_sampling_failure_leaves_only_first_run_inputs(monkeypatch, tmp_path):
         raise RuntimeError("sampler failed")
 
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fail_nuts)
-    runtime = build_runtime(_config(output={"directory": output}))
+    runtime = build_runtime(
+        _config(feather_path=tmp_path / "binary_bt.feather", output={"directory": output})
+    )
 
     with pytest.raises(RuntimeError, match="sampler failed"):
         run_configured_runtime(runtime, progress_bar=False)

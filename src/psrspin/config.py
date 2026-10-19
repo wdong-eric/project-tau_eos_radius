@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, assert_never
 
 import numpy as np
 import tomlkit
@@ -32,15 +32,31 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
-class PintInputConfig(_StrictModel):
+class PartimInputConfig(_StrictModel):
+    kind: Literal["partim"]
     parfile: Path
     timfile: Path
+    timing_engine: Literal["tempo2", "pint"]
+    feather_path: Path
     allow_reduced_precision: StrictBool = False
     ignore_first_days: StrictFloat = Field(
         default=0.0,
         ge=0.0,
         description="ignore TOAs within this many days of the first TOA",
     )
+
+
+class FeatherConfig(_StrictModel):
+    kind: Literal["feather"]
+    path: Path
+    ignore_first_days: StrictFloat = Field(
+        default=0.0,
+        ge=0.0,
+        description="ignore TOAs within this many days of the first TOA",
+    )
+
+
+InputConfig = Annotated[PartimInputConfig | FeatherConfig, Field(discriminator="kind")]
 
 
 class TwoComponentPhysicalConfig(_StrictModel):
@@ -261,8 +277,8 @@ class OutputConfig(_StrictModel):
 
 
 class RunConfig(_StrictModel):
-    schema_version: Literal[2]
-    input: PintInputConfig | None = None
+    schema_version: Literal[3]
+    input: InputConfig | None = None
     measurement: MeasurementConfig
     physical: PhysicalConfig
     linear_components: LinearComponentsConfig
@@ -274,7 +290,7 @@ class RunConfig(_StrictModel):
     @classmethod
     def validate_schema_version_type(cls, value):
         if type(value) is not int:
-            raise ValueError("schema_version must be the integer 2")
+            raise ValueError("schema_version must be the integer 3")
         return value
 
     @field_validator("parameters")
@@ -336,18 +352,28 @@ def load_run_config(path: str | Path) -> RunConfig:
     with source.open("rb") as stream:
         config = RunConfig.model_validate(tomllib.load(stream))
     base = source.parent
-    if config.input is not None:
-        input_config = config.input.model_copy(
-            update={
-                "parfile": _resolved(config.input.parfile, base),
-                "timfile": _resolved(config.input.timfile, base),
-            }
-        )
-    else:
-        input_config = None
+
+    input_config: InputConfig | None
+    match config.input:
+        case PartimInputConfig() as ptcfg:
+            input_config = ptcfg.model_copy(
+                update={
+                    "parfile": _resolved(ptcfg.parfile, base),
+                    "timfile": _resolved(ptcfg.timfile, base),
+                    "feather_path": _resolved(ptcfg.feather_path, base),
+                }
+            )
+        case FeatherConfig() as fcfg:
+            input_config = fcfg.model_copy(update={"path": _resolved(fcfg.path, base)})
+        case None:
+            input_config = None
+        case _:
+            assert_never(config.input)
+
     output = config.output.model_copy(
         update={"directory": _resolved(config.output.directory, base)}
     )
+
     return config.model_copy(update={"input": input_config, "output": output})
 
 
@@ -357,14 +383,16 @@ def resolved_config_toml(config: RunConfig) -> str:
 
 
 __all__ = [
+    "FeatherConfig",
+    "InputConfig",
     "JaxnsSamplerConfig",
     "LinearComponentsConfig",
     "MeasurementConfig",
     "NUTSSamplerConfig",
     "OneComponentPhysicalConfig",
     "OutputConfig",
+    "PartimInputConfig",
     "PhysicalConfig",
-    "PintInputConfig",
     "RunConfig",
     "TimingPriorConfig",
     "TwoComponentPhysicalConfig",

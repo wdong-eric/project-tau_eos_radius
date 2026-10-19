@@ -2,7 +2,9 @@ import pytest
 from pydantic import ValidationError
 
 from psrspin.config import (
+    FeatherConfig,
     MeasurementConfig,
+    PartimInputConfig,
     RunConfig,
     load_run_config,
     resolved_config_toml,
@@ -16,11 +18,14 @@ from psrspin.parameters import (
 
 def _toml(*, parameter='"J1234+5678_A_efac"'):
     return f"""
-schema_version = 2
+schema_version = 3
 
 [input]
+kind = "partim"
+timing_engine = "pint"
 parfile = "data/source.par"
 timfile = "data/source.tim"
+feather_path = "prepared/source.feather"
 allow_reduced_precision = true
 
 [measurement]
@@ -81,7 +86,7 @@ directory = "results/run-a"
 
 
 @pytest.mark.parametrize("equad_convention", ["t2equad", "tnequad"])
-def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
+def test_toml_v3_preserves_exact_names_and_resolves_relative_paths(
     tmp_path, equad_convention
 ):
     path = tmp_path / "config.toml"
@@ -94,7 +99,10 @@ def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
 
     config = load_run_config(path)
 
+    assert isinstance(config.input, PartimInputConfig)
     assert config.input.parfile == (tmp_path / "data/source.par").resolve()
+    assert config.input.timfile == (tmp_path / "data/source.tim").resolve()
+    assert config.input.feather_path == (tmp_path / "prepared/source.feather").resolve()
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
     assert config.measurement.equad_convention == equad_convention
     assert "J1234+5678_A_efac" in config.measurement.parameters
@@ -166,7 +174,7 @@ def test_input_time_cut_requires_finite_nonnegative_days(tmp_path, value):
     with pytest.raises(ValidationError, match="ignore_first_days") as error:
         load_run_config(path)
 
-    assert error.value.errors()[0]["loc"] == ("input", "ignore_first_days")
+    assert error.value.errors()[0]["loc"] == ("input", "partim", "ignore_first_days")
 
 
 def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
@@ -222,7 +230,7 @@ def test_config_requires_raw_prior_kinds_and_serializes_constructor_defaults(
         if section == "parameters"
         else resolved["measurement"]["parameters"]
     )
-    assert resolved["schema_version"] == 2
+    assert resolved["schema_version"] == 3
     assert saved[name] == specification.model_dump()
     assert RunConfig.model_validate(resolved) == config
 
@@ -307,18 +315,55 @@ def test_measurement_expansion_rejects_incomplete_or_ambiguous_declarations(
     assert offending_key in str(error.value)
 
 
-def test_schema_rejects_removed_input_kind_selector():
+def test_feather_input_resolves_relative_path_and_round_trips(tmp_path):
     payload = __import__("tomllib").loads(_toml())
-    payload["input"] = {"kind": "feather", "path": "data/timing.feather"}
+    payload["input"] = {
+        "kind": "feather", "path": "data/timing.feather", "ignore_first_days": 12.5
+    }
+    path = tmp_path / "run.toml"
+    path.write_text(resolved_config_toml(RunConfig.model_validate(payload)))
 
-    with pytest.raises(ValidationError) as error:
+    config = load_run_config(path)
+
+    assert isinstance(config.input, FeatherConfig)
+    assert config.input.path == (tmp_path / "data/timing.feather").resolve()
+    assert config.input.ignore_first_days == 12.5
+    path.write_text(resolved_config_toml(config))
+    assert load_run_config(path) == config
+
+
+@pytest.mark.parametrize("engine", ["pint", "tempo2"])
+def test_partim_input_requires_an_explicit_timing_engine(engine):
+    payload = __import__("tomllib").loads(_toml())
+    payload["input"]["timing_engine"] = engine
+    assert RunConfig.model_validate(payload).input.timing_engine == engine
+    del payload["input"]["timing_engine"]
+    with pytest.raises(ValidationError, match="timing_engine"):
         RunConfig.model_validate(payload)
 
-    assert ("input", "kind") in {item["loc"] for item in error.value.errors()}
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"path": "timing.feather"},
+        {"kind": "unknown", "path": "timing.feather"},
+        {"kind": "feather", "path": "timing.feather", "parfile": "source.par"},
+        {"kind": "feather", "path": "timing.feather", "allow_reduced_precision": True},
+        {"kind": "feather", "path": "timing.feather", "ignore_first_days": -1.0},
+        {"kind": "partim", "parfile": "source.par", "timfile": "source.tim",
+         "timing_engine": "pint"},
+    ],
+)
+def test_input_union_rejects_missing_tags_and_incompatible_fields(source):
+    payload = __import__("tomllib").loads(_toml())
+    payload["input"] = source
+
+    with pytest.raises(ValidationError, match="input"):
+        RunConfig.model_validate(payload)
 
 
-@pytest.mark.parametrize("version", [1, 3, 2.0, "2", True, None])
-def test_run_schema_requires_integer_version_2(version):
+@pytest.mark.parametrize("version", [1, 2, 4, 3.0, "3", True, None])
+def test_run_schema_requires_integer_version_3(version):
     payload = __import__("tomllib").loads(_toml())
     payload["schema_version"] = version
 
@@ -513,7 +558,7 @@ def test_schema_rejects_removed_pint_overrides(name):
     payload["input"][name] = "obsolete"
     with pytest.raises(ValidationError) as error:
         RunConfig.model_validate(payload)
-    assert ("input", name) in {item["loc"] for item in error.value.errors()}
+    assert ("input", "partim", name) in {item["loc"] for item in error.value.errors()}
 
 
 @pytest.mark.parametrize("value", [None, "", " ", 4, True])

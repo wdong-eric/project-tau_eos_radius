@@ -1,6 +1,6 @@
 # psrspin
 
-State-space Pulsar INference (SPIN) with PINT and Discovery.
+State-space Pulsar INference (SPIN) with Enterprise, PINT/Tempo2, and Discovery.
 
 The canonical runtime exposes five top-level products: configuration, timing
 dataset, hybrid model, parameter registry, and NumPyro model. The hybrid model
@@ -11,6 +11,9 @@ Run the versioned command-line interface with `uv run psrspin --help`.
 
 Start with [configs/psrspin.example.toml](configs/psrspin.example.toml), replacing
 its input paths and pulsar-specific parameter names and timing covariance.
+Run configurations use schema v3 and accept direct par/tim or prepared Feather
+input. Use Feather for production on OzSTAR; see the
+[input and migration guide](src/psrspin/ARCHITECTURE.md#input-configuration-and-migration).
 
 ## [submit on OzSTAR](scripts/submit_ozstar.py)
 [Slurm options] psrspin run CONFIG.toml [PSRSPIN_ARGS...]
