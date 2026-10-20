@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from psrspin.config import MeasurementConfig
-from psrspin.observations import SpinPulsar, load_spin_pulsar_from_pint
+from psrspin.observations import SpinPulsar
 from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
 )
@@ -215,13 +215,14 @@ def test_spin_pulsar_rejects_translation_that_changes_epochs(
 
 
 @pytest.fixture(scope="module")
-def pint_spin_pulsar() -> SpinPulsar:
-    spin_pulsar = load_spin_pulsar_from_pint(
+def pint_spin_pulsar(tmp_path_factory) -> SpinPulsar:
+    return SpinPulsar.from_partim(
         PARFILE,
         TIMFILE,
+        timing_engine="pint",
+        feather_path=tmp_path_factory.mktemp("pint") / "pulsar.feather",
         allow_reduced_precision=True,
     )
-    return spin_pulsar
 
 
 def test_spin_pulsar_validation_is_eager_and_non_mutating():
@@ -319,11 +320,15 @@ def test_pint_adapter_builds_distinct_row_and_state_clocks(pint_spin_pulsar):
 
     # The BT binary delay makes the unaveraged SSB row clock visibly distinct
     # from the full-delay-corrected physical state clock.
+    # Enterprise rounds the absolute SSB clock before rebasing. Allow one
+    # float64-seconds spacing at this fixture's MJD in addition to the native
+    # reference tolerance; the emission clock is checked separately against PINT.
+    ssb_spacing_s = np.spacing(np.float64(58000.0 * 86400.0))
     np.testing.assert_allclose(
         spin_pulsar.pulsar.toas - spin_pulsar.state_time_s,
         [0.91088714, 0.97109381, 0.65704964],
         rtol=0.0,
-        atol=3.0e-7,
+        atol=3.0e-7 + ssb_spacing_s,
     )
     np.testing.assert_allclose(np.sum(spin_pulsar.pulsar.residuals), 0.0, atol=1.0e-12)
     assert spin_pulsar.pulsar.fitpars == ("A1",)
@@ -364,8 +369,12 @@ def test_pint_phase_gauge_preserves_residual_differences(tmp_path, pulse_number_
     weighted_mean_s = np.average(raw_s, weights=toas.get_errors().to_value(u.s) ** -2)
     assert abs(mean_s - weighted_mean_s) > 1.0e-5
 
-    spin_pulsar = load_spin_pulsar_from_pint(
-        par, tim, allow_reduced_precision=True
+    spin_pulsar = SpinPulsar.from_partim(
+        par,
+        tim,
+        timing_engine="pint",
+        feather_path=tmp_path / "pulsar.feather",
+        allow_reduced_precision=True,
     )
     # The deliberately unsorted fixture has this known state-time permutation.
     # Check its row identities before comparing the independently computed oracle.
@@ -403,8 +412,12 @@ def test_pint_adapter_preserves_all_resolved_flags_in_physical_row_order(
         "fake 1400.0 58000.100000000000 1.0 @ -be A -group G1 -tag KeepCase\n"
         "fake 1200.0 58000.200000000000 2.0 @ -be B -group G2\n"
     )
-    spin_pulsar = load_spin_pulsar_from_pint(
-        PARFILE, tim, allow_reduced_precision=True
+    spin_pulsar = SpinPulsar.from_partim(
+        PARFILE,
+        tim,
+        timing_engine="pint",
+        feather_path=tmp_path / "pulsar.feather",
+        allow_reduced_precision=True,
     )
 
     np.testing.assert_array_equal(spin_pulsar.pulsar.freqs, [1400.0, 1200.0, 1600.0])
@@ -432,8 +445,12 @@ def test_pint_adapter_leaves_selected_flag_coverage_to_measurement_view(tmp_path
     tim = tmp_path / "missing_backend.tim"
     tim.write_text(TIMFILE.read_text().replace(" -be B", ""))
 
-    spin_pulsar = load_spin_pulsar_from_pint(
-        PARFILE, tim, allow_reduced_precision=True
+    spin_pulsar = SpinPulsar.from_partim(
+        PARFILE,
+        tim,
+        timing_engine="pint",
+        feather_path=tmp_path / "pulsar.feather",
+        allow_reduced_precision=True,
     )
 
     np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A", None, "A"])
@@ -453,9 +470,11 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
     assert shifted_text != TIMFILE.read_text()
     shifted_tim.write_text(shifted_text)
 
-    shifted = load_spin_pulsar_from_pint(
+    shifted = SpinPulsar.from_partim(
         PARFILE,
         shifted_tim,
+        timing_engine="pint",
+        feather_path=tmp_path / "shifted.feather",
         allow_reduced_precision=True,
     )
     row = int(np.flatnonzero(pint_spin_pulsar.pulsar.flags["be"] == "B").item())
@@ -506,13 +525,15 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
     )
 
 
-def test_pint_adapter_rejects_unacknowledged_reduced_precision():
+def test_pint_adapter_rejects_unacknowledged_reduced_precision(tmp_path):
     if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
         pytest.skip("this platform provides extended-precision np.longdouble")
     with pytest.raises(RuntimeError, match="allow_reduced_precision=True"):
-        load_spin_pulsar_from_pint(
+        SpinPulsar.from_partim(
             PARFILE,
             TIMFILE,
+            timing_engine="pint",
+            feather_path=tmp_path / "pulsar.feather",
         )
 
 
@@ -557,9 +578,11 @@ def test_pint_adapter_rejects_overlapping_or_ambiguous_input_semantics(
     tim.write_text(tim_text)
 
     with pytest.raises(ValueError, match=message):
-        load_spin_pulsar_from_pint(
+        SpinPulsar.from_partim(
             par,
             tim,
+            timing_engine="pint",
+            feather_path=tmp_path / "pulsar.feather",
             allow_reduced_precision=True,
         )
 
@@ -571,8 +594,10 @@ def test_pint_adapter_rejects_legacy_tim_error_scaling(tmp_path):
     tim.write_text(TIMFILE.read_text().replace("FORMAT 1\n", "FORMAT 1\nEFAC 2.0\n"))
 
     with pytest.raises(ValueError, match=r"legacy \.tim EFAC/EQUAD commands"):
-        load_spin_pulsar_from_pint(
+        SpinPulsar.from_partim(
             par,
             tim,
+            timing_engine="pint",
+            feather_path=tmp_path / "pulsar.feather",
             allow_reduced_precision=True,
         )

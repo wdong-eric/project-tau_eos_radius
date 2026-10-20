@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from psrspin.observations.data import SpinPulsar
 from psrspin.observations.enterprise import export_pint_feather
 from psrspin.observations.feather import FeatherMetadata
-from psrspin.observations.pint import load_spin_pulsar_from_pint
 
 PINT_DATA = Path(__file__).parent / "data" / "pint"
 
@@ -69,6 +68,10 @@ def test_metadata_requires_supported_integer_version(metadata_payload, version):
 
 
 def test_pint_feather_round_trip(tmp_path):
+    import astropy.units as u
+    from pint.models import get_model_and_toas
+    from pint.residuals import Residuals
+
     parfile = PINT_DATA / "binary_bt.par"
     timfile = tmp_path / "flags.tim"
     # Keep the fixture's unsorted rows and zero proper motion. Missing flags
@@ -88,22 +91,39 @@ def test_pint_feather_round_trip(tmp_path):
         feather_path=output,
         allow_reduced_precision=True,
     )
-    direct = load_spin_pulsar_from_pint(
-        parfile, timfile, allow_reduced_precision=True
+    # Native PINT supplies the reference independently of the psrspin adapters.
+    model, toas = get_model_and_toas(
+        parfile, timfile, usepickle=False, planets=True
     )
+    order = [1, 2, 0]  # Known chronological order of the unsorted fixture.
+    emission_mjd = np.asarray(toas.table["tdbld"], dtype=np.longdouble) - (
+        model.delay(toas).to_value(u.day)
+    )
+    state_time_s = np.asarray(
+        (emission_mjd - emission_mjd.min()) * np.longdouble(86400.0),
+        dtype=np.float64,
+    )
+    residual_s = Residuals(
+        toas, model, subtract_mean=True, use_weighted_mean=False
+    ).calc_time_resids(calctype="modelF0").to_value(u.s)
+    design, labels, _ = model.designmatrix(toas, incfrozen=False, incoffset=True)
 
-    np.testing.assert_array_equal(restored.state_time_s, direct.state_time_s)
-    for name in ("residuals", "toaerrs", "Mmat"):
+    np.testing.assert_array_equal(restored.state_time_s, state_time_s[order])
+    np.testing.assert_array_equal(restored.pulsar.residuals, residual_s[order])
+    np.testing.assert_array_equal(
+        restored.pulsar.toaerrs, toas.get_errors().to_value(u.s)[order]
+    )
+    np.testing.assert_array_equal(
+        restored.pulsar.Mmat, design[order][:, [labels.index("A1")]]
+    )
+    assert restored.pulsar.fitpars == ("A1",)
+    assert restored.timing_design_units == ("1 / (Hz lsec)",)
+    assert restored.omega_ref_rad_s == 2.0 * np.pi * model.F0.quantity.to_value(u.Hz)
+    assert restored.pulsar.flags.keys() == set(toas.get_all_flags())
+    for name in toas.get_all_flags():
         np.testing.assert_array_equal(
-            getattr(restored.pulsar, name), getattr(direct.pulsar, name)
-        )
-    assert restored.pulsar.fitpars == direct.pulsar.fitpars == ("A1",)
-    assert restored.timing_design_units == direct.timing_design_units
-    assert restored.omega_ref_rad_s == direct.omega_ref_rad_s
-    assert restored.pulsar.flags.keys() == direct.pulsar.flags.keys()
-    for name in direct.pulsar.flags:
-        np.testing.assert_array_equal(
-            restored.pulsar.flags[name], direct.pulsar.flags[name]
+            restored.pulsar.flags[name],
+            np.asarray(toas.get_flag_value(name)[0], dtype=object)[order],
         )
     np.testing.assert_array_equal(
         restored.pulsar.flags["tag"], [None, "KeepCase", "None"]
