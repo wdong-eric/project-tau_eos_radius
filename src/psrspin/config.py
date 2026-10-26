@@ -163,11 +163,46 @@ class LinearComponentsConfig(_StrictModel):
     timing: TimingPriorConfig = Field(default_factory=FlatTimingConfig)
 
 
+class EcorrValueSelectionConfig(_StrictModel):
+    """Select rows matching one exact flag-value pair."""
+
+    kind: Literal["value"]
+    flag: StrictStr
+    value: StrictStr
+
+    @model_validator(mode="after")
+    def validate_flag_value(self):
+        if not self.flag.strip() or not self.value.strip():
+            raise ValueError(
+                "flag and value for EcorrValueSelectionConfig must be nonblank"
+            )
+        return self
+
+
+class EcorrAllValuesSelectionConfig(_StrictModel):
+    """Declare a separate ECORR component for each observed flag value."""
+
+    kind: Literal["all_values"]
+    flag: StrictStr
+
+    @model_validator(mode="after")
+    def validate_flag_value(self):
+        if not self.flag.strip():
+            raise ValueError("flag for EcorrAllValuesSelectionConfig must be nonblank")
+        return self
+
+
+EcorrSelectionConfig = Annotated[
+    EcorrValueSelectionConfig | EcorrAllValuesSelectionConfig,
+    Field(discriminator="kind"),
+]
+
+
 class MeasurementConfig(_StrictModel):
     """Configure measurement groups and the EQUAD variance convention.
 
     ``selection_flag`` names the exact row-aligned flag used for mutually
-    exclusive EFAC/EQUAD/ECORR groups. Within each group, EFAC is dimensionless,
+    exclusive EFAC/EQUAD groups. Within each group, EFAC is dimensionless,
     while the nominal TOA uncertainty ``sigma_TOA`` and EQUAD are in seconds.
     The diagonal variance, in seconds squared, follows ``equad_convention``:
 
@@ -179,9 +214,17 @@ class MeasurementConfig(_StrictModel):
         TOA uncertainty. Discovery uses the ``_log10_tnequad`` suffix.
 
     Both logarithmic parameters represent ``log10(EQUAD / 1 second)``.
-    ECORR remains a separate correlated term with singleton epochs retained;
-    it is not included in either diagonal formula. This configuration validates
-    the declarations; Discovery constructs the covariance terms downstream.
+    ``ecorr_selection`` independently declares ECORR components. A ``value``
+    entry selects one exact flag-value pair; an ``all_values`` entry requests
+    one independent component per observed value of its flag. Flag names and
+    values are preserved verbatim. The field is required; an empty sequence
+    explicitly declares no ECORR. Distinct selections may overlap in rows,
+    with their covariance contributions added. ECORR retains singleton epochs
+    and is not included in either diagonal formula above.
+
+    Parsing validates declaration structure. Checking flags against the data,
+    expanding ``all_values``, and rejecting duplicate concrete pairs belong
+    to the measurement adapter built during runtime assembly.
 
     ``parameters`` maps case-sensitive, whole-name glob patterns to validated
     prior or fixed-value declarations. Keys are preserved verbatim in resolved
@@ -190,15 +233,23 @@ class MeasurementConfig(_StrictModel):
     Examples
     --------
     >>> measurement = MeasurementConfig(
-    ...     selection_flag="group", equad_convention="tnequad"
+    ...     selection_flag="group", equad_convention="tnequad",
+    ...     ecorr_selection=(),
     ... )
     >>> measurement.equad_convention
     'tnequad'
+    >>> measurement = MeasurementConfig.model_validate({
+    ...     "selection_flag": "f", "equad_convention": "t2equad",
+    ...     "ecorr_selection": [{"kind": "all_values", "flag": "f"}],
+    ... })
+    >>> measurement.ecorr_selection[0].kind
+    'all_values'
     """
 
     equad_convention: Literal["t2equad", "tnequad"]
     selection_flag: StrictStr
     parameters: dict[StrictStr, ParameterSpec] = Field(default_factory=dict)
+    ecorr_selection: tuple[EcorrSelectionConfig, ...]
 
     @model_validator(mode="after")
     def validate_settings(self):
@@ -219,6 +270,7 @@ class MeasurementConfig(_StrictModel):
         --------
         >>> measurement = MeasurementConfig(
         ...     selection_flag="be", equad_convention="t2equad",
+        ...     ecorr_selection=(),
         ...     parameters={"*_efac": {"kind": "fixed", "value": 1.0}},
         ... )
         >>> specifications = measurement.parameter_specifications(

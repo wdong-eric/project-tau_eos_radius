@@ -6,7 +6,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    GaussianTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
@@ -64,7 +69,7 @@ def _measurement_parameters(observation_model):
             parameters[name] = -6.2
         elif name.endswith("_log10_ecorr"):
             parameters[name] = -6.4
-        else:  # pragma: no cover - fixed by the pinned Discovery factories
+        else:  # pragma: no cover - fixed by the measurement configuration
             raise AssertionError(name)
     return parameters
 
@@ -101,9 +106,14 @@ def _physical_parameters():
 def hybrid_case():
     spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -364,13 +374,24 @@ def _dense_value(hybrid_model, linear_model, parameters):
 def test_observation_facade_matches_low_level_composition():
     spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     measurement_adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     block_layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), measurement_adapter
@@ -403,9 +424,14 @@ def test_observation_facade_matches_low_level_composition():
 def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spindown):
     spin_pulsar = _spin_pulsar()
     measurement = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -580,9 +606,14 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing_design_units=(),
     )
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),

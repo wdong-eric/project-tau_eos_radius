@@ -63,11 +63,17 @@ CONFIG.toml + SpinPulsar
 - `psrspin.config.RunConfig`: strict schema v3 with unknown fields rejected;
   older run configurations require explicit migration.
   `measurement.selection_flag` selects the exact flag key used to group
-  measurement noise. `measurement.equad_convention` declares `t2equad`
+  EFAC/EQUAD noise. `measurement.equad_convention` declares `t2equad`
   (`EFAC^2 * (sigma_TOA^2 + EQUAD^2)`) or `tnequad`
   (`EFAC^2 * sigma_TOA^2 + EQUAD^2`). The runtime forwards this validated
-  configuration to Discovery's measurement factory. ECORR stays separate
-  with `enterprise=False` singleton supports. Timing settings come from the
+  configuration to Discovery's measurement factory with ECORR disabled.
+  Required `measurement.ecorr_selection` declarations select exact flag/value
+  pairs or all observed values of a flag, with a separate amplitude per pair.
+  An empty list disables ECORR. Enterprise builds epochs independently within
+  each selection using relative barycentric TOAs, a strict one-second window
+  anchored on the epoch's first TOA, and `nmin=1` to retain singletons.
+  Overlapping supports add covariance, and ECORR parameter names include both
+  flag and value: `{pulsar}_{flag}_{value}_log10_ecorr`. Timing settings come from the
   `.par` file and the selected engine's loading behavior through Enterprise.
   Measurement priors and fixed values live under `[measurement.parameters]` as
   case-sensitive full-name glob patterns. Runtime assembly requires exactly one

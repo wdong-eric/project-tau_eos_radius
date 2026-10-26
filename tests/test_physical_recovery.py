@@ -2,7 +2,11 @@ import arviz as az
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.inference import run_numpyro_model_nuts, summarize_nuts_diagnostics
 from psrspin.observations import SpinPulsar, build_timing_observation_model
@@ -70,9 +74,14 @@ def _spin_pulsar(residual_s: np.ndarray | None = None) -> SpinPulsar:
 
 def _hybrid_model(spin_pulsar):
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),

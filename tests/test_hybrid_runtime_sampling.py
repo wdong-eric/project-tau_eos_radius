@@ -4,7 +4,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, MeasurementConfig, NUTSSamplerConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    MeasurementConfig,
+    NUTSSamplerConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     load_nested_results,
@@ -73,9 +78,14 @@ def _spin_pulsar(residual_s=None) -> SpinPulsar:
 
 def _hybrid_model(spin_pulsar):
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -112,8 +122,8 @@ def sampler_case():
             truth[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             truth[name] = -8.0
-        else:  # pragma: no cover - pinned Discovery factory contract
-            raise AssertionError(f"unexpected Discovery measurement parameter {name!r}")
+        else:  # pragma: no cover - declared measurement parameter contract
+            raise AssertionError(f"unexpected measurement parameter {name!r}")
     simulated = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260815)
     hybrid_model, measurement_model = _hybrid_model(_spin_pulsar(simulated.residual_s))
 

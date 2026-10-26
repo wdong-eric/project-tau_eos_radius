@@ -25,15 +25,18 @@ ignore_first_days = 0.0
 # path = "prepared/source.feather"
 # ignore_first_days = 0.0
 
-# The selected flag defines EFAC/EQUAD/ECORR groups. Diagonal variance is
+# The selected flag defines EFAC/EQUAD groups. Diagonal variance is
 # t2equad: EFAC^2 * (sigma_TOA^2 + EQUAD^2)
 # tnequad: EFAC^2 * sigma_TOA^2 + EQUAD^2
 # sigma_TOA and EQUAD are in seconds; the corresponding parameter suffix is
-# _log10_t2equad or _log10_tnequad. ECORR remains separate, with singletons
-# retained. The runtime places both terms inside each KF measurement R_i.
+# _log10_t2equad or _log10_tnequad.
+# ECORR selections are declared independently; this example gives each
+# observed "be" value its own ECORR amplitude.
+# The runtime places both terms inside each KF measurement R_i.
 [measurement]
 selection_flag = "be"
 equad_convention = "t2equad"
+ecorr_selection = [{ kind = "all_values", flag = "be" }]
 
 # This example uses (delta_phi_c, delta_omega_c, a), where
 # a = x_s * (lag - delta_omega_c + delta_omega_s) and x_s = ratio / (1 + ratio).

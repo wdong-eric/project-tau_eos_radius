@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from psrspin.config import MeasurementConfig
+from psrspin.config import EcorrAllValuesSelectionConfig, MeasurementConfig
 from psrspin.observations import SpinPulsar
 from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
@@ -102,7 +102,7 @@ def test_spin_pulsar_measurement_view_preserves_covariance(
     discovery_pulsar, selection_flag
 ):
     # Each selection has one shared ECORR epoch and one singleton, but pairs
-    # different rows. Negative SSB times exercise the positive-clock translation.
+    # different rows. Negative SSB times remain on the original relative clock.
     original_toas = np.array([-2.0, -1.75, -1.5])
     state_time_s = np.array([0.0, 0.25, 0.5])
     flags = {
@@ -114,9 +114,8 @@ def test_spin_pulsar_measurement_view_preserves_covariance(
     discovery_pulsar.flags = flags
     wrapped = SpinPulsar(discovery_pulsar, state_time_s, 200.0)
     view = wrapped.to_discovery_measurement_view(selection_flag=selection_flag)
-    np.testing.assert_array_equal(view.toas, [2.0, 2.25, 2.5])
+    np.testing.assert_array_equal(view.toas, original_toas)
     assert view.toas.dtype == np.dtype(np.float64)
-    assert np.min(view.toas) == 2.0
     assert view.backend_flags is flags[selection_flag]
     np.testing.assert_array_equal(discovery_pulsar.toas, original_toas)
     np.testing.assert_array_equal(
@@ -127,9 +126,13 @@ def test_spin_pulsar_measurement_view_preserves_covariance(
     )
 
     adapter = build_discovery_measurement_adapter(
-        view,
+        wrapped,
         config=MeasurementConfig(
-            selection_flag=selection_flag, equad_convention="t2equad"
+            selection_flag=selection_flag,
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag=selection_flag),
+            ),
         ),
     )
     parameters = {
@@ -155,9 +158,8 @@ def test_spin_pulsar_measurement_view_preserves_covariance(
             discovery_pulsar.toaerrs[rows] ** 2
             + 10.0 ** (2 * parameters[prefix + "log10_t2equad"])
         )
-        expected[np.ix_(rows, rows)] += 10.0 ** (
-            2 * parameters[prefix + "log10_ecorr"]
-        )
+        ecorr_name = f"J1234+5678_{selection_flag}_{backend}_log10_ecorr"
+        expected[np.ix_(rows, rows)] += 10.0 ** (2 * parameters[ecorr_name])
     np.testing.assert_allclose(covariance, expected, rtol=1.0e-14, atol=0.0)
     paired_row = 2 if selection_flag == "be" else 1
     singleton_row = 1 if selection_flag == "be" else 2
@@ -185,32 +187,49 @@ def test_spin_pulsar_measurement_view_requires_complete_selection(
 
 
 @pytest.mark.parametrize(
-    ("toas", "backends", "message"),
+    ("toas", "backends", "expected_bins", "expected_supports"),
     [
         (
             np.array([0.0, np.nextafter(1.0, np.inf), 2.25]),
             np.array(["A", "A", "B"]),
-            "global epoch membership",
+            [0, 1, 2],
+            [[0], [1], [2]],
         ),
         (
             np.array([-0.125, 0.0, np.nextafter(1.0, np.inf)]),
             np.array(["B", "A", "A"]),
-            "a backend's ECORR epoch membership",
+            [0, 0, 1],
+            [[1], [2], [0]],
         ),
     ],
     ids=["global", "per-backend"],
 )
-def test_spin_pulsar_rejects_translation_that_changes_epochs(
-    discovery_pulsar, toas, backends, message
+def test_spin_pulsar_preserves_epochs_near_one_second_boundary(
+    discovery_pulsar, toas, backends, expected_bins, expected_supports
 ):
+    from discovery import signals
+
     # A float64 translation can round a separation just above one second down
-    # to exactly one second. Both global and selected-row partitions matter.
+    # to exactly one second. Passing through the relative clock preserves both
+    # the global physical grouping and the selected-row ECORR epochs.
     discovery_pulsar.toas = toas.copy()
     discovery_pulsar.flags = {"be": backends}
     wrapped = SpinPulsar(discovery_pulsar, np.array([0.0, 0.5, 1.0]), 200.0)
 
-    with pytest.raises(ValueError, match=message):
-        wrapped.to_discovery_measurement_view(selection_flag="be")
+    view = wrapped.to_discovery_measurement_view(selection_flag="be")
+    np.testing.assert_array_equal(view.toas, toas)
+    np.testing.assert_array_equal(signals.quantize(view.toas), expected_bins)
+    adapter = build_discovery_measurement_adapter(
+        wrapped,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
+    )
+    assert [rows.tolist() for rows in adapter.ecorr_support_rows] == expected_supports
     np.testing.assert_array_equal(discovery_pulsar.toas, toas)
 
 
@@ -494,8 +513,14 @@ def test_pint_residual_and_physical_observation_row_share_the_phase_sign(
     )
 
     measurement = build_discovery_measurement_adapter(
-        shifted.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        shifted,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     measurement_parameters = {
         name: 1.0 if name.endswith("_efac") else -20.0

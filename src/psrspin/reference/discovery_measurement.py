@@ -38,11 +38,12 @@ def materialize_flat_covariance_oracle(
     Examples
     --------
     >>> adapter = DiscoveryMeasurementAdapter(
-    ...     parameter_names=(),
+    ...     parameter_names=("J1234+5678_be_A_log10_ecorr",),
     ...     discovery_quantization_toa_s=np.array([2.0, 2.2]),
     ...     ecorr_support_rows=(np.array([0, 1]),),
     ...     _measurement_noise=None,
-    ...     _ecorr_prior=None,
+    ...     ecorr_parameter_names=("J1234+5678_be_A_log10_ecorr",),
+    ...     ecorr_selection_index_by_support=np.array([0], dtype=np.int64),
     ... )
     >>> evaluation = DiscoveryMeasurementEvaluation(
     ...     np.array([1.0, 4.0]), np.array([0.25])

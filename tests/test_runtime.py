@@ -58,6 +58,7 @@ def _config(*, feather_path=None, **overrides):
         ),
         "measurement": {
             "selection_flag": "be",
+            "ecorr_selection": [{"kind": "all_values", "flag": "be"}],
             "equad_convention": "t2equad",
             "parameters": {
                 "*_efac": _parameter(value=1.0),
@@ -116,7 +117,7 @@ def test_partim_loading_forwards_the_selected_engine(
         return runtime.spin_pulsar
 
     monkeypatch.setattr(SpinPulsar, "from_partim", prepare)
-    assert load_spin_pulsar(config) is runtime.spin_pulsar
+    assert load_spin_pulsar(config.input) is runtime.spin_pulsar
     assert calls == [
         (
             config.input.parfile,
@@ -139,7 +140,7 @@ def test_feather_loading_does_not_preprocess(runtime, monkeypatch):
         pytest.fail("Feather input must not preprocess par/tim files")
 
     monkeypatch.setattr(SpinPulsar, "from_partim", unexpected_preprocessing)
-    restored = load_spin_pulsar(config)
+    restored = load_spin_pulsar(config.input)
     np.testing.assert_array_equal(restored.state_time_s, runtime.spin_pulsar.state_time_s)
     np.testing.assert_array_equal(restored.pulsar.Mmat, runtime.spin_pulsar.pulsar.Mmat)
 
@@ -252,7 +253,7 @@ def test_build_runtime_time_cut_restarts_the_configured_initial_prior(
     time_cut_runtime, time_cut_config, monkeypatch, ignore_first_days, rows
 ):
     source = time_cut_runtime.spin_pulsar
-    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda input_config: source)
     payload = time_cut_config.model_dump()
     payload["input"]["ignore_first_days"] = ignore_first_days
     retained = build_runtime(RunConfig.model_validate(payload))
@@ -298,7 +299,7 @@ def test_build_runtime_time_cut_rebuilds_gp_on_the_retained_span(
     from discovery import const
 
     source = time_cut_runtime.spin_pulsar
-    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda input_config: source)
     payload = time_cut_config.model_dump()
     payload["input"]["ignore_first_days"] = 1.0
     config = RunConfig.model_validate(payload)
@@ -349,7 +350,7 @@ def test_build_runtime_time_cut_sampler_uses_the_final_hybrid_model(
     import numpyro.handlers as handlers
 
     source = time_cut_runtime.spin_pulsar
-    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda config: source)
+    monkeypatch.setattr("psrspin.runtime.load_spin_pulsar", lambda input_config: source)
     payload = time_cut_config.model_dump()
     payload["input"]["ignore_first_days"] = 1.0
     config = RunConfig.model_validate(payload)
@@ -414,9 +415,14 @@ def test_measurement_patterns_preserve_exact_registry_and_likelihood(runtime):
         for suffix, declaration in (
             ("efac", _parameter("log_uniform", low=0.5, high=2.0)),
             ("log10_t2equad", _parameter(value=-7.0)),
-            ("log10_ecorr", _parameter(value=-7.0)),
         )
     }
+    payload["measurement"]["parameters"].update(
+        {
+            f"J1234+5678_be_{backend}_log10_ecorr": _parameter(value=-7.0)
+            for backend in ("A", "B")
+        }
+    )
     exact = assemble_runtime(RunConfig.model_validate(payload), runtime.spin_pulsar)
 
     assert patterned.registry.entries == exact.registry.entries
@@ -686,10 +692,9 @@ def test_inputless_config_assembles_an_explicit_in_memory_dataset(runtime):
     assert assembled.spin_pulsar is runtime.spin_pulsar
 
 
-@pytest.mark.parametrize("loader", (load_spin_pulsar, build_runtime))
-def test_loading_or_building_runtime_requires_configured_input(loader):
+def test_building_runtime_requires_configured_input():
     with pytest.raises(ValueError, match=r"config\.input.*assemble_runtime"):
-        loader(_config(input=None))
+        build_runtime(_config(input=None))
 
 
 @pytest.mark.parametrize(
@@ -896,7 +901,7 @@ def test_nuts_runtime_persists_full_feather_and_replays_cut_once(
         output={"directory": tmp_path / "run"},
     )
     if input_kind == "feather":
-        load_spin_pulsar(config)
+        load_spin_pulsar(config.input)
         source = FeatherConfig(kind="feather", path=config.input.feather_path)
     else:
         source = config.input
@@ -1158,7 +1163,7 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
         if path.is_file()
     }
     monkeypatch.setattr(
-        "psrspin.runtime.load_spin_pulsar", lambda config: time_cut_runtime.spin_pulsar
+        "psrspin.runtime.load_spin_pulsar", lambda input_config: time_cut_runtime.spin_pulsar
     )
 
     def unexpected_sampler(*args, **kwargs):

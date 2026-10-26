@@ -267,7 +267,7 @@ def _validate_fixed_model(model) -> None:
     """Reject PINT components that overlap psrspin parameter ownership.
 
     Phase offset is owned by the physical state model, while EFAC, EQUAD,
-    ECORR, and GP noise are owned by the Discovery boundary.  This helper
+    ECORR, and GP noise are owned by psrspin's measurement and linear models. This helper
     therefore rejects ``PhaseOffset``/``PHOFF`` and every PINT noise component.
     It does not fit the timing model or require all other timing parameters to
     be frozen; their unfrozen design columns can be retained for later linear
@@ -291,7 +291,8 @@ def _validate_fixed_model(model) -> None:
         ]
         raise ValueError(
             "PINT noise/scaled-error components are not allowed; EFAC, EQUAD, "
-            "ECORR, and GP noise are owned by Discovery: " + ", ".join(names)
+            "ECORR, and GP noise are owned by psrspin's measurement and linear models: "
+            + ", ".join(names)
         )
 
 

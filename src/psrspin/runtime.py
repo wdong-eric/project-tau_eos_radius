@@ -27,6 +27,7 @@ from jaxns.model import Model as JaxnsModel
 
 from psrspin.config import (
     FeatherConfig,
+    InputConfig,
     JaxnsSamplerConfig,
     NUTSSamplerConfig,
     PartimInputConfig,
@@ -87,34 +88,29 @@ class RuntimeComponents:
     registry: ParameterRegistry
 
 
-def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
+def load_spin_pulsar(source: InputConfig) -> SpinPulsar:
     """Load owned timing products from par/tim or prepared Feather input.
 
     Par/tim input exports through Enterprise using the selected PINT or Tempo2
     engine, then loads the resulting Feather file. Prepared input reads that
-    file directly. Neither path returns live timing-engine objects to the
-    sampler. Configurations without an input are reserved for callers that
-    supply an in-memory pulsar directly to :func:`assemble_runtime`.
+    file directly. ``source`` is a validated input specification, shared by
+    callers that need the same preparation path. Neither path returns live
+    timing-engine objects to the sampler.
 
     Schematic example
     -----------------
-    Given a validated configuration whose input files exist:
+    Given a validated input specification whose files exist:
 
     .. code-block:: python
 
-        spin_pulsar = load_spin_pulsar(config)
+        spin_pulsar = load_spin_pulsar(source)
         (type(spin_pulsar).__name__, spin_pulsar.n_rows > 0)
         # ('SpinPulsar', True)
 
-    The immediate result is the canonical pulsar. Measurement blocks and the
-    physical likelihood are assembled later.
+    The immediate result is the full canonical pulsar. ``ignore_first_days``
+    is applied later by :func:`build_runtime`, after constructing complete
+    measurement blocks. The loader itself does not perform a time cut.
     """
-    source = config.input
-    if source is None:
-        raise ValueError(
-            "config.input is required to load a prepared pulsar; "
-            "use assemble_runtime(config, spin_pulsar) for an in-memory pulsar"
-        )
     match source:
         case PartimInputConfig():
             return SpinPulsar.from_partim(
@@ -133,9 +129,10 @@ def load_spin_pulsar(config: RunConfig) -> SpinPulsar:
 def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeComponents:
     """Assemble every likelihood collaborator on an existing prepared pulsar.
 
-    Discovery supplies the measurement-noise parameterization and marginalized
-    linear components.  The observation layer combines Discovery's grouping
-    information into physical measurement blocks, and the configured one- or
+    Discovery supplies EFAC/EQUAD noise and marginalized linear components.
+    The observation layer adds independently selected ECORR terms, using
+    Enterprise epochs, and combines their supports with Discovery's global
+    epochs into physical measurement blocks. The configured one- or
     two-component model supplies the state dynamics on those block times.
     :class:`HybridModel` then owns their disjoint parameter partition.
     Measurement patterns expand only against its measurement-owned names and
@@ -159,11 +156,7 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
     runs and no output directory is touched.
     """
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(
-            selection_flag=config.measurement.selection_flag
-        ),
-        config=config.measurement,
+        spin_pulsar, config=config.measurement
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -266,8 +259,13 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
     Par/tim input writes its configured Feather file during loading. Sampling
     and run-directory snapshots remain downstream operations.
     """
-    full_runtime = assemble_runtime(config, load_spin_pulsar(config))
-    if config.input is None or config.input.ignore_first_days == 0.0:
+    if config.input is None:
+        raise ValueError(
+            "config.input is required to load a prepared pulsar; "
+            "use assemble_runtime(config, spin_pulsar) for an in-memory pulsar"
+        )
+    full_runtime = assemble_runtime(config, load_spin_pulsar(config.input))
+    if config.input.ignore_first_days == 0.0:
         return full_runtime
 
     _ignore_first_days = config.input.ignore_first_days

@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import json
+import tomllib
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -7,8 +9,9 @@ from pathlib import Path
 import arviz as az
 import numpy as np
 import pytest
+import tomlkit
 
-from psrspin.config import RunConfig
+from psrspin.config import FeatherConfig, PartimInputConfig, RunConfig
 
 ROOT = Path(__file__).parents[1]
 MANIFEST = ROOT / "configs" / "studies" / "physical_recovery_5b1b" / "study.toml"
@@ -113,6 +116,7 @@ def test_injected_total_support_uses_conditional_bound(
             "schema_version": 3,
             "measurement": {
                 "selection_flag": "be",
+                "ecorr_selection": [{"kind": "all_values", "flag": "be"}],
                 "equad_convention": "t2equad",
                 "parameters": {
                     "*_efac": {"kind": "fixed", "value": 1.0},
@@ -178,8 +182,53 @@ def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
     np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A"] * 6)
 
 
-def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_path):
-    study = study_module.load_study(J0740_MANIFEST)
+@pytest.mark.parametrize(
+    "input_kind,timing_engine,allow_reduced_precision",
+    [
+        ("partim", "pint", False),
+        ("partim", "pint", True),
+        ("partim", "tempo2", False),
+        ("feather", None, False),
+    ],
+)
+def test_j0740_study_loads_geometry_and_declares_all_nuisance(
+    monkeypatch, tmp_path, input_kind, timing_engine, allow_reduced_precision
+):
+    declaration = tomllib.loads(J0740_MANIFEST.read_text())
+    if input_kind == "partim":
+        input_files = {"parfile": "source.par", "timfile": "source.tim"}
+        declaration["dataset"] = {
+            "kind": input_kind,
+            "timing_engine": timing_engine,
+            "feather_path": "prepared/source.feather",
+            **input_files,
+        }
+    else:
+        input_files = {"path": "source.feather"}
+        declaration["dataset"] = {"kind": input_kind, **input_files}
+    expected_hashes = {}
+    for name, filename in input_files.items():
+        contents = f"fixture {filename}".encode()
+        (tmp_path / filename).write_bytes(contents)
+        expected_hashes[name] = hashlib.sha256(contents).hexdigest()
+    declaration["injection"]["config"] = str(
+        J0740_MANIFEST.parent / declaration["injection"]["config"]
+    )
+    for case in declaration["cases"]:
+        case["fit_config"] = str(J0740_MANIFEST.parent / case["fit_config"])
+    manifest = tmp_path / "study.toml"
+    manifest.write_text(tomlkit.dumps(declaration))
+    study = study_module.load_study(manifest)
+    dataset = study["dataset"]
+    if input_kind == "partim":
+        assert isinstance(dataset, PartimInputConfig)
+        assert dataset.timing_engine == timing_engine
+        assert dataset.parfile == tmp_path / "source.par"
+        assert dataset.timfile == tmp_path / "source.tim"
+        assert dataset.feather_path == tmp_path / "prepared/source.feather"
+    else:
+        assert isinstance(dataset, FeatherConfig)
+        assert dataset.path == tmp_path / "source.feather"
     old_study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
     source = study_module._synthetic_pulsar(old_study["dataset"])
     source.pulsar.name = "J0740+6620"
@@ -201,12 +250,13 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     source.timing_design_units = ("native",) * len(labels)
     calls = []
 
-    def load(parfile, timfile, *, allow_reduced_precision):
-        calls.append((parfile, timfile, allow_reduced_precision))
+    def load(input_config):
+        calls.append(input_config)
         return source
 
-    monkeypatch.setattr(study_module, "load_spin_pulsar_from_pint", load)
+    monkeypatch.setattr(study_module, "load_spin_pulsar", load)
     prepared = study_module._load_study_pulsar(study["dataset"])
+    assert calls[-1] is dataset
     np.testing.assert_array_equal(source.pulsar.residuals, 42.0)
     np.testing.assert_array_equal(prepared.pulsar.residuals, 0.0)
     for name in ("toas", "freqs", "toaerrs", "Mmat"):
@@ -216,13 +266,34 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     np.testing.assert_array_equal(prepared.state_time_s, source.state_time_s)
     np.testing.assert_array_equal(prepared.pulsar.flags["f"], source.pulsar.flags["f"])
     result = study_module.run_study(
-        J0740_MANIFEST, output_directory=tmp_path / "new-study", dry_run=True
+        manifest,
+        output_directory=tmp_path / "new-study",
+        dry_run=True,
+        allow_reduced_precision=allow_reduced_precision,
     )
-    assert calls[-1][2] is False
+    if input_kind == "partim":
+        assert calls[-1].allow_reduced_precision is allow_reduced_precision
+        assert result["dataset"]["allow_reduced_precision"] is allow_reduced_precision
+    assert result["dataset"]["kind"] == input_kind
+    assert result["input_sha256"] == expected_hashes
+    assert json.loads(json.dumps(result)) == result
     assert [len(case["sampled_names"]) for case in result["cases"]] == [4, 10, 12]
     assert result["timing_design_labels"] == list(labels)
     assert len(result["injection"]["flat_coefficients"]) == 20
     assert not (tmp_path / "new-study").exists()
+
+
+@pytest.mark.parametrize("input_kind", ["partim", "feather"])
+def test_study_rejects_an_unapplied_input_time_cut(tmp_path, input_kind):
+    declaration = tomllib.loads(J0740_MANIFEST.read_text())
+    if input_kind == "feather":
+        declaration["dataset"] = {"kind": "feather", "path": "source.feather"}
+    declaration["dataset"]["ignore_first_days"] = 1.0
+    manifest = tmp_path / "study.toml"
+    manifest.write_text(tomlkit.dumps(declaration))
+
+    with pytest.raises(ValueError, match="dataset.ignore_first_days must be 0"):
+        study_module.load_study(manifest)
 
 
 @pytest.fixture(params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
@@ -507,7 +578,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     assert np.linalg.matrix_rank(dm_design) == 60
     np.testing.assert_allclose(
         np.asarray(kf_inputs.R)[:, 0, 1],
-        10.0 ** (2.0 * truth["J1234+5678_A_log10_ecorr"]),
+        10.0 ** (2.0 * truth["J1234+5678_be_A_log10_ecorr"]),
     )
 
     sampled = {case["name"]: set(case["sampled_names"]) for case in result["cases"]}
@@ -523,7 +594,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     assert sampled["measurement_free"] - sampled["physical_fixed_nuisance"] == {
         "J1234+5678_A_efac",
         "J1234+5678_A_log10_t2equad",
-        "J1234+5678_A_log10_ecorr",
+        "J1234+5678_be_A_log10_ecorr",
     }
     assert sampled["measurement_dm_free"] - sampled["measurement_free"] == {
         "J1234+5678_dmGP_gamma",

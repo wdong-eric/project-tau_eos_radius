@@ -17,19 +17,30 @@ matplotlib.use("Agg")
 
 import arviz as az
 import numpy as np
+from pydantic import TypeAdapter
 from scipy.stats import spearmanr
 
-from psrspin.config import PintInputConfig, load_run_config
+from psrspin.config import (
+    FeatherConfig,
+    InputConfig,
+    PartimInputConfig,
+    load_run_config,
+)
 from psrspin.inference import summarize_nuts_diagnostics
 from psrspin.inference.plots import PHYSICAL_LATEX_LABELS, make_cornerplot
 from psrspin.io import atomic_destination
-from psrspin.observations import SpinPulsar, load_spin_pulsar_from_pint
+from psrspin.observations import SpinPulsar
 from psrspin.parameters import FixedParameterSpec
 from psrspin.reference import (
     dense_hybrid_loglike,
     make_two_component_fqb_van_loan,
 )
-from psrspin.runtime import RuntimeComponents, assemble_runtime, run_configured_runtime
+from psrspin.runtime import (
+    RuntimeComponents,
+    assemble_runtime,
+    load_spin_pulsar,
+    run_configured_runtime,
+)
 
 _MAX_STUDY_SEED = 2**63 - 2
 _INJECTION_ARTIFACT_SCHEMA_VERSION = 2
@@ -233,15 +244,29 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
         "cases": cases,
     }
     dataset = resolved["dataset"]
-    if dataset.get("kind", "synthetic") == "pint":
-        source_config = PintInputConfig.model_validate(
-            {name: value for name, value in dataset.items() if name != "kind"}
-        )
-        dataset.update(source_config.model_dump(mode="json"))
-        for name in ("parfile", "timfile"):
-            dataset[name] = str(_resolved(dataset[name], base))
-    elif dataset.get("kind", "synthetic") != "synthetic":
-        raise ValueError("dataset.kind must be synthetic or pint")
+    if dataset.get("kind", "synthetic") != "synthetic":
+        source_config = TypeAdapter(InputConfig).validate_python(dataset)
+        if source_config.ignore_first_days != 0.0:
+            raise ValueError(
+                "recovery studies use the full observing geometry; "
+                "dataset.ignore_first_days must be 0"
+            )
+        match source_config:
+            case PartimInputConfig():
+                source_config = source_config.model_copy(
+                    update={
+                        "parfile": _resolved(source_config.parfile, base),
+                        "timfile": _resolved(source_config.timfile, base),
+                        "feather_path": _resolved(source_config.feather_path, base),
+                    }
+                )
+            case FeatherConfig():
+                source_config = source_config.model_copy(
+                    update={"path": _resolved(source_config.path, base)}
+                )
+            case _:
+                assert_never(source_config)
+        resolved["dataset"] = source_config
     dense_validation_blocks = study.get("dense_validation_blocks")
     if dense_validation_blocks is not None:
         if type(dense_validation_blocks) is not int or dense_validation_blocks < 2:
@@ -264,15 +289,15 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
     return resolved
 
 
-def _load_study_pulsar(dataset: dict) -> SpinPulsar:
-    if dataset.get("kind", "synthetic") == "synthetic":
-        return _synthetic_pulsar(dataset)
-    spin_pulsar = load_spin_pulsar_from_pint(
-        dataset["parfile"],
-        dataset["timfile"],
-        allow_reduced_precision=dataset["allow_reduced_precision"],
-    )
-    # PINT supplies geometry and derivatives only. The real residuals are not
+def _load_study_pulsar(dataset: dict | InputConfig) -> SpinPulsar:
+    match dataset:
+        case dict():
+            return _synthetic_pulsar(dataset)
+        case PartimInputConfig() | FeatherConfig():
+            spin_pulsar = load_spin_pulsar(dataset)
+        case _:
+            assert_never(dataset)
+    # The source supplies geometry and derivatives only. Real residuals are not
     # part of the injection, and the declared injection gauge needs no centering.
     pulsar = copy(spin_pulsar.pulsar)
     pulsar.residuals = np.zeros(spin_pulsar.n_rows)
@@ -950,11 +975,16 @@ def run_study(
     if dry_run and simulate_only:
         raise ValueError("dry_run and simulate_only are mutually exclusive")
     study = load_study(manifest, output_directory=output_directory)
+    dataset: dict | InputConfig = study["dataset"]
     if allow_reduced_precision:
-        if study["dataset"].get("kind") != "pint":
-            raise ValueError("allow_reduced_precision applies only to PINT datasets")
-        study["dataset"]["allow_reduced_precision"] = True
-    spin_pulsar = _load_study_pulsar(study["dataset"])
+        if isinstance(dataset, PartimInputConfig) and dataset.timing_engine == "pint":
+            dataset = dataset.model_copy(update={"allow_reduced_precision": True})
+        else:
+            raise ValueError(
+                "allow_reduced_precision applies only to partim datasets "
+                "with timing_engine='pint'"
+            )
+    spin_pulsar = _load_study_pulsar(dataset)
     selected = set(selected_cases)
     case_names = {case["name"] for case in study["cases"]}
     unknown = selected - case_names
@@ -969,15 +999,25 @@ def run_study(
         "source": str(study["source"]),
         "output_directory": str(study["output_directory"]),
         "hdi_probability": study["hdi_probability"],
-        "dataset": study["dataset"],
+        "dataset": (
+            dataset if isinstance(dataset, dict) else dataset.model_dump(mode="json")
+        ),
         "n_rows": spin_pulsar.n_rows,
         "baseline_s": float(spin_pulsar.state_time_s[-1]),
         "cases": [],
     }
-    if study["dataset"].get("kind") == "pint":
+    match dataset:
+        case dict():
+            input_paths = {}
+        case PartimInputConfig():
+            input_paths = {"parfile": dataset.parfile, "timfile": dataset.timfile}
+        case FeatherConfig():
+            input_paths = {"path": dataset.path}
+        case _:
+            assert_never(dataset)
+    if input_paths:
         resolved["input_sha256"] = {
-            name: _sha256_file(Path(study["dataset"][name]))
-            for name in ("parfile", "timfile")
+            name: _sha256_file(path) for name, path in input_paths.items()
         }
         resolved["timing_design_labels"] = list(spin_pulsar.pulsar.fitpars)
         resolved["timing_design_units"] = list(spin_pulsar.timing_design_units)
@@ -1205,7 +1245,11 @@ def main() -> None:
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--no-progress", action="store_true")
     execution = parser.add_mutually_exclusive_group()
-    execution.add_argument("--dry-run", action="store_true")
+    execution.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Prepare and validate without sampling; partim inputs still export Feather.",
+    )
     execution.add_argument("--simulate-only", action="store_true")
     parser.add_argument(
         "--allow-reduced-precision",

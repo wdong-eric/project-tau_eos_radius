@@ -2,6 +2,8 @@ import pytest
 from pydantic import ValidationError
 
 from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    EcorrValueSelectionConfig,
     FeatherConfig,
     MeasurementConfig,
     PartimInputConfig,
@@ -31,6 +33,7 @@ allow_reduced_precision = true
 [measurement]
 selection_flag = "be"
 equad_convention = "t2equad"
+ecorr_selection = []
 
 [physical]
 kind = "two_component"
@@ -247,11 +250,11 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
 
     names = (
         "J1234+5678_B_efac",
-        "J1234+5678_A_log10_ecorr",
+        "J1234+5678_be_A_log10_ecorr",
         "J1234+5678_A_efac",
         "J1234+5678_B_log10_t2equad",
         "J1234+5678_A_log10_t2equad",
-        "J1234+5678_B_log10_ecorr",
+        "J1234+5678_be_B_log10_ecorr",
     )
     specifications = config.measurement.parameter_specifications(names)
 
@@ -284,9 +287,9 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
     [
         (
             ("*_efac",),
-            "J_A_log10_ecorr",
+            "J_be_A_log10_ecorr",
             "no parameter pattern matches",
-            "J_A_log10_ecorr",
+            "J_be_A_log10_ecorr",
         ),
         (
             ("*_efac", "*_log10_ecorr"),
@@ -308,6 +311,7 @@ def test_measurement_expansion_rejects_incomplete_or_ambiguous_declarations(
     config = MeasurementConfig(
         selection_flag="be",
         equad_convention="t2equad",
+        ecorr_selection=(),
         parameters={pattern: {"kind": "fixed", "value": 1.0} for pattern in patterns},
     )
     with pytest.raises(ValueError, match=message) as error:
@@ -576,6 +580,92 @@ def test_measurement_selection_is_required_and_preserves_exact_text():
         RunConfig.model_validate(payload)
     payload["measurement"]["selection_flag"] = " Group "
     assert RunConfig.model_validate(payload).measurement.selection_flag == " Group "
+
+
+def test_ecorr_selections_parse_as_variants_and_preserve_exact_text(tmp_path):
+    document = _toml().replace(
+        "ecorr_selection = []",
+        '''[[measurement.ecorr_selection]]
+kind = "all_values"
+flag = "f"
+
+[[measurement.ecorr_selection]]
+kind = "value"
+flag = "fe"
+value = "all"
+
+[[measurement.ecorr_selection]]
+kind = "value"
+flag = " Group "
+value = " UWL "''',
+    )
+    path = tmp_path / "config.toml"
+    path.write_text(document)
+
+    config = load_run_config(path)
+    assert config.measurement.ecorr_selection == (
+        EcorrAllValuesSelectionConfig(kind="all_values", flag="f"),
+        EcorrValueSelectionConfig(kind="value", flag="fe", value="all"),
+        EcorrValueSelectionConfig(kind="value", flag=" Group ", value=" UWL "),
+    )
+
+    resolved_path = tmp_path / "resolved.toml"
+    resolved_path.write_text(resolved_config_toml(config))
+    assert load_run_config(resolved_path) == config
+
+
+def test_ecorr_selection_requires_an_explicit_list_and_preserves_empty():
+    payload = __import__("tomllib").loads(_toml())
+    config = RunConfig.model_validate(payload)
+    assert config.measurement.ecorr_selection == ()
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+    assert resolved["measurement"]["ecorr_selection"] == []
+    assert RunConfig.model_validate(resolved) == config
+
+    del payload["measurement"]["ecorr_selection"]
+    with pytest.raises(ValidationError) as error:
+        RunConfig.model_validate(payload)
+    assert error.value.errors()[0]["loc"] == ("measurement", "ecorr_selection")
+    assert error.value.errors()[0]["type"] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("selection", "error_type"),
+    [
+        ({"flag": "f", "value": "A"}, "union_tag_not_found"),
+        ({"kind": "all", "flag": "f"}, "union_tag_invalid"),
+        ({"kind": "value", "flag": "f"}, "missing"),
+        ({"kind": "value", "value": "A"}, "missing"),
+        ({"kind": "all_values"}, "missing"),
+        ({"kind": "all_values", "flag": "f", "value": "A"}, "extra_forbidden"),
+    ],
+)
+def test_ecorr_selection_rejects_incomplete_or_contradictory_variants(
+    selection, error_type
+):
+    payload = __import__("tomllib").loads(_toml())
+    payload["measurement"]["ecorr_selection"] = [selection]
+    with pytest.raises(ValidationError) as error:
+        RunConfig.model_validate(payload)
+    details = error.value.errors()[0]
+    assert details["loc"][:3] == ("measurement", "ecorr_selection", 0)
+    assert details["type"] == error_type
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [("value", "flag"), ("value", "value"), ("all_values", "flag")],
+)
+@pytest.mark.parametrize("invalid", [None, "", " \t", 4, True])
+def test_ecorr_selection_rejects_blank_or_nonstring_identifiers(kind, field, invalid):
+    selection = {"kind": kind, "flag": "f"}
+    if kind == "value":
+        selection["value"] = "A"
+    selection[field] = invalid
+    payload = __import__("tomllib").loads(_toml())
+    payload["measurement"]["ecorr_selection"] = [selection]
+    with pytest.raises(ValidationError, match=field):
+        RunConfig.model_validate(payload)
 
 
 def test_schema_rejects_invalid_prior_and_sampler_bounds(tmp_path):

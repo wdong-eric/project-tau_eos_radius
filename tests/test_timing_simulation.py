@@ -1,7 +1,12 @@
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    GaussianTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
@@ -41,9 +46,14 @@ def _spin_pulsar(*, retain_timing: bool = True) -> SpinPulsar:
 def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
     spin_pulsar = _spin_pulsar(retain_timing=retain_timing)
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -82,7 +92,7 @@ def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
             parameters[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             parameters[name] = -8.0
-        else:  # pragma: no cover - pinned Discovery factory contract
+        else:  # pragma: no cover - declared measurement parameter contract
             raise AssertionError(name)
     return hybrid_model, parameters
 

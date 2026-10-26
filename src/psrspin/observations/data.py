@@ -280,9 +280,9 @@ class SpinPulsar:
         :return: A simple namespace with the following attributes:
             - name: The name of the pulsar.
             - toas: The barycentric arrival times (SSB) of the pulses in seconds.
-                The ``toas`` uses the SSB-relative clock (`ssb_toa_s`) measured from
-                the shared internal preprocessing origin, without the
-                measurement-view positive shift.  The origin itself is not stored.
+                These use the same relative barycentric clock as the measurement
+                view, measured from the shared internal preprocessing origin.
+                The origin itself is not stored.
             - freqs: The observing frequencies in MHz.
             - pos: The sky position of the pulsar in ICRS coordinates.
         :rtype: SimpleNamespace
@@ -313,15 +313,30 @@ class SpinPulsar:
         )
 
     def to_discovery_measurement_view(self, *, selection_flag: str) -> SimpleNamespace:
-        """
-        The pulsar's relative SSB clock is translated to a small positive clock
-        before calling Discovery, preserving float64 sub-second differences and
-        keeping selected rows distinct from backend rows that Discovery masks to
-        zero.  Both global and per-backend epoch memberships are checked before the view is returned.
-        """
-        from discovery import signals
+        """Return relative barycentric TOAs and complete EFAC/EQUAD groups.
 
-        # resolve and validate the selected flag before quantization
+        ``toas`` is the pulsar's existing relative barycentric clock in seconds,
+        shared with the Fourier view. No additional clock shift is applied.
+        ``toaerrs`` contains the nominal uncertainties in seconds.
+
+        ``selection_flag`` supplies one nonblank backend label per TOA, defining
+        mutually exclusive EFAC/EQUAD groups in ``backend_flags``. Labels and
+        row order are preserved. The measurement adapter resolves ECORR
+        selections separately from the pulsar's flags.
+
+        Schematic example
+        -----------------
+        Given a flag with complete row coverage:
+
+        .. code-block:: python
+
+            view = spin_pulsar.to_discovery_measurement_view(selection_flag="be")
+            view.toas is spin_pulsar.pulsar.toas
+            # True
+            view.backend_flags is spin_pulsar.pulsar.flags["be"]
+            # True
+        """
+        # EFAC/EQUAD require a group label on every TOA.
         if selection_flag not in self.pulsar.flags:
             raise ValueError(
                 f"Measurement flag {selection_flag!r} not found in pulsar.flags"
@@ -332,36 +347,9 @@ class SpinPulsar:
                 f"Measurement flag {selection_flag!r} must be nonblank on every TOA"
             )
 
-        minimum = float(np.min(self.pulsar.toas))
-        # The smallest selected TOA must also sit more than Discovery's one-second
-        # quantization width above the masked zero rows of other backends.
-        # The minimum input time is mapped to exactly two seconds.
-        translation = 2.0 - minimum
-        translated_toa_s = self.pulsar.toas + translation
-        if not np.all(np.isfinite(translated_toa_s)) or np.any(translated_toa_s <= 1.0):
-            raise ValueError(
-                "Discovery quantization TOAs must be finite and more than one second "
-                "above masked zero rows"
-            )
-        if not np.array_equal(
-            signals.quantize(self.pulsar.toas), signals.quantize(translated_toa_s)
-        ):
-            raise ValueError(
-                "Positive Discovery clock translation changed global epoch membership"
-            )
-        for backend in np.unique(backend_flags):
-            selected = backend_flags == backend
-            if not np.array_equal(
-                signals.quantize(self.pulsar.toas[selected]),
-                signals.quantize(translated_toa_s[selected]),
-            ):
-                raise ValueError(
-                    "Positive Discovery clock translation changed a backend's ECORR "
-                    "epoch membership"
-                )
         return SimpleNamespace(
             name=self.pulsar.name,
-            toas=translated_toa_s,
+            toas=self.pulsar.toas,
             toaerrs=self.pulsar.toaerrs,
             backend_flags=backend_flags,
             pos=self.pulsar.pos,
