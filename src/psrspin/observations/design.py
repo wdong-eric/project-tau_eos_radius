@@ -136,16 +136,17 @@ class DiscoveryLinearModel:
         return covariance
 
     def make_whitened_kernel_product(
-        self, *, residual_key: str, design_matrix_key: str, n_padded: int
+        self, *, residual_key: str, design_matrix_key: str
     ):
         """Build a Discovery Woodbury log-kernel for KF-whitened arrays.
 
-        The returned callable reads the flattened innovation vector and
-        whitened design matrix from ``residual_key`` and ``design_matrix_key``
-        in its parameter mapping.  ``n_padded`` fixes the flattened row count;
-        the identity noise passed to Discovery is appropriate because the
-        physical covariance has already been whitened.  Zero-valued padded rows
-        are therefore inert.
+        The returned callable reads the whitened residual vector and proper
+        design matrix from ``residual_key`` and ``design_matrix_key`` in its
+        parameter mapping. Their shapes must be ``(self.n_rows,)`` and
+        ``(self.n_rows, self.n_design_coeffs)``. Both arrays contain only realized
+        rows, ordered by measurement block and then within each block, with
+        padding removed after whitening. The identity noise passed to Discovery
+        is appropriate because the physical covariance has already been whitened.
 
         This method returns ``None`` when ``K == 0``.  Otherwise it returns only
         Discovery's coefficient-marginalized Woodbury contribution.  The
@@ -154,12 +155,15 @@ class DiscoveryLinearModel:
 
         Schematic example
         -----------------
+        Here ``z`` and ``whitened_design_matrix`` have already been whitened,
+        compacted to realized rows, and projected against any improper-flat
+        columns by :class:`~psrspin.hybrid.HybridModel`.
+
         .. code-block:: python
 
             kernel = model.make_whitened_kernel_product(
                 residual_key="z",
                 design_matrix_key="whitened_design_matrix",
-                n_padded=z.size,
             )
             contribution = kernel(
                 {
@@ -187,7 +191,7 @@ class DiscoveryLinearModel:
 
         whitened_design_matrix.params = [design_matrix_key]  # type: ignore[attr-defined]
         kernel = WoodburyKernel_varFP(
-            NoiseMatrix1D_novar(np.ones(n_padded, dtype=np.float64)),
+            NoiseMatrix1D_novar(np.ones(self.n_rows, dtype=np.float64)),
             whitened_design_matrix,
             self.coefficient_prior,
         )

@@ -16,9 +16,9 @@ from psrspin.statespace import (
 )
 from psrspin.statespace._shapes import Array, Scalar, VectorD, VectorSByEpoch
 
-WhitenedResiduals: TypeAlias = Float[Array, "n_padded"]  # noqa: F821
-WhitenedProperDesign: TypeAlias = Float[Array, "n_padded n_proper_design_coeffs"]
-WhitenedFlatDesign: TypeAlias = Float[Array, "n_padded n_flat_design_coeffs"]
+WhitenedResiduals: TypeAlias = Float[Array, "n_realized"]  # noqa: F821
+WhitenedProperDesign: TypeAlias = Float[Array, "n_realized n_proper_design_coeffs"]
+WhitenedFlatDesign: TypeAlias = Float[Array, "n_realized n_flat_design_coeffs"]
 
 
 @dataclass
@@ -135,8 +135,16 @@ class HybridModel:
         ):
             raise ValueError("physical-model epochs do not match measurement blocks")
 
-        n_padded = len(measurement_model.row_indices_by_block) * max(
-            rows.size for rows in measurement_model.row_indices_by_block
+        row_indices_by_block = measurement_model.row_indices_by_block
+        max_obs_dim = max(rows.size for rows in row_indices_by_block)
+        # flattened position for each block
+        self._realized_flat_indices = jnp.asarray(
+            np.concatenate(
+                [
+                    block * max_obs_dim + np.arange(rows.size, dtype=np.int32)
+                    for block, rows in enumerate(row_indices_by_block)
+                ]
+            )
         )
         # _flat_design_mat is parameter-independent
         physical_flat_design = measurement_model.map_state_responses_to_design(
@@ -155,7 +163,6 @@ class HybridModel:
         self._kernel_product = linear_design_model.make_whitened_kernel_product(
             residual_key=self._Z_KEY,
             design_matrix_key=self._WHITENED_DESIGN_MATRIX_KEY,
-            n_padded=n_padded,
         )
 
     @property
@@ -202,6 +209,8 @@ class HybridModel:
         whitened_design_mat = whitened_design_mat.reshape(
             (z.shape[0], whitened_design_mat.shape[-1])
         )  # flatten to 2D for kernel product
+        z = z[self._realized_flat_indices]
+        whitened_design_mat = whitened_design_mat[self._realized_flat_indices]
 
         # separate whitened design matrix into proper prior and flat prior components
         n_proper = self.linear_design_model.n_design_coeffs

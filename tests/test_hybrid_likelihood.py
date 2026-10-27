@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import psrspin.hybrid as hybrid_module
 from psrspin.config import (
     EcorrAllValuesSelectionConfig,
     FlatTimingConfig,
@@ -421,7 +422,10 @@ def test_observation_facade_matches_low_level_composition():
 
 
 @pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
-def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spindown):
+@pytest.mark.parametrize("n_dm_modes", (0, 1), ids=("flat-only", "flat-and-dm"))
+def test_flat_timing_likelihood_matches_dense_oracle(
+    marginalize_phase_spin_spindown, n_dm_modes, monkeypatch
+):
     spin_pulsar = _spin_pulsar()
     measurement = build_timing_observation_model(
         spin_pulsar,
@@ -436,7 +440,7 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
     linear = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
         spin_pulsar.to_discovery_fourier_view(),
-        n_dm_fourier_modes=1,
+        n_dm_fourier_modes=n_dm_modes,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
         timing=FlatTimingConfig(),
@@ -446,6 +450,7 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
         marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
     )
     hybrid = HybridModel(physical, measurement, linear)
+    np.testing.assert_array_equal(hybrid._realized_flat_indices, [0, 1, 2, 3, 4, 6])
     parameters = {
         **{
             name: value
@@ -483,6 +488,15 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
     expected = dense_hybrid_loglike(
         kf_inputs, proper_design, covariance, flat_design_matrix=expected_flat
     )
+    original_project = hybrid_module._project_improper_flat
+
+    def project_realized_rows(residuals, proper_design, flat_design):
+        assert residuals.shape == (measurement.n_rows,)
+        assert proper_design.shape == (measurement.n_rows, linear.n_design_coeffs)
+        assert flat_design.shape == (measurement.n_rows, n_flat)
+        return original_project(residuals, proper_design, flat_design)
+
+    monkeypatch.setattr(hybrid_module, "_project_improper_flat", project_realized_rows)
     np.testing.assert_allclose(
         hybrid.log_likelihood(parameters), expected, rtol=1.0e-8, atol=1.0e-8
     )
