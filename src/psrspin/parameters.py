@@ -55,12 +55,6 @@ class FixedParameterSpec(_StrictSpec):
 
     The registry inserts this value into the likelihood's parameter mapping
     without creating a sampler site.
-
-    Examples
-    --------
-    >>> specification = FixedParameterSpec(value=0.0)
-    >>> specification.kind, specification.value
-    ('fixed', 0.0)
     """
 
     kind: Literal["fixed"] = "fixed"
@@ -72,12 +66,6 @@ class UniformParameterSpec(_BoundedParameterSpec):
 
     The finite bounds must satisfy ``low < high``. The sampled native value
     is passed directly to the likelihood.
-
-    Examples
-    --------
-    >>> specification = UniformParameterSpec(low=-0.1, high=0.1)
-    >>> specification.kind, specification.low, specification.high
-    ('uniform', -0.1, 0.1)
     """
 
     kind: Literal["uniform"] = "uniform"
@@ -89,12 +77,6 @@ class LogUniformParameterSpec(_BoundedParameterSpec):
     The finite bounds must satisfy ``0 < low < high``. The registry passes
     the sampled positive value to the likelihood in its native coordinate;
     it does not replace the parameter with a logarithmic coordinate.
-
-    Examples
-    --------
-    >>> specification = LogUniformParameterSpec(low=1.0, high=100.0)
-    >>> specification.kind, specification.low, specification.high
-    ('log_uniform', 1.0, 100.0)
     """
 
     kind: Literal["log_uniform"] = "log_uniform"
@@ -138,18 +120,9 @@ class ParameterDomain:
 
     A domain is a model constraint, not a probability distribution.  Registry
     construction checks the complete declared prior interval, or the single
-    fixed value, against these bounds before sampling begins.
-
-    Examples
-    --------
-    ``tau`` can be declared strictly positive while leaving its upper extent
-    unconstrained:
-
-    >>> positive = ParameterDomain(low=0.0, low_inclusive=False)
-    >>> positive.validate(
-    ...     "tau", LogUniformParameterSpec(low=1.0, high=100.0)
-    ... ) is None
-    True
+    fixed value, against these bounds before sampling begins. ``None`` leaves
+    an endpoint unbounded; the inclusion flags determine whether equality is
+    allowed. See :meth:`validate` for an open-boundary example.
     """
 
     low: float | None = None
@@ -209,14 +182,6 @@ class ParameterEntry:
     ``owner`` identifies the physical state model, measurement-noise adapter,
     or marginalized linear model that consumes the value.  Canonical entries
     are produced by :meth:`ParameterRegistry.from_hybrid_model`.
-
-    Examples
-    --------
-    >>> entry = ParameterEntry(
-    ...     "tau", "physical", FixedParameterSpec(value=1.0)
-    ... )
-    >>> entry.name, entry.owner, entry.specification.kind
-    ('tau', 'physical', 'fixed')
     """
 
     name: str
@@ -232,15 +197,6 @@ class ParameterRegistry:
     alphabetized by the registry.  Use :meth:`from_hybrid_model` for canonical
     construction so that exact-name, fixed-parameter, and model-domain checks
     are applied.
-
-    Examples
-    --------
-    >>> entry = ParameterEntry(
-    ...     "tau", "physical", FixedParameterSpec(value=10.0)
-    ... )
-    >>> registry = ParameterRegistry((entry,))
-    >>> registry.parameter_names, registry.fixed_values
-    (('tau',), {'tau': 10.0})
     """
 
     entries: tuple[ParameterEntry, ...]
@@ -263,34 +219,6 @@ class ParameterRegistry:
         bound is ``max(low, Q_c / (1 + ratio)**2)``, ensuring ``Q_xis >= 0``.
         The declared parent supports must leave a nonempty conditional interval,
         or satisfy the fixed total, throughout their full extent.
-
-        Examples
-        --------
-        A lightweight stand-in declares the complete parameter contract supplied
-        by :class:`HybridModel`:
-
-        >>> from types import SimpleNamespace
-        >>> hybrid_model = SimpleNamespace(
-        ...     physical_parameter_names=("tau",),
-        ...     measurement_parameter_names=("efac",),
-        ...     linear_design_parameter_names=(),
-        ...     parameter_names=("tau", "efac"),
-        ...     required_fixed_parameter_names=(),
-        ...     parameter_domains={
-        ...         "tau": ParameterDomain(low=0.0, low_inclusive=False)
-        ...     },
-        ... )
-        >>> specifications = {
-        ...     "tau": LogUniformParameterSpec(
-        ...         low=1.0, high=100.0
-        ...     ),
-        ...     "efac": FixedParameterSpec(value=1.0),
-        ... }
-        >>> registry = ParameterRegistry.from_hybrid_model(
-        ...     hybrid_model, specifications
-        ... )
-        >>> registry.owner_by_name
-        {'tau': 'physical', 'efac': 'measurement'}
         """
         groups: tuple[tuple[ParameterOwner, tuple[str, ...]], ...] = (
             ("physical", hybrid_model.physical_parameter_names),
@@ -387,30 +315,13 @@ class ParameterRegistry:
 
         Each sampled entry becomes a NumPyro sample site named by its exact
         likelihood coordinate.  Fixed values are inserted into the parameter
-        mapping as JAX float64 scalars.  The supplied likelihood value is then
-        registered once as the ``log_likelihood`` factor.  The returned model
-        also exposes ``_psrspin_sampled_param_names`` in registry order for NUTS
-        checkpoint compatibility checks.
+        mapping as JAX float64 scalars without creating sample sites. The
+        likelihood is registered once as the ``log_likelihood`` factor.
+        The model's ``_psrspin_sampled_param_names`` records registry order
+        for NUTS checkpoint compatibility checks.
 
         A sampled physical ``Q_xitot`` uses a normalized log-uniform prior
         conditional on ``Q_c`` and ``ratio``, preserving their marginal priors.
-
-        Schematic example
-        -----------------
-        With ``tau`` sampled and ``lag`` fixed, tracing the returned model has
-        the following immediate sample-site names:
-
-        .. code-block:: python
-
-            model = registry.make_numpyro_model(hybrid_model)
-            trace = handlers.trace(handlers.seed(model, 0)).get_trace()
-            sorted(
-                name for name, site in trace.items() if site["type"] == "sample"
-            )
-            # ['log_likelihood', 'tau']
-
-        ``lag`` is nevertheless present in the mapping passed to
-        ``hybrid_model``; it is not itself a NumPyro sample site.
         """
         if hybrid_model.parameter_names != self.parameter_names:
             raise ValueError("registry and hybrid-model parameter orders differ")

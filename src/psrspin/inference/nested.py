@@ -37,16 +37,21 @@ def run_jaxns_model(
     results atomically. The directory is assumed to belong to this model and
     sampling configuration. ``posterior_samples`` controls resampling only.
 
+    The initial root population is ``root_alloc_degree_per_dim`` times the
+    model's sampled dimension. ``dlogz`` controls sampling depth through a
+    remaining-evidence fraction; ``logz_uncertainty`` is the outer classic
+    log-evidence uncertainty target. Native sample buffers may grow without
+    a finite sample ceiling.
+
+    ``checkpoint_every_s`` is a minimum elapsed interval between periodic
+    checkpoints at completed depth boundaries. Native checkpoints restore
+    their model and random stream; callers must supply compatible settings.
+
     ArviZ attributes carry scalar evidence and sampling diagnostics for the
-    caller's reports. ``converged`` compares the native result with the supplied
-    uncertainty target; it does not certify scientific accuracy. The caller
-    writes the returned object to NetCDF and publishes shared report files.
-
-    Schematic example, with ``settings`` containing the sampler keyword values::
-
-        idata = run_jaxns_model(model, 1000, output_dir=Path("run"), **settings)
-        idata.posterior.sizes["draw"]
-        # 1000
+    caller's reports. ``converged`` requires no hard-stop reason and classic
+    log-evidence uncertainty at or below ``logz_uncertainty``; it does not
+    certify scientific accuracy. The caller writes the returned object to
+    NetCDF and publishes shared report files.
     """
     results_path = output_dir / "ns_results.pkl"
     checkpoint_dir = output_dir / "nested_checkpoint"
@@ -105,25 +110,10 @@ def _run_jaxns_model(
     checkpoint_every_s: float,
     progress_bar: bool = True,
 ) -> State:
-    """Run or resume a native model to a classic log-evidence uncertainty goal.
+    """Run or resume JAXNS to the precision goal and return native state.
 
-    The initial root population is ``root_alloc_degree_per_dim`` times the
-    model's sampled dimension. ``dlogz`` controls sampling depth through a
-    remaining-evidence fraction; ``logz_uncertainty`` is the outer precision
-    target. Native sample buffers may grow without a finite sample ceiling.
-
-    JAXNS owns checkpoint publication and continuation in ``checkpoint_dir``.
-    ``checkpoint_every_s`` is a minimum interval between periodic checkpoints
-    at completed depth boundaries. A valid checkpoint restores its model and
-    random stream; the caller must supply compatible sampling settings.
-
-    Schematic example with sampler keyword values in ``settings``::
-
-        state = _run_jaxns_model(model, checkpoint_dir=Path("checkpoints"), **settings)
-        results = state.to_result().trim()
-
-    The immediate return is native state. Weighted-result saving and ArviZ
-    conversion are performed by the caller.
+    Sampling controls and checkpoint semantics are documented by
+    :func:`run_jaxns_model`; that caller also publishes the weighted results.
     """
     sampler = NestedSampler(
         model=model,

@@ -17,7 +17,8 @@ state-space formulation.
 4. `TwoComponentTimingModel` or `OneComponentTimingModel` supplies only the
    physical state dynamics used by `HybridModel`.
 5. One Kalman scan produces the whitened residual and combined whitened design
-   matrix; the normalized likelihood includes every retained TOA.
+   matrix; the likelihood includes every retained TOA, including the first
+   measurement block. Zero padding adds no realized observations.
 6. `ParameterRegistry` assigns every public likelihood parameter one owner and
    one proper prior or fixed value. Its NumPyro builder serves NUTS and its
    native JAXNS builder serves local nested sampling. Both use the same
@@ -54,7 +55,11 @@ CONFIG.toml + SpinPulsar
   `improper_flat_marginalized`; the explicit `gaussian_marginalized` alternative
   requires matching labels, units, and a proper covariance.
 - `psrspin.hybrid.HybridModel`: one assembled physical, measurement, and linear
-  design model with a JAX-float64 normalized likelihood.
+  design model with a JAX-float64 marginal log likelihood. Gaussian normalization
+  is included when all marginalized priors are proper. Improper-flat terms are
+  integrated relative to their declared coefficient measure, leaving an
+  arbitrary absolute normalization. Priors on explicit parameters are applied
+  by the registry-built inference model.
 - `psrspin.runtime.RuntimeComponents`: the four top-level runtime products:
   `config`, `spin_pulsar`, `hybrid_model`, and `registry`. Execution uses the
   registry to construct only the selected backend's model.
@@ -269,7 +274,7 @@ this.
   timing-block observation geometry.
 - `psrspin.inference`: NUTS and native JAXNS execution, weighted-result loading,
   posterior resampling, and NUTS diagnostics; priors come from the registry.
-- `psrspin.hybrid`: the assembled model, normalized likelihood, and
+- `psrspin.hybrid`: the assembled model, marginal log likelihood, and
   residual-space injection; it is not a native-TOA writer.
 - `psrspin.reference`: independent NumPy/SciPy three-/four-state Van Loan and
   dense-covariance checks, never a selectable production backend.

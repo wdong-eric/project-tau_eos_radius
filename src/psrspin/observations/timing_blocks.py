@@ -28,40 +28,11 @@ PADDED_VARIANCE_S2 = 1.0
 
 
 def _union_rows(parent: np.ndarray, rows: np.ndarray) -> None:
-    r"""Merge the selected rows into one union-find component.
+    """Merge the selected row components in ``parent`` in place.
 
-    Notes
-    -----
-    This helper contributes to physical blocks formed from the connected
-    components of two potentially overlapping relations:
-
-    - global Discovery epochs, constructed using all backends; and
-    - backend-specific ECORR supports.
-
-    For example, consider
-
-    .. code-block:: text
-
-        relative SSB TOAs: [2.0, 2.2, 3.1] s
-        backends:         [B, A, A]
-
-        global epochs:    G = {0, 1}, {2}
-        ECORR supports:   E = {0}, {1, 2}
-
-        physical blocks:  connected components of G union E = {0, 1, 2}
-
-    The resulting block later permits ``TimingMeasurementBlockLayout.evaluate``
-    to assemble
-
-    .. code-block:: text
-
-        R_i = [[n_0 + J_B^2, 0,           0             ],
-               [0,           n_1 + J_A^2, J_A^2         ],
-               [0,           J_A^2,       n_2 + J_A^2   ]]
-
-    Here ``n_j`` is row ``j``'s diagonal measurement variance and ``J_A`` or
-    ``J_B`` is its backend's ECORR amplitude. The covariance is downstream
-    context: ``_union_rows`` itself only mutates the union-find parent array.
+    See :func:`build_timing_measurement_block_layout` for measurement-block
+    semantics and :meth:`TimingMeasurementBlockLayout.evaluate` for covariance
+    assembly.
 
     Examples
     --------
@@ -177,15 +148,8 @@ class TimingMeasurementBlockLayout:
         residual and phase-response arrays remain zero in padded slots because
         only their realized prefixes are filled. The false mask later zeros
         arbitrary gathered response columns and lets ``evaluate`` assign
-        ``PADDED_VARIANCE_S2`` to padded covariance diagonals. The corresponding
-        packed physical quantities are
-
-        .. code-block:: text
-
-            residual       = [[r_0,                 r_2],
-                              [r_1,                   0]]
-            phase response = [[-1 / omega_ref, -1 / omega_ref],
-                              [-1 / omega_ref,              0]]
+        ``PADDED_VARIANCE_S2`` to padded covariance diagonals. See
+        :meth:`evaluate` for the resulting physical arrays.
 
         For each ECORR support, cache the flattened covariance destinations
         and the coefficient index supplying their variance. These destinations

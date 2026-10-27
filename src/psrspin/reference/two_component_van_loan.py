@@ -88,8 +88,6 @@ def make_two_component_fqb_van_loan_four_state(
     ...     Q_xitot=0.0,
     ...     Q_c=0.0,
     ... )
-    >>> F.shape, Q.shape, B.shape
-    ((1, 4, 4), (1, 4, 4), (1, 4))
     >>> zero_counts = (int(np.count_nonzero(Q)), int(np.count_nonzero(B)))
     >>> np.array_equal(F[0], np.eye(4)), zero_counts
     (True, (0, 0))
@@ -211,17 +209,6 @@ def make_two_component_fqb_van_loan(dts, **parameters):
     tuple of numpy.ndarray
         ``F`` and ``Q`` with shape ``(len(dts), 3, 3)``, followed by ``B``
         with shape ``(len(dts), 3)``.
-
-    Examples
-    --------
-    >>> F, Q, B = make_two_component_fqb_van_loan(
-    ...     [0.0], tau=1.0, lag=0.0, omgc_dot=0.0,
-    ...     ratio=1.0, Q_xitot=0.0, Q_c=0.0
-    ... )
-    >>> F.shape, Q.shape, B.shape
-    ((1, 3, 3), (1, 3, 3), (1, 3))
-    >>> np.array_equal(F[0], np.eye(3))
-    True
     """
     return project_four_state_to_observed_three_state(
         *make_two_component_fqb_van_loan_four_state(dts, **parameters)

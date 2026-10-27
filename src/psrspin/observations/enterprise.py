@@ -214,8 +214,6 @@ def _unit_text(unit) -> str:
     >>> _unit_text(u.s / u.Hz)
     's / Hz'
     """
-    # Astropy renders dimensionless as an empty string; use an explicit token so
-    # a dimensionless derivative is distinguishable from missing unit metadata.
     text = unit.to_string()
     return text if text else "dimensionless"
 
@@ -223,19 +221,10 @@ def _unit_text(unit) -> str:
 def _validate_scalar_narrowband_toas(toas) -> None:
     """Validate scalar narrowband rows and pulse-number coverage.
 
-    The adapter rejects ``pp_dm``/``pp_dme`` wideband rows, mixed pulse-number
-    coverage, and accepts all-or-none pulse-number coverage. Measurement flag
+    ``toas`` is a PINT ``TOAs`` object. Reject ``pp_dm``/``pp_dme`` wideband
+    rows and require complete or absent pulse numbers. Measurement flag
     selection and coverage are checked by the prepared pulsar's measurement
     view after preprocessing.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        _validate_scalar_narrowband_toas(toas)
-
-    Here ``toas`` is a PINT ``TOAs`` object with scalar narrowband rows and
-    either complete or absent pulse numbers. The function returns ``None``.
     """
     n_rows = len(toas)
     wideband_rows = [
@@ -272,13 +261,6 @@ def _validate_fixed_model(model) -> None:
     It does not fit the timing model or require all other timing parameters to
     be frozen; their unfrozen design columns can be retained for later linear
     marginalization.
-
-    Examples
-    --------
-    >>> from types import SimpleNamespace
-    >>> model = SimpleNamespace(components={}, NoiseComponent_list=[])
-    >>> _validate_fixed_model(model) is None
-    True
     """
     if "PhaseOffset" in model.components or hasattr(model, "PHOFF"):
         raise ValueError(
@@ -303,20 +285,6 @@ def _reject_legacy_scaled_error_commands(toas) -> None:
     parsing a timing file.  Accepting those already-scaled errors would overlap
     Discovery's measurement-noise ownership, so any such parsed command is a
     hard error.
-
-    Examples
-    --------
-    >>> from types import SimpleNamespace
-    >>> clean = SimpleNamespace(commands=[(["FORMAT", "1"], 1)])
-    >>> _reject_legacy_scaled_error_commands(clean) is None
-    True
-    >>> scaled = SimpleNamespace(commands=[(["EFAC", "2.0"], 1)])
-    >>> try:
-    ...     _reject_legacy_scaled_error_commands(scaled)
-    ... except ValueError as error:
-    ...     message = str(error)
-    >>> message.startswith("legacy .tim EFAC/EQUAD commands are not allowed")
-    True
     """
     forbidden = {"EFAC", "EQUAD", "T2EFAC", "T2EQUAD"}
     commands = [

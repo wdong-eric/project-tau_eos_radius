@@ -64,22 +64,6 @@ class RuntimeComponents:
     native JAXNS builders supply fixed values and the same hybrid likelihood.
     Execution builds only the selected backend's model from ``registry`` and
     ``hybrid_model``.
-
-    Schematic example
-    -----------------
-    Assembly returns the collaborators together, making their shared parameter
-    contract directly inspectable:
-
-    .. code-block:: python
-
-        runtime = build_runtime(config)
-        runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
-        # True
-        runtime.spin_pulsar.n_rows
-        # 128
-
-    The row count is illustrative; construction itself does not sample or
-    write run artifacts.
     """
 
     config: RunConfig
@@ -96,16 +80,6 @@ def load_spin_pulsar(source: InputConfig) -> SpinPulsar:
     file directly. ``source`` is a validated input specification, shared by
     callers that need the same preparation path. Neither path returns live
     timing-engine objects to the sampler.
-
-    Schematic example
-    -----------------
-    Given a validated input specification whose files exist:
-
-    .. code-block:: python
-
-        spin_pulsar = load_spin_pulsar(source)
-        (type(spin_pulsar).__name__, spin_pulsar.n_rows > 0)
-        # ('SpinPulsar', True)
 
     The immediate result is the full canonical pulsar. ``ignore_first_days``
     is applied later by :func:`build_runtime`, after constructing complete
@@ -129,31 +103,15 @@ def load_spin_pulsar(source: InputConfig) -> SpinPulsar:
 def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeComponents:
     """Assemble every likelihood collaborator on an existing prepared pulsar.
 
-    Discovery supplies EFAC/EQUAD noise and marginalized linear components.
-    The observation layer adds independently selected ECORR terms, using
-    Enterprise epochs, and combines their supports with Discovery's global
-    epochs into physical measurement blocks. The configured one- or
-    two-component model supplies the state dynamics on those block times.
-    :class:`HybridModel` then owns their disjoint parameter partition.
-    Measurement patterns expand only against its measurement-owned names and
-    merge with the exact physical/linear declarations, rejecting overlap.
-    :class:`ParameterRegistry` checks the resulting exact specifications.
-    The selected backend's model is constructed later, during execution.
+    Reuse ``spin_pulsar`` directly, without preprocessing or the early-data cut
+    applied by :func:`build_runtime`. Physical dynamics use the block epochs
+    established by :func:`build_timing_observation_model`.
 
-    Schematic example
-    -----------------
-    Reusing an already loaded or simulated pulsar avoids repeating preprocessing:
-
-    .. code-block:: python
-
-        runtime = assemble_runtime(config, spin_pulsar)
-        runtime.spin_pulsar is spin_pulsar
-        # True
-        runtime.registry.parameter_names == runtime.hybrid_model.parameter_names
-        # True
-
-    The immediate output is an in-memory :class:`RuntimeComponents`; no sampler
-    runs and no output directory is touched.
+    Measurement patterns expand only against measurement-owned names and merge
+    with exact physical/linear declarations, rejecting overlap.
+    :class:`ParameterRegistry` validates the combined specifications against
+    :class:`HybridModel`. The returned :class:`RuntimeComponents` is ready for
+    :func:`run_configured_runtime`; assembly performs no sampling or file writes.
     """
     measurement_model = build_timing_observation_model(
         spin_pulsar, config=config.measurement
@@ -248,14 +206,6 @@ def build_runtime(config: RunConfig) -> RuntimeComponents:
     Call :func:`assemble_runtime` directly for an existing in-memory pulsar;
     that function assembles the supplied data without applying this cutoff.
 
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        runtime = build_runtime(config)
-        type(runtime).__name__
-        # 'RuntimeComponents'
-
     Par/tim input writes its configured Feather file during loading. Sampling
     and run-directory snapshots remain downstream operations.
     """
@@ -284,18 +234,8 @@ def _run_nuts(
     """Run NUTS with its specific validated sampler configuration.
 
     The registry-built NumPyro model is passed without explicit initial values,
-    allowing NumPyro to initialize each chain independently.
-    The NUTS checkpoint is written atomically inside the configured output directory.
-    The immediate return value is :class:`arviz.InferenceData`;
-    final artifacts are written by :func:`run_configured_runtime`.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        idata = _run_nuts(model, sampler, output, progress_bar=False)
-        tuple(idata.posterior.sizes[name] for name in ("chain", "draw"))
-        # (sampler.num_chains, sampler.num_samples_per_chain)
+    allowing NumPyro to initialize each chain independently. Its checkpoint is
+    published atomically under ``output``.
     """
     return run_numpyro_model_nuts(
         model,
@@ -318,32 +258,10 @@ def _run_jaxns(
     *,
     progress_bar: bool,
 ) -> az.InferenceData:
-    """Run resumable local jaxns with paths owned by the run directory.
+    """Pass validated sampler settings and the run directory to JAXNS.
 
-    Reuse existing weighted results from ``ns_results.pkl`` without rewriting
-    them. Otherwise, native JAXNS starts or resumes from the ``nested_checkpoint``
-    directory, then the weighted results are saved atomically. The output
-    directory is assumed to belong to this model and sampling configuration.
-
-    ``dlogz`` bounds the remaining-evidence fraction for a depth pass;
-    ``logz_uncertainty`` sets the outer classic log-evidence uncertainty goal.
-    Sampling has no finite sample ceiling. ``checkpoint_every_s`` is the
-    minimum elapsed interval between periodic checkpoints at depth boundaries.
-    ``posterior_samples`` sets the equal-weight resample count. The returned
-    ``InferenceData`` carries those draws and native evidence diagnostics;
-    ``progress_bar`` controls JAXNS verbosity.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        idata = _run_jaxns(model, sampler, output, progress_bar=False)
-        (idata.attrs["log_z_mean"], idata.attrs["termination_reason"])
-        # (-123.4, 0)
-
-    The numerical values are illustrative. A zero termination reason alone
-    does not establish that the uncertainty goal was met. NetCDF, evidence,
-    and diagnostics artifacts are written by :func:`run_configured_runtime`.
+    See :func:`~psrspin.inference.nested.run_jaxns_model` for checkpoint,
+    completed-result reuse, and convergence semantics.
     """
     return run_jaxns_model(
         model,
@@ -380,19 +298,8 @@ def run_configured_runtime(
     accuracy. Nonconverged output, diagnostics, and evidence are persisted
     before :class:`RuntimeError` is raised.
 
-    Schematic example
-    -----------------
-    Given an assembled runtime with writable output:
-
-    .. code-block:: python
-
-        idata = run_configured_runtime(runtime, progress_bar=False)
-        type(idata).__name__
-        # 'InferenceData'
-        sorted(path.name for path in runtime.config.output.directory.iterdir())
-        # ['inputs', 'nuts_checkpoint.pkl', 'resolved_config.toml',
-        #  'sampler_diagnostics.json', 'samples.nc']
-
+    Common artifacts are ``resolved_config.toml``, ``samples.nc``, and
+    ``sampler_diagnostics.json``. NUTS also writes ``nuts_checkpoint.pkl``.
     A fresh successful JAXNS run also has ``evidence.json``, ``ns_results.pkl``,
     and a ``nested_checkpoint`` directory. With active improper-flat components,
     execution logs a warning and still saves the computed evidence. Its absolute

@@ -68,15 +68,6 @@ class TwoComponentPhysicalConfig(_StrictModel):
     ``lag`` from the required parameters while keeping ``delta_lag_0`` in its
     physical, unscaled units whenever that initial departure is explicit.
     Coordinate choice does not change the meaning of either prior setting.
-
-    >>> TwoComponentPhysicalConfig(kind="two_component").state_coordinates
-    'phic_omgc_omgs'
-    >>> config = TwoComponentPhysicalConfig(
-    ...     kind="two_component", state_coordinates="phic_omgc_xsdlag",
-    ...     initial_delta_lag="stationary_marginalized",
-    ... )
-    >>> config.marginalize_initial_delta_lag
-    True
     """
 
     kind: Literal["two_component"]
@@ -229,21 +220,6 @@ class MeasurementConfig(_StrictModel):
     ``parameters`` maps case-sensitive, whole-name glob patterns to validated
     prior or fixed-value declarations. Keys are preserved verbatim in resolved
     TOML. Matching occurs downstream against constructed measurement names.
-
-    Examples
-    --------
-    >>> measurement = MeasurementConfig(
-    ...     selection_flag="group", equad_convention="tnequad",
-    ...     ecorr_selection=(),
-    ... )
-    >>> measurement.equad_convention
-    'tnequad'
-    >>> measurement = MeasurementConfig.model_validate({
-    ...     "selection_flag": "f", "equad_convention": "t2equad",
-    ...     "ecorr_selection": [{"kind": "all_values", "flag": "f"}],
-    ... })
-    >>> measurement.ecorr_selection[0].kind
-    'all_values'
     """
 
     equad_convention: Literal["t2equad", "tnequad"]

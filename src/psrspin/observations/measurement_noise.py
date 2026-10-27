@@ -115,20 +115,12 @@ def build_ecorr_epoch_supports(
 class DiscoveryMeasurementEvaluation:
     """Terms needed to assemble measurement covariance in seconds squared.
 
-    ``diagonal_variance_s2`` contains the rowwise EFAC/EQUAD contribution.
+    ``diagonal_variance_s2`` has shape ``(n_rows,)`` and contains the rowwise
+    EFAC/EQUAD contribution.
     ``ecorr_coefficient_variance_s2`` contains one jitter variance per compact
-    support stored by :class:`DiscoveryMeasurementAdapter`.  This object does
-    not itself store a full row covariance; the flat oracle or timing-block
-    layer combines the terms.
-
-    Examples
-    --------
-    >>> result = DiscoveryMeasurementEvaluation(
-    ...     diagonal_variance_s2=np.array([1.0, 4.0]),
-    ...     ecorr_coefficient_variance_s2=np.array([0.25]),
-    ... )
-    >>> result.diagonal_variance_s2.tolist()
-    [1.0, 4.0]
+    support stored by :class:`DiscoveryMeasurementAdapter`, with shape
+    ``(n_supports,)`` in ``ecorr_support_rows`` order. The flat oracle or
+    timing-block layer combines these arrays into a full covariance.
     """
 
     diagonal_variance_s2: Any
@@ -175,14 +167,6 @@ class DiscoveryMeasurementAdapter:
         EQUAD and ECORR amplitudes use base-10 logarithmic coordinates, so
         those coordinates need no positivity constraint here. EFAC is
         represented directly and must be strictly positive.
-
-        Schematic example
-        -----------------
-        .. code-block:: python
-
-            domains = adapter.parameter_domains
-            domains["J1234+5678_A_efac"]
-            # ParameterDomain(low=0.0, low_inclusive=False)
         """
         return {
             name: ParameterDomain(low=0.0, low_inclusive=False)
@@ -204,16 +188,6 @@ class DiscoveryMeasurementAdapter:
         fixed geometry established during construction; optional dense
         covariance diagnostics live in :mod:`psrspin.reference`. Correlations
         between rows are assembled later from the supports and variances.
-
-        Schematic example
-        -----------------
-        .. code-block:: python
-
-            result = adapter.evaluate(measurement_parameters)
-            assert result.diagonal_variance_s2.shape == (spin_pulsar.n_rows,)
-            assert result.ecorr_coefficient_variance_s2.shape == (
-                len(adapter.ecorr_support_rows),
-            )
         """
         parameter_dict = dict(parameters)
         diagonal = self._measurement_noise.getN(parameter_dict)
@@ -248,17 +222,6 @@ def build_discovery_measurement_adapter(
     with their selection indices. An empty selection tuple gives no ECORR
     terms. The timing-block layer later adds these terms to each Kalman
     ``R_i``, including contributions from overlapping selections.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        adapter = build_discovery_measurement_adapter(
-            spin_pulsar, config=config
-        )
-        evaluation = adapter.evaluate(measurement_parameters)
-        # No Kalman measurement blocks are built until the observation layout
-        # combines ``evaluation`` with the compact ECORR supports.
     """
     from discovery import signals
 

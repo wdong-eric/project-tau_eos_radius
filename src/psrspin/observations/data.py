@@ -297,9 +297,6 @@ class SpinPulsar:
     def to_discovery_det_timing_design_view(self) -> SimpleNamespace:
         """Return a view used to construct the deterministic timing design matrix.
 
-        This view supplies the fields required by the
-        :class:`~psrspin.observations.design.DiscoveryLinearModel` build.
-
         :return: A simple namespace with the following attributes:
             - matrix: The timing design matrix.
             - labels: The labels for the timing design matrix columns.
@@ -323,18 +320,6 @@ class SpinPulsar:
         mutually exclusive EFAC/EQUAD groups in ``backend_flags``. Labels and
         row order are preserved. The measurement adapter resolves ECORR
         selections separately from the pulsar's flags.
-
-        Schematic example
-        -----------------
-        Given a flag with complete row coverage:
-
-        .. code-block:: python
-
-            view = spin_pulsar.to_discovery_measurement_view(selection_flag="be")
-            view.toas is spin_pulsar.pulsar.toas
-            # True
-            view.backend_flags is spin_pulsar.pulsar.flags["be"]
-            # True
         """
         # EFAC/EQUAD require a group label on every TOA.
         if selection_flag not in self.pulsar.flags:

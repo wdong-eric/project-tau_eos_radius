@@ -28,14 +28,6 @@ class StateSpaceObservationMoments:
     covariance
         Dense covariance in the same order, including both propagated physical
         state uncertainty and measurement covariance.
-
-    Examples
-    --------
-    >>> moments = StateSpaceObservationMoments(
-    ...     mean=np.array([1.0, -1.0]), covariance=np.eye(2)
-    ... )
-    >>> moments.mean.shape, moments.covariance.shape
-    ((2,), (2, 2))
     """
 
     mean: Any
@@ -49,14 +41,8 @@ def _realized_flat_indices(kf_inputs: PreparedKFInputs) -> np.ndarray:
     The returned indices address ``kf_inputs.y.reshape(-1)`` and arrays with
     the same first two dimensions.
 
-    Examples
-    --------
-    >>> from types import SimpleNamespace
-    >>> toy = SimpleNamespace(
-    ...     y=np.zeros((3, 2)), obs_dim_by_epoch=np.array([1, 2, 1])
-    ... )
-    >>> _realized_flat_indices(toy).tolist()
-    [0, 2, 3, 4]
+    For padded width two and realized counts ``[1, 2, 1]``, the indices are
+    ``[0, 2, 3, 4]``; positions 1 and 5 are padding.
     """
     max_obs_dim = int(kf_inputs.y.shape[1])
     return np.concatenate(
