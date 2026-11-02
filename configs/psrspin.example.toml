@@ -11,7 +11,7 @@ schema_version = 3
 # float64 precision; leave it false for production preprocessing on OzSTAR.
 [input]
 kind = "partim"
-timing_engine = "pint" # or "tempo2"
+timing_engine = "pint"                   # or "tempo2"
 parfile = "path/to/source.par"
 timfile = "path/to/source.tim"
 feather_path = "prepared/source.feather"
@@ -38,6 +38,25 @@ selection_flag = "be"
 equad_convention = "t2equad"
 ecorr_selection = [{ kind = "all_values", flag = "be" }]
 
+# Case-sensitive full-name patterns apply only to measurement parameters.
+# Each constructed name must match exactly one pattern, and every pattern must
+# be used. Exact names are also allowed; overlapping declarations are errors.
+# Resolved TOML retains these patterns. Use *_log10_tnequad when selecting tnequad.
+[measurement.parameters."*_efac"]
+kind = "log_uniform"
+low = 0.1
+high = 10.0
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "uniform"
+low = -10.0
+high = -3.0
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "uniform"
+low = -10.0
+high = -3.0
+
 # This example uses (delta_phi_c, delta_omega_c, a), where
 # a = x_s * (lag - delta_omega_c + delta_omega_s) and x_s = ratio / (1 + ratio).
 # To use the original state, select "phic_omgc_omgs" and enable the fixed lag
@@ -53,6 +72,20 @@ kind = "two_component"
 state_coordinates = "phic_omgc_xsdlag"
 initial_delta_lag = "stationary_marginalized"
 phase_spin_spindown = "improper_flat_marginalized"
+
+# Torque-noise intensity in (xi_c, xi_s), normalized by total inertia.
+# Each entry has units rad^2 s^-3.
+[physical.torque_noise]
+covariance = [
+    [
+        "Q_c / (1 + ratio)**2",
+        "0",
+    ],
+    [
+        "0",
+        "Q_xitot - Q_c / (1 + ratio)**2",
+    ],
+]
 
 # Mode counts are numbers of positive Fourier frequencies. The optional
 # achromatic component is a named robustness term, not part of the physical
@@ -100,8 +133,9 @@ kind = "log_uniform"
 low = 1.0e-30
 high = 1.0e-18
 
-# Its log-uniform lower bound is max(low, Q_c / (1 + ratio)^2),
-# ensuring non-negative superfluid noise.
+# Parameter declarations specify base priors. Their joint distribution is
+# conditioned on the configured torque-noise covariance being PSD.
+# This conditioning can change the marginal distributions of the parameters.
 [parameters.Q_xitot]
 kind = "log_uniform"
 low = 1.0e-30
@@ -148,25 +182,6 @@ high = 1.0e-18
 # low = -1.0e-10
 # high = 1.0e-10
 
-# Case-sensitive full-name patterns apply only to measurement parameters.
-# Each constructed name must match exactly one pattern, and every pattern must
-# be used. Exact names are also allowed; overlapping declarations are errors.
-# Resolved TOML retains these patterns. Use *_log10_tnequad when selecting tnequad.
-[measurement.parameters."*_efac"]
-kind = "log_uniform"
-low = 0.1
-high = 10.0
-
-[measurement.parameters."*_log10_t2equad"]
-kind = "uniform"
-low = -10.0
-high = -3.0
-
-[measurement.parameters."*_log10_ecorr"]
-kind = "uniform"
-low = -10.0
-high = -3.0
-
 # These two parameters are required only because n_dm_fourier_modes is nonzero.
 # Discovery retains their exact pulsar-qualified names and log10 amplitude
 # convention.
@@ -191,6 +206,14 @@ checkpoint_every = 250
 num_chains = 1
 chain_method = "sequential"
 target_accept = 0.9
+# Optional NUTS sampling bounds; omit this table for JAXNS.
+# Bounds are intersected with the numeric base-prior interval.
+# A log prior-mass correction preserves the joint-conditioned prior.
+# Supply lower and/or upper; omitted endpoints use base-prior bounds.
+# Ensure coverage of all covariance-valid values at each parent setting.
+# [sampler.reparameterization]
+# parameter = "Q_xitot"
+# lower = "Q_c / (1 + ratio)**2"
 
 # To use jaxns, replace the sampler table above with the following fields.
 # posterior_samples is the final equal-weight resample count. The initial root
@@ -207,6 +230,8 @@ target_accept = 0.9
 # logz_uncertainty = 0.05
 # checkpoint_every_s = 1800.0
 # allocation_target = "posterior_improving"
+# Independent base-prior draws used to estimate the covariance-valid fraction.
+# prior_mass_est_draws = 100000
 
 # The CLI may override only this operational destination (and progress display).
 [output]

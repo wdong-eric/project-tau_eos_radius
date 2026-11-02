@@ -21,8 +21,8 @@ state-space formulation.
    measurement block. Zero padding adds no realized observations.
 6. `ParameterRegistry` assigns every public likelihood parameter one owner and
    one proper prior or fixed value. Its NumPyro builder serves NUTS and its
-   native JAXNS builder serves local nested sampling. Both use the same
-   likelihood and normalized conditional-prior convention.
+   native JAXNS builder serves local nested sampling. Both preserve the declared
+   joint base-prior density and the same covariance-support rejection in the likelihood.
 
 ```text
 .par/.tim -> Enterprise (PINT or Tempo2) -> Feather -> SpinPulsar
@@ -90,6 +90,49 @@ CONFIG.toml + SpinPulsar
   residual simulator using the assembled physical dynamics, Discovery
   measurement terms, and marginalized linear components in dataset array order.
 
+## Torque covariance and priors
+
+Two-component configurations require `physical.torque_noise.covariance`, a
+symmetric 2-by-2 matrix of expression strings. Its coordinates are `(xi_c, xi_s)`,
+the stochastic torques divided by total inertia; entries are continuous-time
+intensities in `rad^2 s^-3`. Noise parameter names are chosen by the configuration
+and declared under `[parameters]`, alongside `tau`, `ratio`, and other physical
+parameters. For example, the former independent-noise parametrization is:
+
+```toml
+[physical.torque_noise]
+covariance = [
+    ["Q_c / (1 + ratio)**2", "0"],
+    ["0", "Q_xitot - Q_c / (1 + ratio)**2"],
+]
+```
+
+SymPy simplifies expressions and checks symbolic symmetry at setup. Runtime
+assembly compiles a JAX evaluator once; sampling evaluates it numerically.
+The physical builders receive `TwoComponentParamSet(tau, ratio, C_xi)` and use
+the full covariance, including its off-diagonal entry, in both coordinate systems.
+
+All parameter declarations define the joint base prior `p0(z)`. The physical
+prior is `p_phys(z) = p0(z) * indicator[C_xi(z) is PSD] / alpha`, where `alpha`
+is the covariance-valid probability under `p0`. Conditioning can change the
+noise and ratio marginals; no parameter receives an automatic conditional bound.
+`HybridModel.log_likelihood` checks finite numerical PSD support before physical
+likelihood evaluation, using `jax.lax.cond` to return `-inf` for invalid proposals.
+Singular and zero covariances are allowed, with the roundoff convention documented
+in `_factor_torque_covariance`. Prior-mass estimation uses this same criterion.
+
+NUTS optionally accepts `[sampler.reparameterization]` with one sampled `parameter`
+and expression-valued `lower` and/or `upper` bounds. The registry compiles these
+once, draws the selected uniform or log-uniform parameter last, and intersects
+the evaluated bounds with its numeric base-prior interval. A `log(w)` factor,
+where `w` is the retained base-prior mass, preserves the joint-conditioned target.
+Users must ensure their bounds cover every covariance-valid value at each parent
+setting; coverage is not inferred. Empty intervals receive `-inf`, and the
+covariance guard still applies. JAXNS and `alpha` estimation use the base priors.
+
+The hard support boundary can cause NUTS divergences; correct rejection does not
+establish adequate mixing. Check sampler diagnostics for each configuration.
+
 ## Two-component state coordinates
 
 `physical.state_coordinates` selects the three-state representation:
@@ -116,10 +159,6 @@ Simulated state columns follow this setting; the third column is not always a
 superfluid frequency. Equal random seeds need not produce identical realizations
 across coordinate choices because covariance factorizations can differ.
 
-The common explicit physical parameters are `tau`, `ratio`, `Q_xitot`, and
-`Q_c = Q_xic / x_c**2`. A sampled `Q_xitot` has a conditional log-uniform
-lower bound `max(low, Q_c / (1 + ratio)**2)` to keep superfluid noise
-non-negative. The declared priors on `Q_c` and `ratio` retain their marginals.
 The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
 `delta_omgc_dot` as explicit parameters or integrates their physical response
 columns under an improper flat prior after KF whitening. The two-component-only
@@ -135,14 +174,16 @@ coordinates:
 An explicit `delta_lag_0` always retains its physical rad/s units and prior.
 With marginalization, the conditional `P0` has only its third diagonal entry
 nonzero. In scaled coordinates its stationary value is
-`tau * (ratio**2 * Q_xic + Q_xis) / 2`, evaluated directly to avoid division by
-`x_s**2`. The multiplier, when selected, is applied once to this variance.
+`tau * (ratio**2 * C11 - 2 * ratio * C12 + C22) / 2`, where `Cij` are entries of
+`C_xi`. The implementation evaluates this through nonnegative factorized torque
+contributions to reduce cancellation. The original-coordinate variance divides
+this value by `x_s**2`. The multiplier, when selected, is applied once.
 Phase and common-spin uncertainty handled by sampling or external marginalization
 is not counted again in `P0`. Stationarity here refers to the relaxing departure,
 not the full phase/frequency process.
 
 Discovery parameter names are retained exactly as produced by its pinned
-factories. In the deterministic `Q_xitot=0` limit,
+factories. In the deterministic `C_xi=0` limit,
 `ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
 the crust mean identifies only their product `x_s * delta_lag_0`.
 
@@ -187,7 +228,10 @@ files remain uncut so saved runs apply the same cut exactly once.
 To migrate a schema-v2 run config, set `schema_version = 3`, retain its existing
 par/tim fields, and add `kind = "partim"`, `timing_engine = "pint"`, and an explicit
 `feather_path`. Alternatively, prepare Feather and replace the entire input
-section as above. In-memory configurations need only the version change.
+section as above. Two-component configs, including in-memory configurations,
+also require the explicit torque covariance shown above. Keeping the old noise
+expressions preserves the likelihood parametrization, but joint prior conditioning
+changes the prior from the former conditional-bound convention.
 There is no automatic migration, including for completed-run configs used by
 `corner`. Migrating a config does not certify numerical equivalence to an old
 timing evaluation. Preserve historical results and configs before migrating;
@@ -253,6 +297,18 @@ Nested output is marked converged when JAXNS returns no hard-stop reason and
 the classic estimated log-evidence uncertainty meets the configured target.
 That precision estimate does not certify that all likelihood modes were found.
 Diagnostic artifacts are written before an unmet goal raises an error.
+
+JAXNS retains covariance-invalid draws with zero likelihood, so its raw evidence
+is `Z_base`. `evidence.json` preserves `log_z_mean` and `log_z_uncert` and adds
+`log_z_phys = log_z_mean - log(alpha)`. For two-component runs, independent base-prior
+draws estimate `alpha` using covariance evaluations only; `prior_mass` records
+the estimate, accepted count, draw count, and seed (`sampler.seed + 2`).
+`prior_mass_est_draws` defaults to 100,000. One-component runs use analytic
+`alpha = 1`. Zero accepted draws leave `log_z_phys` null and emit a warning;
+they do not establish that the true probability is zero. The correction is a
+point estimate: alpha uncertainty is not currently estimated or propagated,
+and `log_z_uncert` remains the raw JAXNS uncertainty. Posterior samples and
+normalized weights need no correction; NetCDF evidence attributes remain raw.
 
 Jaxns runs with active improper-flat components emit a warning and still save
 their computed evidence. Absolute evidence depends on arbitrary improper-prior

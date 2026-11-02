@@ -1,7 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypeAlias
+from typing import TypeAlias, assert_never
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Float
@@ -170,34 +171,8 @@ class HybridModel:
         """Return the combined physical and timing flat-prior dimension."""
         return self._flat_design_mat.shape[-1]
 
-    def log_likelihood(self, parameters: Mapping[str, Scalar]):
-        """Evaluate the marginal log likelihood at one explicit parameter point.
-
-        ``parameters`` follows the mapping contract in :class:`HybridModel`.
-
-        The calculation integrates Gaussian physical-state uncertainty and
-        linear coefficients with proper Gaussian priors, together with any
-        declared improper-flat physical or retained-timing coefficients.
-        The combined flat response columns must be linearly independent on
-        the realized observations.
-
-        Returns
-        -------
-        scalar JAX array
-            Float64 log likelihood including every realized observation,
-            starting at the first epoch. Priors on the explicit parameters
-            are applied separately by the inference model.
-
-        Notes
-        -----
-        With no improper-flat coefficients, the result includes the full
-        Gaussian normalization. With flat coefficients, it uses unit density
-        relative to their declared coefficient coordinates. Its absolute
-        normalization then contains an arbitrary improper-prior constant;
-        evidence comparisons require the same measure and normalization
-        conventions to cancel. See :func:`~psrspin.reference.dense_hybrid_loglike`
-        for the equivalent dense expression.
-        """
+    def _log_likelihood_on_support(self, parameters: Mapping[str, Scalar]):
+        """Evaluate the timing likelihood assuming valid physical covariance."""
         kf_inputs, proper_design = self.prepare(parameters)
         combined_design = jnp.concatenate(
             [proper_design, self._flat_design_mat], axis=-1
@@ -236,6 +211,50 @@ class HybridModel:
             self._WHITENED_DESIGN_MATRIX_KEY: proper_design_perp,
         }
         return self._kernel_product(woodbury_inputs) - 0.5 * normalization
+
+    def log_likelihood(self, parameters: Mapping[str, Scalar]):
+        """Evaluate the marginal log likelihood at one explicit parameter point.
+
+        ``parameters`` follows the mapping contract in :class:`HybridModel`.
+
+        The calculation integrates Gaussian physical-state uncertainty and
+        linear coefficients with proper Gaussian priors, together with any
+        declared improper-flat physical or retained-timing coefficients.
+        The combined flat response columns must be linearly independent on
+        the realized observations.
+
+        Returns
+        -------
+        scalar JAX array
+            Float64 log likelihood including every realized observation,
+            starting at the first epoch. Priors on the explicit parameters are
+            applied separately by the inference model. Returns negative infinity
+            when the two-component torque covariance is outside numerical PSD support.
+
+        Notes
+        -----
+        With no improper-flat coefficients, the result includes the full
+        Gaussian normalization. With flat coefficients, it uses unit density
+        relative to their declared coefficient coordinates. Its absolute
+        normalization then contains an arbitrary improper-prior constant;
+        evidence comparisons require the same measure and normalization
+        conventions to cancel. See :func:`~psrspin.reference.dense_hybrid_loglike`
+        for the equivalent dense expression.
+        """
+        physical_params, _, _ = self._partition_parameters(parameters)
+        physical_model = self.physical_model
+        match physical_model:
+            case OneComponentTimingModel():
+                return self._log_likelihood_on_support(parameters)
+            case TwoComponentTimingModel():
+                return jax.lax.cond(
+                    physical_model.torque_covariance_is_valid(physical_params),
+                    self._log_likelihood_on_support,
+                    lambda _: jnp.asarray(-jnp.inf, dtype=jnp.float64),
+                    parameters,
+                )
+            case _:
+                assert_never(physical_model)
 
     def prepare(self, parameters: Mapping[str, Scalar]):
         """Evaluate state-space arrays and pack proper linear response columns.

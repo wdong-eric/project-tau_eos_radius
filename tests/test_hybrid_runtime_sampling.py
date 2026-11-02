@@ -76,7 +76,19 @@ def _spin_pulsar(residual_s=None) -> SpinPulsar:
     )
 
 
-def _hybrid_model(spin_pulsar):
+def _independent_torque_covariance(Q_c, Q_xitot, ratio):
+    crust_power = Q_c / (1.0 + ratio) ** 2
+    return jnp.diag(jnp.array([crust_power, Q_xitot - crust_power]))
+
+
+def _hybrid_model(
+    spin_pulsar,
+    *,
+    torque_noise_covariance=(
+        ("Q_c", "Q_xitot", "ratio"),
+        _independent_torque_covariance,
+    ),
+):
     measurement_model = build_timing_observation_model(
         spin_pulsar,
         config=MeasurementConfig(
@@ -96,7 +108,10 @@ def _hybrid_model(spin_pulsar):
         timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(measurement_model.state_time_s),
+        TwoComponentTimingModel(
+            measurement_model.state_time_s,
+            torque_noise_covariance=torque_noise_covariance,
+        ),
         measurement_model,
         linear_design_model,
     )
@@ -152,13 +167,23 @@ def _assert_phase_recovery(samples):
 
 
 @pytest.mark.parametrize("backend", ["nuts", "jaxns"])
-def test_conditional_noise_prior_sampler_and_exact_evidence(
+def test_joint_covariance_support_sampler_and_exact_evidence(
     backend, monkeypatch, tmp_path
 ):
-    """L=r/4 gives a uniform posterior in r and Z=3/(4 log 4)."""
-    hybrid, _ = _hybrid_model(_spin_pulsar())
-    # Use the canonical registry and physical domains with a known likelihood.
-    monkeypatch.setattr(hybrid, "log_likelihood", lambda p: jnp.log(p["ratio"] / 4.0))
+    """rho ~ U(-2, 2), |rho| <= 1 and L=(rho+2)/3 give Z_base=1/3."""
+    hybrid, _ = _hybrid_model(
+        _spin_pulsar(),
+        torque_noise_covariance=(
+            ("torque_correlation",),
+            lambda rho: 1.0e-24 * jnp.array([[1.0, rho], [rho, 1.0]]),
+        ),
+    )
+    # Keep the real covariance guard around this analytically integrable likelihood.
+    monkeypatch.setattr(
+        hybrid,
+        "_log_likelihood_on_support",
+        lambda p: jnp.log((p["torque_correlation"] + 2.0) / 3.0),
+    )
     specifications = {
         name: FixedParameterSpec(value=0.0) for name in hybrid.parameter_names
     }
@@ -168,9 +193,8 @@ def test_conditional_noise_prior_sampler_and_exact_evidence(
         )
     specifications.update(
         tau=FixedParameterSpec(value=1.0),
-        ratio=LogUniformParameterSpec(low=1.0, high=4.0),
-        Q_c=LogUniformParameterSpec(low=1.0e-24, high=16.0e-24),
-        Q_xitot=LogUniformParameterSpec(low=1.0e-27, high=8.0e-24),
+        ratio=FixedParameterSpec(value=1.0),
+        torque_correlation=UniformParameterSpec(low=-2.0, high=2.0),
     )
     registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
     model = registry.make_numpyro_model(hybrid)
@@ -186,46 +210,34 @@ def test_conditional_noise_prior_sampler_and_exact_evidence(
             progress_bar=False,
         )
         diagnostics = summarize_nuts_diagnostics(idata)
-        assert diagnostics["divergence_count"] == 0
+        # Hard support boundaries can cause divergences. This checks the target
+        # distribution and continued sampling, not production NUTS convergence.
         assert diagnostics["r_hat_max"] < 1.03
     else:
         idata = run_jaxns_model(
             registry.make_jaxns_model(hybrid),
             2000,
             seed=918,
-            root_alloc_degree_per_dim=43,
+            root_alloc_degree_per_dim=128,
             allocation_target="uniform",
             dlogz=0.001,
-            # The independence checks also need resolved nuisance marginals;
-            # 0.05 can be satisfied by the initial prior population alone.
-            logz_uncertainty=0.01,
+            logz_uncertainty=0.03,
             output_dir=tmp_path,
             checkpoint_every_s=60.0,
             progress_bar=False,
         )
-        exact_log_z = np.log(3.0 / (4.0 * np.log(4.0)))
+        exact_log_z = -np.log(3.0)
         assert idata.attrs["converged"] == 1
         assert abs(idata.attrs["log_z_mean"] - exact_log_z) < max(
             0.08, 4.0 * idata.attrs["log_z_uncert"]
         )
     assert set(idata.posterior.data_vars) == set(registry.sampled_names)
-    r, qc, total = (
-        np.asarray(idata.posterior[name]).ravel()
-        for name in ("ratio", "Q_c", "Q_xitot")
-    )
-    assert np.all((1.0 < r) & (r < 4.0))
-    assert np.all((1.0e-24 < qc) & (qc < 16.0e-24))
-    lower = qc / (1.0 + r) ** 2
-    assert np.all((lower < total) & (total < 8.0e-24))
-    assert abs(np.mean(r) - 2.5) < 0.15
-    # These two transformed coordinates must remain uniform and independent of r.
-    log_crust_unit = np.log(qc / 1.0e-24) / np.log(16.0)
-    total_unit = np.log(total / lower) / np.log(8.0e-24 / lower)
-    for unit in (log_crust_unit, total_unit):
-        assert abs(np.mean(unit) - 0.5) < 0.07
-        assert abs(np.var(unit) - 1.0 / 12.0) < 0.025
-        assert abs(np.corrcoef(r, unit)[0, 1]) < 0.15
-    idata.to_netcdf(tmp_path / f"conditional_{backend}.nc")
+    correlation = np.asarray(idata.posterior["torque_correlation"]).ravel()
+    assert np.isfinite(correlation).all()
+    assert np.all(np.abs(correlation) <= 1.0)
+    # The normalized posterior is (rho + 2) / 4 on [-1, 1].
+    assert abs(np.mean(correlation) - 1.0 / 6.0) < 0.08
+    assert abs(np.var(correlation) - 11.0 / 36.0) < 0.06
 
 
 def _likelihood_at_posterior_mean(hybrid_model, registry, posterior):

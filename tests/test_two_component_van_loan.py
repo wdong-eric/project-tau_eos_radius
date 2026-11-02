@@ -12,20 +12,31 @@ PARAMS = {
     "lag": -2.5e-3,
     "omgc_dot": 7.0e-12,
     "ratio": 0.23 / 0.77,
-    "Q_xitot": 4.0e-24,
-    "Q_c": 4.0e-24 * 0.61 / 0.77**2,
+    "C_xi": np.diag([2.44e-24, 1.56e-24]),
 }
 
 
 @pytest.mark.parametrize("tau", [0.02, 1234.5, 1.0e8])
-def test_projected_four_state_oracle_agrees_with_production(tau):
+@pytest.mark.parametrize("torque_correlation", [-1.0, -0.5, 0.0, 0.5, 1.0])
+def test_projected_four_state_oracle_agrees_with_production(tau, torque_correlation):
     dts = tau * np.array([0.0, 1.0e-12, 2.0e-8, 3.0e-3, 0.07, 1.3, 40.0, 8.0e4])
-    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, tau=tau, **PARAMS)
+    C_xi = PARAMS["C_xi"].copy()
+    C12 = torque_correlation * np.sqrt(C_xi[0, 0] * C_xi[1, 1])
+    C_xi[0, 1] = C_xi[1, 0] = C12
+    reference_parameters = PARAMS | {"C_xi": C_xi}
+    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(
+        dts, tau=tau, **reference_parameters
+    )
     F_reference, Q_reference, B_reference = project_four_state_to_observed_three_state(
         F4, Q4, B4
     )
-    F_production, Q_production, B_production = (
-        two_component.make_KFmats_FQB_phic_omgc_omgs(dts=dts, tau=tau, **PARAMS)
+    params = two_component.TwoComponentParamSet(
+        tau=tau,
+        ratio=PARAMS["ratio"],
+        C_xi=C_xi,
+    )
+    F_production, Q_production, B_production = two_component.make_KFmats_FQB_phic_omgc_omgs(
+        dts=dts, params=params, lag=PARAMS["lag"], omgc_dot=PARAMS["omgc_dot"]
     )
 
     assert F4.shape == (dts.size, 4, 4)
@@ -47,7 +58,6 @@ def test_process_covariance_matches_oracle_near_torque_endpoints(crust_fraction)
     _PARAMS = {
         "tau": 1e8,
         "ratio": 1.0,
-        "Q_xitot": 1e-24,
         "lag": 0.0,
         "omgc_dot": 0.0,
     }
@@ -56,11 +66,18 @@ def test_process_covariance_matches_oracle_near_torque_endpoints(crust_fraction)
         [1.0e-8, 9.9e-6, 1.01e-5, 0.99 * switch, 1.01 * switch, 0.099, 0.1, 0.101]
     )
     dts = u * _PARAMS["tau"]
-    Q_c = _PARAMS["Q_xitot"] * crust_fraction * (1.0 + _PARAMS["ratio"]) ** 2
-    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(dts, Q_c=Q_c, **_PARAMS)
+    C_xi = 1.0e-24 * np.diag([crust_fraction, 1.0 - crust_fraction])
+    F4, Q4, B4 = make_two_component_fqb_van_loan_four_state(
+        dts, C_xi=C_xi, **_PARAMS
+    )
     _, Q_ref, _ = project_four_state_to_observed_three_state(F4, Q4, B4)
+    params = two_component.TwoComponentParamSet(
+        tau=_PARAMS["tau"],
+        ratio=_PARAMS["ratio"],
+        C_xi=C_xi,
+    )
     _, Q_production, _ = two_component.make_KFmats_FQB_phic_omgc_omgs(
-        dts=dts, Q_c=Q_c, **_PARAMS
+        dts=dts, params=params, lag=_PARAMS["lag"], omgc_dot=_PARAMS["omgc_dot"]
     )
     np.testing.assert_allclose(np.asarray(Q_production), Q_ref, rtol=1.0e-8, atol=0.0)
 
@@ -97,14 +114,31 @@ def test_van_loan_zero_interval_has_exact_identity_transition():
     np.testing.assert_array_equal(B[0], np.zeros(4))
 
 
-def test_van_loan_rejects_negative_superfluid_noise():
-    with pytest.raises(ValueError, match="Q_xis.*non-negative"):
+def test_van_loan_zero_torque_has_zero_process_covariance():
+    dts = 73.0 * np.array([0.0, 1.0e-12, 0.03, 2.0, 8.0e4])
+    parameters = PARAMS | {"C_xi": np.zeros((2, 2))}
+    _, Q, _ = make_two_component_fqb_van_loan_four_state(
+        dts, tau=73.0, **parameters
+    )
+    np.testing.assert_array_equal(Q, np.zeros((dts.size, 4, 4)))
+
+
+@pytest.mark.parametrize(
+    "C_xi",
+    [
+        pytest.param(np.diag([1.0, -0.5]), id="negative_diagonal"),
+        pytest.param(
+            np.array([[1.0, 2.0], [2.0, 1.0]]), id="excessive_cross_correlation"
+        ),
+    ],
+)
+def test_van_loan_rejects_invalid_torque_covariance(C_xi):
+    with pytest.raises(ValueError, match="C_xi.*positive semidefinite"):
         make_two_component_fqb_van_loan_four_state(
             np.array([1.0]),
             tau=2.0,
             ratio=1.0,
-            Q_c=4.0,
-            Q_xitot=0.5,
+            C_xi=C_xi,
             lag=0.0,
             omgc_dot=0.0,
         )

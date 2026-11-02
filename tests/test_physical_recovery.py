@@ -1,4 +1,5 @@
 import arviz as az
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -93,7 +94,20 @@ def _hybrid_model(spin_pulsar):
     )
     return (
         HybridModel(
-            TwoComponentTimingModel(measurement_model.state_time_s),
+            TwoComponentTimingModel(
+                measurement_model.state_time_s,
+                torque_noise_covariance=(
+                    ("Q_c", "Q_xitot", "ratio"),
+                    lambda Q_c, Q_xitot, ratio: jnp.diag(
+                        jnp.array(
+                            [
+                                Q_c / (1.0 + ratio) ** 2,
+                                Q_xitot - Q_c / (1.0 + ratio) ** 2,
+                            ]
+                        )
+                    ),
+                ),
+            ),
             measurement_model,
             linear_design_model,
         ),

@@ -38,6 +38,9 @@ ecorr_selection = []
 [physical]
 kind = "two_component"
 
+[physical.torque_noise]
+covariance = [["Q_c", "0"], ["0", "0"]]
+
 [linear_components]
 n_dm_fourier_modes = 2
 n_chromatic_fourier_modes = 0
@@ -322,7 +325,9 @@ def test_measurement_expansion_rejects_incomplete_or_ambiguous_declarations(
 def test_feather_input_resolves_relative_path_and_round_trips(tmp_path):
     payload = __import__("tomllib").loads(_toml())
     payload["input"] = {
-        "kind": "feather", "path": "data/timing.feather", "ignore_first_days": 12.5
+        "kind": "feather",
+        "path": "data/timing.feather",
+        "ignore_first_days": 12.5,
     }
     path = tmp_path / "run.toml"
     path.write_text(resolved_config_toml(RunConfig.model_validate(payload)))
@@ -354,8 +359,12 @@ def test_partim_input_requires_an_explicit_timing_engine(engine):
         {"kind": "feather", "path": "timing.feather", "parfile": "source.par"},
         {"kind": "feather", "path": "timing.feather", "allow_reduced_precision": True},
         {"kind": "feather", "path": "timing.feather", "ignore_first_days": -1.0},
-        {"kind": "partim", "parfile": "source.par", "timfile": "source.tim",
-         "timing_engine": "pint"},
+        {
+            "kind": "partim",
+            "parfile": "source.par",
+            "timfile": "source.tim",
+            "timing_engine": "pint",
+        },
     ],
 )
 def test_input_union_rejects_missing_tags_and_incompatible_fields(source):
@@ -429,6 +438,107 @@ def test_two_component_noise_declaration_survives_resolved_toml(specification):
 
     assert resolved["parameters"]["Q_c"] == specification.model_dump()
     assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize("name", ["Q_total", "total_torque_power"])
+@pytest.mark.parametrize(
+    "specification",
+    [
+        UniformParameterSpec(low=1.0e-23, high=1.0e-22),
+        LogUniformParameterSpec(low=1.0e-23, high=1.0e-22),
+    ],
+)
+def test_covariance_parameters_preserve_base_prior_declarations(name, specification):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["ratio"] = FixedParameterSpec(value=0.25)
+    payload["parameters"][name] = specification
+    noise = payload["physical"]["torque_noise"]
+    noise["covariance"] = [
+        ["Q_c / (1 + ratio)**2", "0"],
+        ["0", f"{name} - Q_c / (1 + ratio)**2"],
+    ]
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"][name] == specification.model_dump()
+    assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        None,
+        {"lower": "Q_c"},
+        {"upper": "1.0e-23"},
+        {"lower": "Q_c", "upper": "1.0e-23"},
+    ],
+    ids=("omitted", "lower", "upper", "both"),
+)
+def test_sampling_bounds_round_trip_preserves_numeric_base_priors(bounds):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["Q_total"] = payload["parameters"]["Q_c"].copy()
+    payload["physical"]["torque_noise"]["covariance"] = [
+        ["Q_c", "0"],
+        ["0", "Q_total - Q_c"],
+    ]
+    if bounds is not None:
+        payload["sampler"]["reparameterization"] = {
+            "parameter": "Q_total",
+            **bounds,
+        }
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"] == payload["parameters"]
+    if bounds is None:
+        assert "reparameterization" not in resolved["sampler"]
+    else:
+        assert resolved["sampler"]["reparameterization"] == {
+            "parameter": "Q_total",
+            **bounds,
+        }
+    assert RunConfig.model_validate(resolved) == config
+
+
+def test_sampling_bounds_require_an_endpoint():
+    payload = __import__("tomllib").loads(_toml())
+    payload["sampler"]["reparameterization"] = {"parameter": "Q_c"}
+
+    with pytest.raises(ValidationError, match="at least one of lower or upper"):
+        RunConfig.model_validate(payload)
+
+
+def test_covariance_accepts_nonlinear_parameter_dependence():
+    payload = __import__("tomllib").loads(_toml())
+    noise = payload["physical"]["torque_noise"]
+    noise["covariance"] = [["Q_c**2", "0"], ["0", "0"]]
+
+    config = RunConfig.model_validate(payload)
+    assert config.physical.torque_noise.covariance == (
+        ("Q_c**2", "0"),
+        ("0", "0"),
+    )
+
+
+@pytest.mark.parametrize(
+    "covariance, message",
+    [
+        ([["Q_c", "Q_c"], ["0", "Q_c"]], "must be symmetric"),
+        (
+            [["Q_c", "cross_power"], ["cross_power", "Q_c"]],
+            "missing explicit parameters=.*cross_power",
+        ),
+    ],
+    ids=("asymmetric", "undeclared-symbol"),
+)
+def test_covariance_requires_symmetry_and_declared_symbols(covariance, message):
+    payload = __import__("tomllib").loads(_toml())
+    payload["physical"]["torque_noise"]["covariance"] = covariance
+
+    with pytest.raises(ValidationError, match=message):
+        RunConfig.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -679,33 +789,32 @@ def test_schema_rejects_invalid_prior_and_sampler_bounds(tmp_path):
             load_run_config(path)
 
 
-def test_schema_rejects_scalar_type_coercion_and_unbounded_seeds(tmp_path):
+def test_schema_rejects_scalar_type_coercion_and_accepts_large_seeds(tmp_path):
     for replacement in (
         ("low = 1.0\n", "low = false\n"),
         ("seed = 4", 'seed = "4"'),
         ("allow_reduced_precision = true", 'allow_reduced_precision = "true"'),
-        ("seed = 4", f"seed = {2**63 - 1}"),
     ):
         path = tmp_path / "coercion.toml"
         path.write_text(_toml().replace(*replacement))
         with pytest.raises(ValidationError):
             load_run_config(path)
 
-    maximum_seed = 2**63 - 2
-    accepted = tmp_path / "maximum-seed.toml"
-    accepted.write_text(_toml().replace("seed = 4", f"seed = {maximum_seed}"))
-    assert load_run_config(accepted).sampler.seed == maximum_seed
+    large_seed = 2**63 - 2
+    accepted = tmp_path / "large-seed.toml"
+    accepted.write_text(_toml().replace("seed = 4", f"seed = {large_seed}"))
+    assert load_run_config(accepted).sampler.seed == large_seed
 
     payload = __import__("tomllib").loads(_toml())
     payload["sampler"] = {
         "backend": "jaxns",
-        "seed": maximum_seed,
+        "seed": large_seed,
         "posterior_samples": 20,
         "root_alloc_degree_per_dim": 16,
         "dlogz": 0.1,
         "checkpoint_every_s": 10.0,
     }
-    assert RunConfig.model_validate(payload).sampler.seed == maximum_seed
+    assert RunConfig.model_validate(payload).sampler.seed == large_seed
 
 
 def test_inline_timing_prior_accepts_labeled_unit_bearing_spd_covariance():

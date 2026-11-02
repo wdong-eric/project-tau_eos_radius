@@ -24,6 +24,7 @@ dependencies = [
     "pydantic>=2.7.0",
     "scienceplots>=2.2.1",
     "scipy>=1.13.0",
+    "sympy>=1.14.0",
     "tomlkit>=0.14.0",
     "tqdm>=4.67.3",
     "xarray>=2024.1.0",

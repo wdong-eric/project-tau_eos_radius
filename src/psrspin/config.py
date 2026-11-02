@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, assert_never
 
 import numpy as np
+import sympy
 import tomlkit
 from pydantic import (
     BaseModel,
@@ -20,10 +22,13 @@ from pydantic import (
     model_validator,
 )
 
-from psrspin.parameters import ParameterSpec, match_parameter_pattern
-
-# Use nonnegative signed-64-bit seeds; nested resampling also uses ``seed + 1``.
-_MAX_SEED = 2**63 - 2
+from psrspin.parameters import (
+    ParameterSpec,
+    match_parameter_pattern,
+    LogUniformParameterSpec,
+    UniformParameterSpec,
+)
+from psrspin.statespace._shapes import Array, Scalar
 
 
 class _StrictModel(BaseModel):
@@ -59,6 +64,52 @@ class FeatherConfig(_StrictModel):
 InputConfig = Annotated[PartimInputConfig | FeatherConfig, Field(discriminator="kind")]
 
 
+class TorqueNoiseConfig(_StrictModel):
+    """Declare expressions for the continuous-time torque-noise intensity.
+
+    Rows and columns follow ``(xi_c, xi_s)``, the stochastic torques divided
+    by the total moment of inertia. Each expression represents a covariance
+    intensity in ``rad^2 s^-3``, multiplying the Dirac delta in the two-time
+    noise covariance.
+
+    Construction validates the 2-by-2 string structure. parse_covariance parses
+    and simplifies the expressions and verifies symbolic symmetry. Numerical
+    validity and positive semidefiniteness are checked separately.
+    """
+
+    covariance: tuple[
+        tuple[StrictStr, StrictStr],
+        tuple[StrictStr, StrictStr],
+    ]
+
+    def parse_covariance(self, symbols: Mapping[str, sympy.Expr]) -> sympy.Matrix:
+        """Parse scalar covariance expressions and verify symbolic symmetry."""
+        cov = sympy.Matrix(
+            [
+                [
+                    sympy.simplify(sympy.sympify(entry, locals=dict(symbols)))
+                    for entry in row
+                ]
+                for row in self.covariance
+            ]
+        )
+        if not cov.is_symmetric():
+            raise ValueError(
+                f"torque-noise covariance must be symmetric: {self.covariance}"
+            )
+        return cov
+
+    def compile_covariance(
+        self, symbols: Mapping[str, sympy.Expr]
+    ) -> tuple[tuple[str, ...], Callable[..., Array]]:
+        cov = self.parse_covariance(symbols)
+        arg_symbols = tuple(sorted(cov.free_symbols, key=lambda symbol: symbol.name))
+
+        evaluate_cov = sympy.lambdify(arg_symbols, cov, modules="jax")
+        param_names = tuple(symbol.name for symbol in arg_symbols)
+        return param_names, evaluate_cov
+
+
 class TwoComponentPhysicalConfig(_StrictModel):
     """Choose the two-component state coordinates and initial/timing priors.
 
@@ -80,6 +131,7 @@ class TwoComponentPhysicalConfig(_StrictModel):
         "improper_flat_marginalized", "explicit_parameters"
     ] = "explicit_parameters"
     state_coordinates: Literal["phic_omgc_omgs", "phic_omgc_xsdlag"] = "phic_omgc_omgs"
+    torque_noise: TorqueNoiseConfig
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:
@@ -269,20 +321,82 @@ class MeasurementConfig(_StrictModel):
         }
 
 
+class SamplingBoundsConfig(_StrictModel):
+    """Declare a NUTS sampling interval for one uniform or log-uniform parameter.
+
+    Expressions use other declared parameters and the selected parameter's
+    native units. Omitted endpoints use its base-prior bounds. The NumPyro
+    factory intersects the evaluated interval with the base support and adds
+    the log of its retained prior mass to preserve the joint-conditioned target.
+
+    The user must supply expressions defined on the relevant parent support
+    whose intervals cover every covariance-valid value in the base prior.
+    This coverage is not inferred or checked.
+    """
+
+    parameter: StrictStr
+    lower: StrictStr | None = None
+    upper: StrictStr | None = None
+
+    @model_validator(mode="after")
+    def validate_bounds_exist(self):
+        if self.lower is not None or self.upper is not None:
+            return self
+        raise ValueError("sampling bounds require at least one of lower or upper")
+
+    def compile_bounds(
+        self,
+        symbols: Mapping[str, sympy.Expr],
+        prior: UniformParameterSpec | LogUniformParameterSpec,
+    ) -> tuple[tuple[str, ...], Callable[..., tuple[Scalar, Scalar]]]:
+        """Return sorted dependency names and a JAX evaluator of both endpoints.
+
+        Omitted endpoints use ``prior``; intersection with its support happens
+        in the NumPyro model. Undeclared and self-dependent symbols raise
+        ``ValueError`` after symbolic simplification.
+        """
+        lower = sympy.simplify(
+            sympy.sympify(
+                prior.low if self.lower is None else self.lower, locals=dict(symbols)
+            )
+        )
+        upper = sympy.simplify(
+            sympy.sympify(
+                prior.high if self.upper is None else self.upper, locals=dict(symbols)
+            )
+        )
+        arg_symbols = tuple(
+            sorted((lower.free_symbols | upper.free_symbols), key=lambda s: s.name)
+        )
+        parameter_names = tuple(symbol.name for symbol in arg_symbols)
+        if unknown := set(parameter_names) - set(symbols):
+            raise ValueError(
+                f"sampling bounds reference undeclared parameters: {sorted(unknown)}"
+            )
+        if self.parameter in parameter_names:
+            raise ValueError(
+                f"sampling bounds for {self.parameter!r} cannot depend on itself"
+            )
+
+        evaluate_bounds = sympy.lambdify(arg_symbols, (lower, upper), modules="jax")
+        return parameter_names, evaluate_bounds
+
+
 class NUTSSamplerConfig(_StrictModel):
     backend: Literal["nuts"]
-    seed: StrictInt = Field(ge=0, le=_MAX_SEED)
+    seed: StrictInt = Field(ge=0)
     num_warmup: StrictInt = Field(ge=0)
     num_samples_per_chain: StrictInt = Field(gt=0)
     num_chains: StrictInt = Field(gt=0)
     chain_method: Literal["parallel", "sequential", "vectorized"]
     target_accept: StrictFloat = Field(gt=0.0, lt=1.0)
     checkpoint_every: StrictInt = Field(gt=0)
+    reparameterization: SamplingBoundsConfig | None = None
 
 
 class JaxnsSamplerConfig(_StrictModel):
     backend: Literal["jaxns"]
-    seed: StrictInt = Field(ge=0, le=_MAX_SEED)
+    seed: StrictInt = Field(ge=0)
     posterior_samples: StrictInt = Field(gt=0)
     root_alloc_degree_per_dim: StrictInt = Field(gt=0)
     # remaining-evidence fraction used to finish each depth pass
@@ -293,6 +407,8 @@ class JaxnsSamplerConfig(_StrictModel):
     allocation_target: Literal[
         "uniform", "evidence_improving", "posterior_improving"
     ] = "posterior_improving"
+    # independent base-prior draws for estimating the probability P(C_xi is PSD)
+    prior_mass_est_draws: StrictInt = Field(default=100_000, gt=0)
 
 
 SamplerConfig = Annotated[
@@ -358,6 +474,14 @@ class RunConfig(_StrictModel):
                     "initial_delta_lag='scaled_stationary_marginalized'"
                 )
 
+            noise = self.physical.torque_noise
+            symbols: dict[str, sympy.Symbol] = {
+                name: sympy.Symbol(name, real=True) for name in declared
+            }
+            covariance = noise.parse_covariance(symbols)
+            noise_parameter_names = {symbol.name for symbol in covariance.free_symbols}
+            required.update(noise_parameter_names)
+
         missing_explicit = required - declared
         declared_marginalized = marginalized & declared
         if missing_explicit or declared_marginalized:
@@ -422,7 +546,9 @@ __all__ = [
     "PartimInputConfig",
     "PhysicalConfig",
     "RunConfig",
+    "SamplingBoundsConfig",
     "TimingPriorConfig",
+    "TorqueNoiseConfig",
     "TwoComponentPhysicalConfig",
     "load_run_config",
     "resolved_config_toml",

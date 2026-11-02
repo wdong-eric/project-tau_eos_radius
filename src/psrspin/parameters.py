@@ -3,9 +3,11 @@
 The canonical runtime does not rename parameters or hide transformations in a
 sampler-specific vector.  :class:`ParameterRegistry` instead preserves the
 hybrid model's ordered public names, assigns each name to one model component,
-and records either one proper scalar prior or one fixed value. The physical
-``Q_xitot`` prior is conditional on ``Q_c`` and ``ratio``. The registry
-constructs NumPyro and native JAXNS models with the same priors and likelihood.
+and records either one proper scalar prior or one fixed value. Both sampler
+builders combine the declared joint base-prior density with the hybrid model's
+covariance-support rejection. Optional NumPyro sampling bounds restrict one
+draw and compensate with its retained base-prior mass. JAXNS and prior-mass
+estimation draw directly from the base priors.
 
 ``ParameterSpec`` is a discriminated union used in type annotations and
 Pydantic validation. Construct declarations with :class:`FixedParameterSpec`,
@@ -20,13 +22,23 @@ from fnmatch import fnmatchcase
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, Self, assert_never
 
+import jax
 import jax.numpy as jnp
+import sympy
 from jaxns.model import Model as jaxnsModel
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 if TYPE_CHECKING:
+    from jaxtyping import Bool
+    from numpyro.distributions import Distribution as NumPyroDistribution
+    from tensorflow_probability.substrates.jax.distributions import (
+        Distribution as TFPDistribution,
+    )
+
+    from psrspin.config import SamplingBoundsConfig
     from psrspin.hybrid import HybridModel
-    from psrspin.statespace._shapes import Scalar
+    from psrspin.statespace import TwoComponentTimingModel
+    from psrspin.statespace._shapes import Array, Scalar
 
 
 class _StrictSpec(BaseModel):
@@ -203,9 +215,7 @@ class ParameterRegistry:
 
     @classmethod
     def from_hybrid_model(
-        cls,
-        hybrid_model: HybridModel,
-        specifications: Mapping[str, ParameterSpec],
+        cls, hybrid_model: HybridModel, specifications: Mapping[str, ParameterSpec]
     ) -> ParameterRegistry:
         """Build the exact registry declared by a hybrid model.
 
@@ -214,11 +224,6 @@ class ParameterRegistry:
         and each prior support must satisfy any declared
         :class:`ParameterDomain`.  Returned entries preserve the hybrid model's
         public order and component ownership.
-
-        Physical ``Q_xitot`` is fixed or log-uniform. When sampled, its lower
-        bound is ``max(low, Q_c / (1 + ratio)**2)``, ensuring ``Q_xis >= 0``.
-        The declared parent supports must leave a nonempty conditional interval,
-        or satisfy the fixed total, throughout their full extent.
         """
         groups: tuple[tuple[ParameterOwner, tuple[str, ...]], ...] = (
             ("physical", hybrid_model.physical_parameter_names),
@@ -253,30 +258,6 @@ class ParameterRegistry:
         for name, domain in domains.items():
             domain.validate(name, specifications[name])
 
-        if owners.get("Q_xitot") == "physical":
-            if specifications["Q_xitot"].kind not in ("fixed", "log_uniform"):
-                raise ValueError(
-                    "physical Q_xitot must be fixed or log_uniform, got "
-                    f"{specifications['Q_xitot'].kind}"
-                )
-            ratio_spec = specifications["ratio"]
-            qc_spec = specifications["Q_c"]
-            ratio_min = (
-                ratio_spec.low if ratio_spec.kind != "fixed" else ratio_spec.value
-            )
-            qc_max = qc_spec.high if qc_spec.kind != "fixed" else qc_spec.value
-            required_qxitot = qc_max / (1.0 + ratio_min) ** 2
-
-            qxitot_spec = specifications["Q_xitot"]
-            if (
-                qxitot_spec.kind == "log_uniform"
-                and required_qxitot >= qxitot_spec.high
-            ) or (qxitot_spec.kind == "fixed" and required_qxitot > qxitot_spec.value):
-                raise ValueError(
-                    "Q_xitot support is incompatible with Q_xis >= 0; "
-                    f"maximum required crust torque strength is {required_qxitot}"
-                )
-
         return cls(
             tuple(
                 ParameterEntry(name, owners[name], specifications[name])
@@ -310,7 +291,47 @@ class ParameterRegistry:
         """Map each public parameter name to its consuming model component."""
         return {entry.name: entry.owner for entry in self.entries}
 
-    def make_numpyro_model(self, hybrid_model: HybridModel) -> Callable[[], None]:
+    def sample_base_prior(self, key: jax.Array) -> dict[str, jax.Array]:
+        """Draw one joint base-prior sample, including fixed values.
+
+        Covariance support is not imposed here.
+        """
+        parameters = {
+            name: jnp.asarray(value, dtype=jnp.float64)
+            for name, value in self.fixed_values.items()
+        }
+        for entry, distribution in _iter_prior_distributions(
+            self.entries, backend="numpyro"
+        ):
+            key, sample_key = jax.random.split(key)
+            parameters[entry.name] = distribution.sample(sample_key)
+
+        return parameters
+
+    def count_valid_covariance_draws(
+        self, physical_model: TwoComponentTimingModel, *, num_draws: int, seed: int
+    ) -> int:
+        """Count base-prior draws satisfying numerical torque-covariance support.
+
+        The registry and physical model must describe the same configuration.
+        Evaluates covariance only and returns a Python integer.
+        """
+
+        def valid_draw(key: jax.Array) -> Bool[Array, ""]:
+            parameters = self.sample_base_prior(key)
+            return physical_model.torque_covariance_is_valid(parameters)
+
+        keys = jax.random.split(jax.random.key(seed), num_draws)
+        valid = jax.jit(jax.vmap(valid_draw))(keys)
+
+        return int(jnp.sum(valid))
+
+    def make_numpyro_model(
+        self,
+        hybrid_model: HybridModel,
+        *,
+        reparameterization: SamplingBoundsConfig | None = None,
+    ) -> Callable[[], None]:
         """Return the NumPyro model consumed by NUTS.
 
         Each sampled entry becomes a NumPyro sample site named by its exact
@@ -320,44 +341,91 @@ class ParameterRegistry:
         The model's ``_psrspin_sampled_param_names`` records registry order
         for NUTS checkpoint compatibility checks.
 
-        A sampled physical ``Q_xitot`` uses a normalized log-uniform prior
-        conditional on ``Q_c`` and ``ratio``, preserving their marginal priors.
+        With ``reparameterization``, one uniform or log-uniform parameter is
+        drawn last, within the intersection of its expression bounds and base
+        interval. An auxiliary factor adds ``log(w)``, where ``w`` is the
+        retained base-prior mass, preserving the joint base-prior density on
+        that interval. The caller must ensure the bounds cover every
+        covariance-valid value in the base support; coverage is not verified.
+
+        Empty or nonfinite intersected intervals receive negative infinity.
+        Their sample site uses the base interval solely to keep the rejected
+        calculation defined. The hybrid likelihood independently rejects
+        covariances outside numerical PSD support, including when the supplied
+        bounds are looser than that support.
         """
         if hybrid_model.parameter_names != self.parameter_names:
             raise ValueError("registry and hybrid-model parameter orders differ")
 
         import numpyro
-        import numpyro.distributions as dist
 
-        # Evaluate both parents before their conditional total-noise draw.
-        entries = sorted(
-            self.entries,
-            key=lambda entry: entry.owner == "physical" and entry.name == "Q_xitot",
-        )
+        entries = self.entries
         sampled_names = self.sampled_names
+        if reparameterization is not None:
+            entries_by_name = {entry.name: entry for entry in entries}
+            sampling_entry = entries_by_name[reparameterization.parameter]
+            prior = sampling_entry.specification
+
+            match prior:
+                case UniformParameterSpec() | LogUniformParameterSpec():
+                    symbols = {
+                        name: sympy.Symbol(name, real=True)
+                        for name in self.parameter_names
+                    }
+                    bound_param_names, eval_bounds = reparameterization.compile_bounds(
+                        symbols, prior
+                    )
+                    prior_low, prior_upp = prior.low, prior.high
+                    entries = tuple(
+                        entry for entry in entries if entry.name != sampling_entry.name
+                    ) + (sampling_entry,)
+
+                case FixedParameterSpec():
+                    raise ValueError(
+                        f"cannot reparameterize fixed parameter {sampling_entry.name}"
+                    )
+                case _:
+                    assert_never(prior)
 
         def model() -> None:
-            """Sample registry priors and add the likelihood factor to a trace."""
-            parameters = {}
-            for entry in entries:
-                spec = entry.specification
-                match spec:
-                    case FixedParameterSpec(value=value):
-                        parameters[entry.name] = jnp.asarray(value, dtype=jnp.float64)
-                        continue
-                    case UniformParameterSpec(low=low, high=high):
-                        distribution = dist.Uniform(low, high)
-                    case LogUniformParameterSpec(low=low, high=high):
-                        if entry.owner == "physical" and entry.name == "Q_xitot":
-                            conditional_low = _conditional_lower_bound_qxitot(
-                                low, parameters["Q_c"], parameters["ratio"]
-                            )
-                            distribution = dist.LogUniform(conditional_low, high)
-                        else:
-                            distribution = dist.LogUniform(low, high)
-                    case _:
-                        assert_never(spec)
-                parameters[entry.name] = numpyro.sample(entry.name, distribution)
+            """Sample public coordinates and add prior and likelihood factors."""
+            parameters = {
+                name: jnp.asarray(value, dtype=jnp.float64)
+                for name, value in self.fixed_values.items()
+            }
+            for entry, base_distribution in _iter_prior_distributions(
+                entries, backend="numpyro"
+            ):
+                bounded = (reparameterization is not None) and (
+                    entry.name == reparameterization.parameter
+                )
+                distribution = base_distribution
+                if bounded:
+                    lower, upper = eval_bounds(
+                        *(parameters[name] for name in bound_param_names)
+                    )
+                    lower = jnp.maximum(lower, prior_low)
+                    upper = jnp.minimum(upper, prior_upp)
+                    interval_valid = (
+                        jnp.isfinite(lower) & jnp.isfinite(upper) & (lower < upper)
+                    )
+                    sample_lower = jnp.where(interval_valid, lower, prior_low)
+                    sample_upper = jnp.where(interval_valid, upper, prior_upp)
+
+                    distribution = type(base_distribution)(
+                        low=sample_lower, high=sample_upper
+                    )
+
+                value = numpyro.sample(entry.name, distribution)
+                parameters[entry.name] = value
+                if bounded:
+                    log_mass = base_distribution.log_prob(
+                        value
+                    ) - distribution.log_prob(value)
+                    numpyro.factor(
+                        "__psrspin_sampling_bounds",
+                        jnp.where(interval_valid, log_mass, -jnp.inf),
+                    )
 
             numpyro.factor(
                 "log_likelihood",
@@ -371,81 +439,93 @@ class ParameterRegistry:
     def make_jaxns_model(self, hybrid_model: HybridModel) -> jaxnsModel:
         if hybrid_model.parameter_names != self.parameter_names:
             raise ValueError("registry and hybrid-model parameter orders differ")
-        # Evaluate both parents before their conditional total-noise draw.
-        entries = sorted(
-            self.entries,
-            key=lambda entry: entry.owner == "physical" and entry.name == "Q_xitot",
-        )
-        likelihood = _JaxnsLikelihood(hybrid_model)
-        return jaxnsModel(partial(_jaxns_prior_model, entries, likelihood))
+
+        return jaxnsModel(partial(_jaxns_prior_model, self, _JaxnsModel(hybrid_model)))
 
 
-class _JaxnsLikelihood:
-    """Wrap a hybrid model's log-likelihood, providing pickling using cloudpickle for serialization closure functions (e.g., `discovery.signals::makenoise_measurement.<locals>.getnoise`)."""
+class _JaxnsModel:
+    """Carry the hybrid likelihood through JAXNS checkpoints using cloudpickle."""
 
     def __init__(self, hybrid_model: HybridModel):
         self.hybrid_model = hybrid_model
 
-    def __call__(self, parameters: Mapping[str, Scalar]) -> Scalar:
+    def log_likelihood(self, parameters: Mapping[str, Scalar]) -> Scalar:
         return jnp.asarray(
             self.hybrid_model.log_likelihood(parameters), dtype=jnp.float64
         )
 
     def __getstate__(self) -> bytes:
-        """Pickle the hybrid model for jaxns checkpoint serialization/restoration."""
+        """Serialize the hybrid model with cloudpickle."""
         import cloudpickle
 
         return cloudpickle.dumps(self.hybrid_model)
 
     def __setstate__(self, state: bytes) -> None:
-        """Unpickle the hybrid model for jaxns checkpoint serialization/restoration."""
+        """Restore the hybrid model from its serialized state."""
         import cloudpickle
 
         self.hybrid_model = cloudpickle.loads(state)
 
 
-def _jaxns_prior_model(
-    entries: list[ParameterEntry], likelihood: _JaxnsLikelihood
-) -> Scalar:
-    import tensorflow_probability.substrates.jax as tfp
+def _jaxns_prior_model(registry: ParameterRegistry, model: _JaxnsModel) -> Scalar:
     from jaxns.priors import Prior
 
-    tfpd = tfp.distributions
     parameters = {}
-    for entry in entries:
-        spec = entry.specification
-        match spec:
-            case FixedParameterSpec(value=value):
-                parameters[entry.name] = jnp.asarray(value, dtype=jnp.float64)
-                continue
-            case UniformParameterSpec(low=low, high=high):
-                distribution = tfpd.Uniform(
-                    jnp.asarray(low, dtype=jnp.float64),
-                    jnp.asarray(high, dtype=jnp.float64),
-                )
-            case LogUniformParameterSpec(low=low, high=high):
-                effective_low: Scalar = low
-                if entry.owner == "physical" and entry.name == "Q_xitot":
-                    effective_low = _conditional_lower_bound_qxitot(
-                        low, parameters["Q_c"], parameters["ratio"]
-                    )
-                distribution = tfpd.TransformedDistribution(
-                    distribution=tfpd.Uniform(jnp.log(effective_low), jnp.log(high)),
-                    bijector=tfp.bijectors.Exp(),
-                )
-            case _:
-                assert_never(spec)
+    for name, value in registry.fixed_values.items():
+        parameters[name] = jnp.asarray(value, dtype=jnp.float64)
+    for entry, distribution in _iter_prior_distributions(
+        registry.entries, backend="jaxns"
+    ):
         parameters[entry.name] = Prior(distribution, name=entry.name).realise()
 
-    return jnp.asarray(likelihood(parameters), dtype=jnp.float64)
+    return model.log_likelihood(parameters)
 
 
-def _conditional_lower_bound_qxitot(
-    unconditional_low: float, q_c: Scalar, ratio: Scalar
-) -> Scalar:
-    """Return the minimum Q_xitot consistent with Q_xis >= 0."""
-    x_c = 1.0 / (1.0 + ratio)
-    return jnp.maximum(unconditional_low, q_c * x_c**2)
+def _iter_prior_distributions(
+    entries: Iterable[ParameterEntry], backend: Literal["numpyro", "jaxns"]
+) -> Iterable[tuple[ParameterEntry, NumPyroDistribution | TFPDistribution]]:
+    match backend:
+        case "numpyro":
+            import numpyro.distributions as dist
+
+            for entry in entries:
+                spec = entry.specification
+                if spec.kind == "fixed":
+                    continue
+                match spec:
+                    case UniformParameterSpec(low=low, high=high):
+                        distribution = dist.Uniform(low, high)
+                    case LogUniformParameterSpec(low=low, high=high):
+                        distribution = dist.LogUniform(low, high)
+                    case _:
+                        assert_never(spec)
+                yield entry, distribution
+
+        case "jaxns":
+            import tensorflow_probability.substrates.jax as tfp
+
+            tfpd = tfp.distributions
+            for entry in entries:
+                spec = entry.specification
+                if spec.kind == "fixed":
+                    continue
+                match spec:
+                    case UniformParameterSpec(low=low, high=high):
+                        distribution = tfpd.Uniform(
+                            jnp.asarray(low, dtype=jnp.float64),
+                            jnp.asarray(high, dtype=jnp.float64),
+                        )
+                    case LogUniformParameterSpec(low=low, high=high):
+                        distribution = tfpd.TransformedDistribution(
+                            distribution=tfpd.Uniform(jnp.log(low), jnp.log(high)),
+                            bijector=tfp.bijectors.Exp(),
+                        )
+                    case _:
+                        assert_never(spec)
+                yield entry, distribution
+
+        case _:
+            assert_never(backend)
 
 
 __all__ = [

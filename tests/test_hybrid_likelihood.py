@@ -32,6 +32,17 @@ from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
 
 
+def _independent_torque_covariance(Q_c, Q_xitot, ratio):
+    crust_power = Q_c / (1.0 + ratio) ** 2
+    return jnp.diag(jnp.array([crust_power, Q_xitot - crust_power]))
+
+
+TORQUE_NOISE_COVARIANCE = (
+    ("Q_c", "Q_xitot", "ratio"),
+    _independent_torque_covariance,
+)
+
+
 def _spin_pulsar() -> SpinPulsar:
     from discovery.pulsar import Pulsar
 
@@ -129,7 +140,10 @@ def hybrid_case():
         ),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(observation_model.state_time_s),
+        TwoComponentTimingModel(
+            observation_model.state_time_s,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        ),
         observation_model,
         linear_model,
     )
@@ -142,173 +156,79 @@ def hybrid_case():
 
 
 @pytest.mark.parametrize(
-    "ratio_spec",
+    "total_spec",
     [
-        FixedParameterSpec(value=1.0),
-        UniformParameterSpec(low=1.0, high=3.0),
-        LogUniformParameterSpec(low=1.0, high=3.0),
+        FixedParameterSpec(value=3.0e-24),
+        UniformParameterSpec(low=1.0e-24, high=8.0e-24),
+        LogUniformParameterSpec(low=1.0e-24, high=8.0e-24),
     ],
-    ids=("fixed-ratio", "uniform-ratio", "log-ratio"),
 )
-@pytest.mark.parametrize(
-    "crust_spec",
-    [
-        FixedParameterSpec(value=16.0e-24),
-        UniformParameterSpec(low=0.0, high=16.0e-24),
-        LogUniformParameterSpec(low=1.0e-24, high=16.0e-24),
-    ],
-    ids=("fixed-crust", "uniform-crust", "log-crust"),
-)
-@pytest.mark.parametrize(
-    "total_spec, accepted",
-    [
-        (LogUniformParameterSpec(low=1.0e-24, high=8.0e-24), True),
-        (LogUniformParameterSpec(low=1.0e-24, high=4.0e-24), False),
-        (LogUniformParameterSpec(low=1.0e-24, high=3.0e-24), False),
-        (FixedParameterSpec(value=4.0e-24), True),
-        (FixedParameterSpec(value=3.0e-24), False),
-        (UniformParameterSpec(low=1.0e-24, high=8.0e-24), False),
-    ],
-    ids=(
-        "conditional",
-        "empty-boundary",
-        "empty-support",
-        "fixed-boundary",
-        "fixed-invalid",
-        "uniform-total",
-    ),
-)
-def test_registry_two_component_joint_support(
-    hybrid_case, ratio_spec, crust_spec, total_spec, accepted
+def test_registry_preserves_base_priors_overlapping_invalid_covariance(
+    hybrid_case, total_spec
 ):
-    """Preserve parent supports while allowing non-negative superfluid noise."""
-    hybrid, _, _, parameters = hybrid_case
-    specifications = {
-        name: FixedParameterSpec(value=value) for name, value in parameters.items()
-    }
-    specifications.update(ratio=ratio_spec, Q_c=crust_spec, Q_xitot=total_spec)
-
-    # The worst parent combination requires Q_xitot >= 16e-24 / (1+1)^2.
-    if accepted:
-        registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
-        assert {
-            entry.name: entry.specification for entry in registry.entries
-        } == specifications
-    else:
-        with pytest.raises(ValueError, match="Q_xitot"):
-            ParameterRegistry.from_hybrid_model(hybrid, specifications)
-
-
-def test_registry_two_component_allows_fixed_zero_noise(hybrid_case):
     hybrid, _, _, parameters = hybrid_case
     specifications = {
         name: FixedParameterSpec(value=value) for name, value in parameters.items()
     }
     specifications.update(
-        Q_c=FixedParameterSpec(value=0.0), Q_xitot=FixedParameterSpec(value=0.0)
+        ratio=FixedParameterSpec(value=1.0),
+        Q_c=FixedParameterSpec(value=16.0e-24),
+        Q_xitot=total_spec,
     )
     registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    assert {
+        entry.name: entry.specification for entry in registry.entries
+    } == specifications
+    # Registry construction retains the declaration; likelihood owns joint support.
+    assert np.isneginf(
+        hybrid.log_likelihood(
+            {**parameters, "ratio": 1.0, "Q_c": 16.0e-24, "Q_xitot": 3.0e-24}
+        )
+    )
+
+
+def test_registry_two_component_allows_fixed_zero_noise(hybrid_case):
+    hybrid, _, _, parameters = hybrid_case
+    parameters.update(Q_c=0.0, Q_xitot=0.0)
+    registry = ParameterRegistry.from_hybrid_model(
+        hybrid,
+        {name: FixedParameterSpec(value=value) for name, value in parameters.items()},
+    )
     assert registry.fixed_values["Q_c"] == registry.fixed_values["Q_xitot"] == 0.0
+    assert np.isfinite(hybrid.log_likelihood(parameters))
 
 
-@pytest.mark.parametrize("parent_kind", ["fixed", "uniform", "log_uniform"])
-@pytest.mark.parametrize(
-    "ratio, crust, expected_low",
-    [(1.5, 12.5e-24, 2.0e-24), (3.0, 4.0e-24, 1.0e-24)],
-    ids=("physical-lower-bound", "configured-lower-bound"),
-)
-def test_registry_conditional_total_is_normalized_and_preserves_parent_priors(
-    hybrid_case, parent_kind, ratio, crust, expected_low
+@pytest.mark.parametrize("crust_ratio_kind", ["fixed", "uniform", "log_uniform"])
+@pytest.mark.parametrize("total_kind", ["uniform", "log_uniform"])
+def test_registry_jaxns_model_matches_numpyro_base_priors_and_likelihood(
+    hybrid_case, crust_ratio_kind, total_kind
 ):
+    """Both backends transform the same base priors before rejecting invalid points."""
     from numpyro import handlers
 
     hybrid, _, _, parameters = hybrid_case
     specifications = {
         name: FixedParameterSpec(value=value) for name, value in parameters.items()
     }
-    parent_values = {"ratio": ratio, "Q_c": crust}
-    parent_bounds = {"ratio": (1.0, 4.0), "Q_c": (1.0e-24, 16.0e-24)}
-    for name, value in parent_values.items():
-        low, high = parent_bounds[name]
-        if parent_kind == "fixed":
-            specifications[name] = FixedParameterSpec(value=value)
-        elif parent_kind == "uniform":
-            specifications[name] = UniformParameterSpec(low=low, high=high)
-        else:
-            specifications[name] = LogUniformParameterSpec(low=low, high=high)
-    total_high = 8.0e-24
-    specifications["Q_xitot"] = LogUniformParameterSpec(low=1.0e-24, high=total_high)
-    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
-    model = registry.make_numpyro_model(hybrid)
-    total_value = np.sqrt(expected_low * total_high)
-    trace = handlers.trace(
-        handlers.seed(
-            handlers.substitute(model, data={**parent_values, "Q_xitot": total_value}),
-            rng_seed=0,
-        )
-    ).get_trace()
-
-    total_prior = trace["Q_xitot"]["fn"]
-    np.testing.assert_allclose(
-        total_prior.icdf(jnp.array([0.0, 0.5, 1.0])),
-        [expected_low, total_value, total_high],
-        rtol=1.0e-13,
-        atol=0.0,
-    )
-    # Integrate p(Q) dQ in log coordinates, including the dQ/dlogQ Jacobian.
-    nodes, weights = np.polynomial.legendre.leggauss(8)
-    log_low, log_high = np.log(expected_low), np.log(total_high)
-    half_width = (log_high - log_low) / 2.0
-    log_q = (log_high + log_low) / 2.0 + half_width * nodes
-    mass = half_width * np.dot(
-        weights, np.exp(np.asarray(total_prior.log_prob(jnp.exp(log_q))) + log_q)
-    )
-    assert mass == pytest.approx(1.0, rel=1.0e-12)
-
-    for name, value in parent_values.items():
-        if parent_kind == "fixed":
-            assert name not in trace
-            continue
-        low, high = parent_bounds[name]
-        expected_log_prob = (
-            -np.log(high - low)
-            if parent_kind == "uniform"
-            else -np.log(value) - np.log(np.log(high / low))
-        )
-        assert float(trace[name]["fn"].log_prob(value)) == pytest.approx(
-            expected_log_prob
-        )
-        assert list(trace).index(name) < list(trace).index("Q_xitot")
-    assert model._psrspin_sampled_param_names == registry.sampled_names
-
-
-@pytest.mark.parametrize("parent_kind", ["fixed", "uniform", "log_uniform"])
-def test_registry_jaxns_model_matches_numpyro_prior_and_likelihood(
-    hybrid_case, parent_kind
-):
-    """Both native builders represent the same conditional prior and likelihood."""
-    from numpyro import handlers
-
-    hybrid, _, _, parameters = hybrid_case
-    specifications = {
-        name: FixedParameterSpec(value=value) for name, value in parameters.items()
-    }
-    if parent_kind == "fixed":
+    if crust_ratio_kind == "fixed":
         specifications.update(
             ratio=FixedParameterSpec(value=1.0),
             Q_c=FixedParameterSpec(value=16.0e-24),
         )
     else:
-        prior_spec = (
+        base_spec = (
             UniformParameterSpec
-            if parent_kind == "uniform"
+            if crust_ratio_kind == "uniform"
             else LogUniformParameterSpec
         )
         specifications.update(
-            ratio=prior_spec(low=1.0, high=4.0),
-            Q_c=prior_spec(low=1.0e-24, high=16.0e-24),
+            ratio=base_spec(low=1.0, high=4.0),
+            Q_c=base_spec(low=1.0e-24, high=16.0e-24),
         )
-    specifications["Q_xitot"] = LogUniformParameterSpec(low=1.0e-24, high=8.0e-24)
+    total_spec = (
+        UniformParameterSpec if total_kind == "uniform" else LogUniformParameterSpec
+    )
+    specifications["Q_xitot"] = total_spec(low=1.0e-24, high=8.0e-24)
     registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
     native = registry.make_jaxns_model(hybrid)
     numpyro_model = registry.make_numpyro_model(hybrid)
@@ -324,35 +244,126 @@ def test_registry_jaxns_model_matches_numpyro_prior_and_likelihood(
         trace = handlers.trace(
             handlers.seed(handlers.substitute(numpyro_model, data=values), rng_seed=0)
         ).get_trace()
-        log_prior = sum(
-            site["fn"].log_prob(site["value"]).sum()
-            for site in trace.values()
-            if site["type"] == "sample" and not site["is_observed"]
-        )
+        expected_log_prior = 0.0
+        for name, value in values.items():
+            specification = specifications[name]
+            low, high = specification.low, specification.high
+            # JAXNS unit coordinates are float32; use their represented values.
+            unit = float(unit_values.to_dict()[name])
+            if specification.kind == "uniform":
+                expected_value = low + unit * (high - low)
+                expected_log_density = -np.log(high - low)
+            else:
+                expected_value = np.exp(np.log(low) + unit * np.log(high / low))
+                expected_log_density = -np.log(value) - np.log(np.log(high / low))
+            np.testing.assert_allclose(value, expected_value, rtol=1.0e-12, atol=0.0)
+            np.testing.assert_allclose(
+                trace[name]["fn"].log_prob(value),
+                expected_log_density,
+                rtol=1.0e-12,
+                atol=1.0e-12,
+            )
+            expected_log_prior += expected_log_density
         np.testing.assert_allclose(
-            native.log_prior(unit_values), log_prior, rtol=1.0e-12, atol=1.0e-12
-        )
-        np.testing.assert_allclose(
-            native.log_likelihood(unit_values),
-            trace["log_likelihood"]["fn"].log_factor,
+            native.log_prior(unit_values),
+            expected_log_prior,
             rtol=1.0e-12,
             atol=1.0e-12,
         )
-
-        # Check the physical transform too: density agreement alone does not
-        # establish that uniform unit coordinates induce the intended prior.
         realized = {**registry.fixed_values, **values}
-        lower = max(
-            1.0e-24, float(realized["Q_c"]) / (1.0 + float(realized["ratio"])) ** 2
-        )
-        # JAXNS stores unit coordinates in float32; use the represented value.
-        unit_total = float(unit_values.to_dict()["Q_xitot"])
-        expected_total = np.exp(
-            np.log(lower) + unit_total * (np.log(8.0e-24) - np.log(lower))
+        expected_log_likelihood = hybrid.log_likelihood(realized)
+        np.testing.assert_allclose(
+            native.log_likelihood(unit_values),
+            expected_log_likelihood,
+            rtol=1.0e-12,
+            atol=1.0e-12,
         )
         np.testing.assert_allclose(
-            values["Q_xitot"], expected_total, rtol=1.0e-12, atol=0.0
+            trace["log_likelihood"]["fn"].log_factor,
+            expected_log_likelihood,
+            rtol=1.0e-12,
+            atol=1.0e-12,
         )
+        assert numpyro_model._psrspin_sampled_param_names == registry.sampled_names
+
+
+@pytest.mark.parametrize(
+    "coordinates, initial_lag",
+    [
+        ("phic_omgc_omgs", "explicit_parameter"),
+        ("phic_omgc_xsdlag", "stationary_marginalized"),
+    ],
+)
+def test_covariance_support_preserves_finite_values_and_batched_gradients(
+    hybrid_case, coordinates, initial_lag
+):
+    _, linear, measurement, parameters = hybrid_case
+    physical = TwoComponentTimingModel(
+        measurement.state_time_s,
+        state_coordinates=coordinates,
+        initial_delta_lag=initial_lag,
+        torque_noise_covariance=(
+            ("crust_power", "cross_power", "superfluid_power"),
+            lambda crust, cross, superfluid: jnp.array(
+                [[crust, cross], [cross, superfluid]]
+            ),
+        ),
+    )
+    hybrid = HybridModel(physical, measurement, linear)
+    parameters = {
+        name: value
+        for name, value in parameters.items()
+        if name in hybrid.parameter_names
+    }
+
+    def point(theta):
+        return {
+            **parameters,
+            "crust_power": 1.0e-26 * theta[0],
+            "cross_power": 1.0e-26 * theta[1],
+            "superfluid_power": 1.0e-26 * theta[2],
+            "tau": jnp.exp(theta[3]),
+        }
+
+    def log_likelihood(theta):
+        return hybrid.log_likelihood(point(theta))
+
+    covariances = jnp.array(
+        [
+            [0.4, 0.1, 0.6],
+            [0.4, -0.1, 0.6],
+            [1.0, 1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 1.0],
+            [-1.0, 0.0, 1.0],
+            [0.0, 0.1, 1.0],
+            [1.0, jnp.nan, 1.0],
+            [1.0, jnp.inf, 1.0],
+        ]
+    )
+    points = jnp.column_stack((covariances, jnp.full(10, np.log(parameters["tau"]))))
+    values = np.array([log_likelihood(theta) for theta in points])
+    assert np.isfinite(values[:5]).all()
+    assert np.isneginf(values[5:]).all()
+    np.testing.assert_allclose(jax.jit(jax.vmap(log_likelihood))(points), values)
+    for theta, value in zip(points[:5], values[:5]):
+        np.testing.assert_allclose(
+            value,
+            _dense_value(hybrid, linear, point(theta)),
+            rtol=1.0e-10,
+            atol=1.0e-10,
+        )
+
+    # Nonfinite inputs are rejected above; gradients concern finite proposals.
+    finite_points = points[:8]
+    individual_gradients = jax.jit(jax.vmap(jax.grad(log_likelihood)))(finite_points)
+    summed_gradients = jax.jit(
+        jax.grad(lambda theta: jnp.sum(jax.vmap(log_likelihood)(theta)))
+    )(finite_points)
+    assert np.isfinite(individual_gradients).all()
+    np.testing.assert_allclose(summed_gradients, individual_gradients)
+    np.testing.assert_array_equal(individual_gradients[5:], 0.0)
 
 
 def _dense_value(hybrid_model, linear_model, parameters):
@@ -448,6 +459,7 @@ def test_flat_timing_likelihood_matches_dense_oracle(
     physical = TwoComponentTimingModel(
         measurement.state_time_s,
         marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     hybrid = HybridModel(physical, measurement, linear)
     np.testing.assert_array_equal(hybrid._realized_flat_indices, [0, 1, 2, 3, 4, 6])
@@ -515,6 +527,7 @@ def test_hybrid_matches_dense_oracle_and_gradients(
             TwoComponentTimingModel(
                 observation_model.state_time_s,
                 marginalize_phase_spin_spindown=True,
+                torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
             ),
             observation_model,
             linear_model,
@@ -580,7 +593,14 @@ def test_hybrid_is_jittable_and_has_one_primal_scan(hybrid_case):
     np.testing.assert_allclose(compiled, eager, rtol=1.0e-10, atol=1.0e-10)
 
     jaxpr = jax.make_jaxpr(hybrid_model.log_likelihood)(parameters).jaxpr
-    assert sum(equation.primitive.name == "scan" for equation in jaxpr.eqns) == 1
+    support_branch = next(
+        equation for equation in jaxpr.eqns if equation.primitive.name == "cond"
+    )
+    assert sum(
+        equation.primitive.name == "scan"
+        for branch in support_branch.params["branches"]
+        for equation in branch.jaxpr.eqns
+    ) == 1
     assert hybrid_model._Z_KEY not in hybrid_model.parameter_names
     assert hybrid_model._WHITENED_DESIGN_MATRIX_KEY not in hybrid_model.parameter_names
 
@@ -638,7 +658,10 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(observation_model.state_time_s),
+        TwoComponentTimingModel(
+            observation_model.state_time_s,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        ),
         observation_model,
         linear_model,
     )

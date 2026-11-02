@@ -18,6 +18,14 @@ from psrspin.statespace import (
 )
 
 
+def _torque_covariance(Q_c, Q_xitot, ratio, C12):
+    Q_xic = Q_c / (1.0 + ratio) ** 2
+    return jnp.array([[Q_xic, C12], [C12, Q_xitot - Q_xic]])
+
+
+TORQUE_NOISE_COVARIANCE = (("Q_c", "Q_xitot", "ratio", "C12"), _torque_covariance)
+
+
 def _two_component_params(**overrides):
     params = {
         "tau": 20.0,
@@ -26,6 +34,7 @@ def _two_component_params(**overrides):
         "ratio": 4.0,
         "Q_xitot": 1.0e-9,
         "Q_c": 1.0e-9 * 0.35 * 5.0**2,
+        "C12": 0.2e-9,
         "delta_phic_0": 0.2,
         "delta_omgc_0": 4.0e-4,
         "delta_lag_0": -5.0e-3,
@@ -59,6 +68,7 @@ def test_two_component_coordinate_parameter_contract(
         state_coordinates=coordinates,
         marginalize_phase_spin_spindown=flat_timing,
         initial_delta_lag=initial_lag,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     expected = set(_two_component_params())
     if coordinates == "phic_omgc_xsdlag":
@@ -81,6 +91,7 @@ def test_two_component_coordinate_flat_response_contract(coordinates, flat_timin
         np.array([10.0, 12.0]),
         state_coordinates=coordinates,
         marginalize_phase_spin_spindown=flat_timing,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     responses = np.asarray(model.flat_state_responses)
     if not flat_timing:
@@ -95,12 +106,17 @@ def test_two_component_coordinate_flat_response_contract(coordinates, flat_timin
 
 
 def test_two_component_coordinate_default_preserves_original_state():
-    model = TwoComponentTimingModel(np.array([10.0, 12.0]))
+    model = TwoComponentTimingModel(
+        np.array([10.0, 12.0]), torque_noise_covariance=TORQUE_NOISE_COVARIANCE
+    )
     assert model.state_coordinates == "phic_omgc_omgs"
 
 
 def test_two_component_model_returns_reduced_jax_dynamics():
-    model = TwoComponentTimingModel(np.asarray([0.0, 1.5, 5.0, 12.0]))
+    model = TwoComponentTimingModel(
+        np.asarray([0.0, 1.5, 5.0, 12.0]),
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+    )
     params = _two_component_params()
     F, Q, B, x0, P0 = model.prepare_dynamics(params)
 
@@ -121,10 +137,11 @@ def test_two_component_model_returns_reduced_jax_dynamics():
     np.testing.assert_array_equal(P0, np.zeros((3, 3)))
 
 
-def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance():
+def test_two_component_stationary_lag_uses_correlated_torque_covariance():
     model = TwoComponentTimingModel(
         np.asarray([0.0, 1.5, 5.0, 12.0]),
         initial_delta_lag="stationary_marginalized",
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     params = _two_component_params()
     params.pop("delta_lag_0")
@@ -137,7 +154,9 @@ def test_two_component_stationary_lag_uses_zero_mean_and_equation_a20_covariance
     x_s = params["ratio"] / (1.0 + params["ratio"])
     Q_xic = params["Q_c"] * x_c**2
     Q_xis = params["Q_xitot"] - Q_xic
-    expected_lag_variance = (Q_xic / x_c**2 + Q_xis / x_s**2) * params["tau"] / 2.0
+    expected_lag_variance = (
+        Q_xic / x_c**2 - 2.0 * params["C12"] / (x_c * x_s) + Q_xis / x_s**2
+    ) * params["tau"] / 2.0
     expected_P0 = np.zeros((3, 3))
     expected_P0[2, 2] = expected_lag_variance
 
@@ -164,6 +183,7 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         times,
         marginalize_phase_spin_spindown=flat_timing,
         state_coordinates=coordinates,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     parameters = {
         name: value
@@ -177,6 +197,7 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         initial_delta_lag="stationary_marginalized",
         marginalize_phase_spin_spindown=flat_timing,
         state_coordinates=coordinates,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     stationary = stationary_model.prepare_dynamics(parameters)
     scaled_model = TwoComponentTimingModel(
@@ -184,6 +205,7 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         initial_delta_lag="scaled_stationary_marginalized",
         marginalize_phase_spin_spindown=flat_timing,
         state_coordinates=coordinates,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     scaled = scaled_model.prepare_dynamics(
         {**parameters, "initial_lag_variance_multiplier": multiplier}
@@ -210,6 +232,7 @@ def test_scaled_initial_lag_matches_external_gaussian_marginalization(
         / 2.0
         * (
             parameters["Q_c"]
+            - 2.0 * parameters["C12"] / (x_c * x_s)
             + (parameters["Q_xitot"] - parameters["Q_c"] * x_c**2) / x_s**2
         )
     )
@@ -275,6 +298,7 @@ def test_two_component_coordinates_preserve_observation_moments(
             state_coordinates=coordinates,
             initial_delta_lag=initial_lag,
             marginalize_phase_spin_spindown=flat_timing,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
         )
         # In particular, the departure model must work without a lag parameter.
         active_parameters = {name: parameters[name] for name in model.parameter_keys}
@@ -309,6 +333,7 @@ def test_scaled_departure_initialization_survives_unscaled_variance_overflow(
         np.array([0.0, 1.5, 5.0]),
         state_coordinates="phic_omgc_xsdlag",
         initial_delta_lag=initial_lag,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     parameters = _two_component_params(
         ratio=1.0e-170, Q_c=0.35e-9, initial_lag_variance_multiplier=100.0
@@ -342,10 +367,16 @@ def test_flat_state_responses_reconstruct_explicit_deterministic_mean(
     model_class, parameters
 ):
     state_times_s = np.asarray([0.0, 1.5, 5.0, 12.0])
-    explicit_model = model_class(state_times_s)
+    model_kwargs = (
+        {"torque_noise_covariance": TORQUE_NOISE_COVARIANCE}
+        if model_class is TwoComponentTimingModel
+        else {}
+    )
+    explicit_model = model_class(state_times_s, **model_kwargs)
     flat_model = model_class(
         state_times_s,
         marginalize_phase_spin_spindown=True,
+        **model_kwargs,
     )
     flat_parameters = {
         name: value
@@ -385,7 +416,10 @@ def test_flat_state_responses_reconstruct_explicit_deterministic_mean(
 
 
 def test_two_component_dynamics_are_jitted_and_differentiable():
-    model = TwoComponentTimingModel(np.asarray([0.0, 1.5, 5.0]))
+    model = TwoComponentTimingModel(
+        np.asarray([0.0, 1.5, 5.0]),
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+    )
     fixed = _two_component_params()
 
     def final_phase(lag):

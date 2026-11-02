@@ -7,9 +7,11 @@ delta_omega_s)``.  In continuous time its frequency drift is
 ``d omega_s / dt = +x_c (omega_c - omega_s) / tau + N_s``,
 
 where ``N_c = omgc_dot + x_s * lag / tau`` and
-``N_s = omgc_dot - x_c * lag / tau``.  Independent crust and superfluid
-angular-acceleration noises have intensities ``Q_xic / x_c**2`` and
-``Q_xis / x_s**2``.
+``N_s = omgc_dot - x_c * lag / tau``. The stochastic angular accelerations
+are ``(xi_c / x_c, xi_s / x_s)``, where ``xi_c`` and ``xi_s`` are torques
+divided by the total moment of inertia. Their torque-noise intensity
+``C_xi`` may contain cross-correlation; the angular-acceleration intensity
+is ``diag(1/x_c, 1/x_s) @ C_xi @ diag(1/x_c, 1/x_s)``.
 
 This module deliberately derives the discrete matrices from SciPy matrix
 exponentials instead of repeating the production closed forms.
@@ -23,16 +25,7 @@ from scipy.linalg import expm
 _MAX_BASE_INTERVAL = 0.5
 
 
-def make_two_component_fqb_van_loan_four_state(
-    dts,
-    *,
-    tau,
-    lag,
-    omgc_dot,
-    ratio,
-    Q_xitot,
-    Q_c,
-):
+def make_two_component_fqb_van_loan_four_state(dts, *, tau, lag, omgc_dot, ratio, C_xi):
     r"""Return full four-state reference ``F``, ``Q``, and ``B`` arrays.
 
     The state order is
@@ -50,6 +43,10 @@ def make_two_component_fqb_van_loan_four_state(
     the requested interval without exponentiating the unstable ``-A.T`` block
     over a large ``dt / tau``.
 
+    Covariance validation shares the production support rule, including its
+    roundoff convention at the semidefinite boundary. The reference diffusion
+    is formed directly from ``C_xi`` and integrated independently with SciPy.
+
     Parameters
     ----------
     dts
@@ -57,16 +54,17 @@ def make_two_component_fqb_van_loan_four_state(
     tau
         Positive crust--superfluid coupling time in seconds.
     lag
-        Signed equilibrium crust-minus-superfluid angular-frequency lag.
+        Signed equilibrium crust-minus-superfluid angular-frequency lag in rad/s.
     omgc_dot
-        Common reference angular acceleration.
+        Common reference angular acceleration in rad/s^2.
     ratio
         Positive inertia ratio ``I_s / I_c``.
-    Q_xitot
-        Non-negative total-inertia-normalized torque-noise intensity.
-    Q_c
-        Non-negative crust angular-acceleration diffusion strength
-        ``Q_xic / x_c**2``.
+    C_xi
+        Finite symmetric positive-semidefinite 2-by-2 torque-noise intensity
+        in ``(xi_c, xi_s)`` order. Each ``xi`` is its component torque divided
+        by the total moment of inertia. Entries have units ``rad^2 s^-3``
+        and multiply the Dirac delta in the two-time noise covariance.
+        Singular and zero covariances are allowed.
 
     Returns
     -------
@@ -85,13 +83,14 @@ def make_two_component_fqb_van_loan_four_state(
     ...     lag=0.0,
     ...     omgc_dot=0.0,
     ...     ratio=0.25,
-    ...     Q_xitot=0.0,
-    ...     Q_c=0.0,
+    ...     C_xi=np.zeros((2, 2)),
     ... )
     >>> zero_counts = (int(np.count_nonzero(Q)), int(np.count_nonzero(B)))
     >>> np.array_equal(F[0], np.eye(4)), zero_counts
     (True, (0, 0))
     """
+    from psrspin.statespace.models.two_component import torque_covariance_is_valid
+
     dts = np.asarray(dts, dtype=np.float64)
     if dts.ndim != 1 or not np.all(np.isfinite(dts)) or np.any(dts < 0.0):
         raise ValueError("dts must be a finite one-dimensional non-negative array.")
@@ -101,19 +100,14 @@ def make_two_component_fqb_van_loan_four_state(
         raise ValueError("ratio must be finite and positive.")
     if not np.all(np.isfinite([lag, omgc_dot])):
         raise ValueError("lag and omgc_dot must be finite.")
-    if not np.isfinite(Q_xitot) or Q_xitot < 0.0:
-        raise ValueError("Q_xitot must be finite and non-negative.")
-    if not np.isfinite(Q_c) or Q_c < 0.0:
-        raise ValueError("Q_c must be finite and non-negative.")
+    C_xi = np.asarray(C_xi, dtype=np.float64)
+    if C_xi.shape != (2, 2) or not np.array_equal(C_xi, C_xi.T):
+        raise ValueError("C_xi must be a symmetric 2x2 array.")
+    if not torque_covariance_is_valid(C_xi):
+        raise ValueError("C_xi must be finite and positive semidefinite.")
 
     x_c = 1.0 / (1.0 + ratio)
     x_s = ratio / (1.0 + ratio)
-    Q_xic = Q_c * x_c**2
-    Q_xis = Q_xitot - Q_xic
-    if Q_xis < 0.0:
-        raise ValueError(
-            f"Q_xis = Q_xitot - Q_c * x_c**2 must be non-negative, but got {Q_xis}."
-        )
 
     # Use u = t / tau and z = (phi_c/tau, phi_s/tau, omega_c, omega_s),
     # so the matrix exponentials contain only dimensionless order-unity terms.
@@ -125,15 +119,10 @@ def make_two_component_fqb_van_loan_four_state(
             [0.0, 0.0, x_c, -x_c],
         ]
     )
-    drive = np.array(
-        [
-            0.0,
-            0.0,
-            tau * omgc_dot + x_s * lag,
-            tau * omgc_dot - x_c * lag,
-        ]
-    )
-    diffusion = np.diag([0.0, 0.0, tau * Q_c, tau * Q_xis / x_s**2])
+    drive = np.array([0.0, 0.0, tau * omgc_dot + x_s * lag, tau * omgc_dot - x_c * lag])
+    inertia_fractions = np.array([x_c, x_s])
+    diffusion = np.zeros((4, 4))
+    diffusion[2:, 2:] = tau * C_xi / np.outer(inertia_fractions, inertia_fractions)
 
     state_scale = np.diag([tau, tau, 1.0, 1.0])
     state_scale_inv = np.diag([1.0 / tau, 1.0 / tau, 1.0, 1.0])

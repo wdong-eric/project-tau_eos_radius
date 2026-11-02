@@ -4,7 +4,9 @@ Assembly accepts one repository-owned
 :class:`~psrspin.observations.SpinPulsar`, connects pinned Discovery
 measurement and linear-model components to one physical state-space model, and
 creates the parameter registry. Execution builds the selected backend's model
-from that registry, using the same priors and likelihood for NUTS and JAXNS.
+from that registry, using the same joint base-prior density and likelihood for
+NUTS and JAXNS. Optional NUTS sampling bounds restrict one draw with a prior-mass
+correction; JAXNS and covariance prior-mass estimation retain the base draws.
 Execution is kept separate:
 :func:`run_configured_runtime` checks the pinned Discovery revision, dispatches
 the sampler, and writes the small set of run artifacts.
@@ -23,6 +25,7 @@ from typing import assert_never
 
 import arviz as az
 import numpy as np
+import sympy
 from jaxns.model import Model as JaxnsModel
 
 from psrspin.config import (
@@ -127,13 +130,17 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
         timing=config.linear_components.timing,
     )
 
+    symbols = {name: sympy.symbols(name, real=True) for name in config.parameters}
     physical_model: OneComponentTimingModel | TwoComponentTimingModel
     if config.physical.kind == "two_component":
+        noise = config.physical.torque_noise
+        torque_noise_cov = noise.compile_covariance(symbols)
         physical_model = TwoComponentTimingModel(
             measurement_model.state_time_s,
             marginalize_phase_spin_spindown=config.physical.marginalize_phase_spin_spindown,
             initial_delta_lag=config.physical.initial_delta_lag,
             state_coordinates=config.physical.state_coordinates,
+            torque_noise_covariance=torque_noise_cov,
         )
     elif config.physical.kind == "one_component":
         physical_model = OneComponentTimingModel(
@@ -407,7 +414,9 @@ def run_configured_runtime(
     sampler = runtime.config.sampler
     if sampler.backend == "nuts":
         idata = _run_nuts(
-            runtime.registry.make_numpyro_model(runtime.hybrid_model),
+            runtime.registry.make_numpyro_model(
+                runtime.hybrid_model, reparameterization=sampler.reparameterization
+            ),
             sampler,
             output,
             progress_bar=progress_bar,
@@ -445,6 +454,35 @@ def run_configured_runtime(
             "log_z_uncert": idata.attrs["log_z_uncert"],
             "information": idata.attrs["information"],
         }
+        # estimate prior mass fraction that is valid under the physical model
+        physical_model = runtime.hybrid_model.physical_model
+        match physical_model:
+            case OneComponentTimingModel():
+                evidence["prior_mass"] = {"method": "analytic", "alpha": 1.0}
+            case TwoComponentTimingModel():
+                num_draws = sampler.prior_mass_est_draws
+                prior_mass_seed = sampler.seed + 2
+                num_valid = runtime.registry.count_valid_covariance_draws(
+                    physical_model, num_draws=num_draws, seed=prior_mass_seed
+                )
+                evidence["prior_mass"] = {
+                    "method": "monte_carlo",
+                    "alpha": num_valid / num_draws,
+                    "num_valid": num_valid,
+                    "num_draws": num_draws,
+                    "seed": prior_mass_seed,
+                }
+            case _:
+                assert_never(physical_model)
+        # point correction; log_z_uncert remains the raw JAXNS uncertainty
+        alpha = evidence["prior_mass"]["alpha"]
+        if alpha > 0.0:
+            evidence["log_z_phys"] = float(evidence["log_z_mean"] - np.log(alpha))
+        else:
+            evidence["log_z_phys"] = None
+            logger.warning(
+                "No covariance-valid base-prior draws were found; the physical-prior evidence correction remains unresolved."
+            )
     else:
         assert_never(sampler)
 

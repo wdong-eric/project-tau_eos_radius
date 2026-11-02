@@ -9,9 +9,17 @@ from pathlib import Path
 import arviz as az
 import numpy as np
 import pytest
+import sympy
 import tomlkit
 
-from psrspin.config import FeatherConfig, PartimInputConfig, RunConfig
+from psrspin.config import (
+    FeatherConfig,
+    PartimInputConfig,
+    RunConfig,
+    TorqueNoiseConfig,
+    resolved_config_toml,
+)
+from psrspin.statespace import TwoComponentTimingModel
 
 ROOT = Path(__file__).parents[1]
 MANIFEST = ROOT / "configs" / "studies" / "physical_recovery_5b1b" / "study.toml"
@@ -25,8 +33,26 @@ study_module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(study_module)
 
 
+@pytest.fixture
+def independent_torque_model():
+    noise = TorqueNoiseConfig(
+        covariance=(
+            ("Q_c / (1 + ratio)**2", "0"),
+            ("0", "Q_xitot - Q_c / (1 + ratio)**2"),
+        )
+    )
+    symbols = {
+        name: sympy.Symbol(name, real=True) for name in ("Q_c", "Q_xitot", "ratio")
+    }
+    return TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance(symbols)
+    )
+
+
 @pytest.mark.parametrize("vectorized", [False, True])
-def test_derived_noise_diagnostics_preserve_physical_partition(vectorized):
+def test_derived_noise_diagnostics_preserve_physical_partition(
+    vectorized, independent_torque_model
+):
     ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
     total = 1.0e-24
     truth = {
@@ -36,7 +62,9 @@ def test_derived_noise_diagnostics_preserve_physical_partition(vectorized):
         "delta_lag_0": 2.0e-6,
         "delta_omgc_dot": -3.0e-12,
     }
-    derived = study_module._derived_parameters(truth, baseline_s=10.0)
+    derived = study_module._derived_parameters(
+        independent_torque_model, truth, baseline_s=10.0
+    )
 
     assert set(derived) == {"kappa1", "kappa2", "A_lag", "A_dot"}
     np.testing.assert_allclose(
@@ -61,7 +89,9 @@ def test_derived_noise_diagnostics_preserve_physical_partition(vectorized):
 
 
 @pytest.mark.parametrize("vectorized", [False, True])
-def test_derived_zero_noise_omits_undefined_noise_diagnostics(vectorized):
+def test_derived_zero_noise_omits_undefined_noise_diagnostics(
+    vectorized, independent_torque_model
+):
     zero = np.zeros(3) if vectorized else 0.0
     truth = {
         "ratio": np.full(3, 0.25) if vectorized else 0.25,
@@ -70,9 +100,50 @@ def test_derived_zero_noise_omits_undefined_noise_diagnostics(vectorized):
         "delta_lag_0": 2.0e-6,
     }
     with np.errstate(divide="raise", invalid="raise"):
-        derived = study_module._derived_parameters(truth, baseline_s=10.0)
+        derived = study_module._derived_parameters(
+            independent_torque_model, truth, baseline_s=10.0
+        )
     assert set(derived) == {"A_lag"}
     np.testing.assert_allclose(derived["A_lag"], 4.0e-7, rtol=1.0e-14, atol=0.0)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+@pytest.mark.parametrize("cross", [-0.5, 0.5])
+def test_correlated_noise_diagnostics_reconstruct_phase_response(vectorized, cross):
+    covariance = np.array([[0.4, cross], [cross, 0.9]])
+    noise = TorqueNoiseConfig(
+        covariance=tuple(tuple(str(value) for value in row) for row in covariance)
+    )
+    model = TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance({})
+    )
+    ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
+    derived = study_module._derived_parameters(model, {"ratio": ratio}, baseline_s=10.0)
+
+    # Recover g(a).T C_xi g(b), including correlated torque noise.
+    a, b, tau = 3.0, 7.0, 10.0
+    fa, fb = tau * -np.expm1(-np.array([a, b]) / tau)
+    ga = np.stack(np.broadcast_arrays(a + ratio * fa, a - fa), axis=-1)
+    gb = np.stack(np.broadcast_arrays(b + ratio * fb, b - fb), axis=-1)
+    expected = np.einsum("...i,ij,...j->...", ga, covariance, gb)
+    actual = covariance.sum() * (
+        a * b + derived["kappa1"] * (a * fb + b * fa) + derived["kappa2"] * fa * fb
+    )
+    np.testing.assert_allclose(actual, expected, rtol=1e-13)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_pure_exchange_noise_omits_undefined_normalized_diagnostics(vectorized):
+    noise = TorqueNoiseConfig(covariance=(("1", "-1"), ("-1", "1")))
+    model = TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance({})
+    )
+    ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
+    with np.errstate(divide="raise", invalid="raise"):
+        derived = study_module._derived_parameters(
+            model, {"ratio": ratio}, baseline_s=10.0
+        )
+    assert derived == {}
 
 
 def _factored_dataset_specification():
@@ -90,14 +161,21 @@ def _factored_dataset_specification():
 
 
 @pytest.mark.parametrize(
-    "crust, total, accepted, effective_low",
+    "crust_name, total_name",
+    [("Q_c", "Q_xitot"), ("crust_power", "total_power")],
+    ids=("legacy_names", "custom_names"),
+)
+@pytest.mark.parametrize(
+    "crust, total, total_kind, expected_error",
     [
-        (16.0e-24, 3.0e-24, False, 4.0e-24),
-        (16.0e-24, 4.0e-24, False, 4.0e-24),
-        (16.0e-24, 6.0e-24, True, 4.0e-24),
-        (2.0e-24, 1.0e-24, False, 1.0e-24),
-        (2.0e-24, 2.0e-24, True, 1.0e-24),
-        (2.0e-24, 8.0e-24, False, 1.0e-24),
+        (16.0e-24, 3.0e-24, "log_uniform", "positive-semidefinite"),
+        (16.0e-24, 4.0e-24, "log_uniform", None),
+        (16.0e-24, 6.0e-24, "log_uniform", None),
+        (2.0e-24, 1.0e-24, "log_uniform", "strictly inside"),
+        (2.0e-24, 2.0e-24, "log_uniform", None),
+        (2.0e-24, 8.0e-24, "log_uniform", "strictly inside"),
+        (0.0, 0.0, "fixed", None),
+        (16.0e-24, 3.0e-24, "fixed", "positive-semidefinite"),
     ],
     ids=(
         "negative-superfluid",
@@ -106,11 +184,18 @@ def _factored_dataset_specification():
         "configured-boundary",
         "configured-interior",
         "upper-boundary",
+        "fixed-zero-covariance",
+        "fixed-invalid-covariance",
     ),
 )
-def test_injected_total_support_uses_conditional_bound(
-    crust, total, accepted, effective_low
+def test_injected_truth_uses_base_bounds_and_covariance_support(
+    crust_name, total_name, crust, total, total_kind, expected_error, tmp_path
 ):
+    total_specification = (
+        {"kind": "fixed", "value": total}
+        if total_kind == "fixed"
+        else {"kind": "log_uniform", "low": 1.0e-24, "high": 8.0e-24}
+    )
     config = RunConfig.model_validate(
         {
             "schema_version": 3,
@@ -129,6 +214,12 @@ def test_injected_total_support_uses_conditional_bound(
                 "state_coordinates": "phic_omgc_xsdlag",
                 "phase_spin_spindown": "improper_flat_marginalized",
                 "initial_delta_lag": "stationary_marginalized",
+                "torque_noise": {
+                    "covariance": [
+                        [f"{crust_name} / (1 + ratio)**2", "0"],
+                        ["0", f"{total_name} - {crust_name} / (1 + ratio)**2"],
+                    ],
+                },
             },
             "linear_components": {
                 "n_dm_fourier_modes": 0,
@@ -138,8 +229,8 @@ def test_injected_total_support_uses_conditional_bound(
             "parameters": {
                 "tau": {"kind": "fixed", "value": 10.0},
                 "ratio": {"kind": "fixed", "value": 1.0},
-                "Q_c": {"kind": "fixed", "value": crust},
-                "Q_xitot": {"kind": "log_uniform", "low": 1.0e-24, "high": 8.0e-24},
+                crust_name: {"kind": "fixed", "value": crust},
+                total_name: total_specification,
             },
             "sampler": {
                 "backend": "nuts",
@@ -156,13 +247,41 @@ def test_injected_total_support_uses_conditional_bound(
     )
     spin = study_module._synthetic_pulsar(_factored_dataset_specification())
     runtime = study_module.assemble_runtime(config, spin)
-    truth = {**runtime.registry.fixed_values, "Q_xitot": total}
-    if accepted:
+    truth = {**runtime.registry.fixed_values, total_name: total}
+    if expected_error is None:
         study_module._validate_truth(runtime, truth, owner="test injection")
+        path = tmp_path / "fit.toml"
+        path.write_text(resolved_config_toml(config))
+        _, prepared = study_module._prepare_fit_case(
+            {"name": "test", "fit_config": path, "correlation_pairs": []}, spin, truth
+        )
+        if total_kind != "fixed":
+            samples = np.linspace(total, 7.9e-24, 40).reshape(2, 20)
+            idata = az.from_dict(
+                posterior={total_name: samples},
+                sample_stats={
+                    "lp": np.zeros_like(samples),
+                    "diverging": np.zeros_like(samples, dtype=bool),
+                },
+            )
+            summary = study_module.summarize_recovery(
+                idata,
+                prepared,
+                truth,
+                hdi_probability=0.94,
+                correlation_pairs=[(total_name, "kappa1")],
+            )
+            recovered = summary["truth_and_recovery"]
+            assert recovered[total_name]["truth"] == total
+            assert recovered[total_name]["prior_width_contraction"] is not None
+            assert recovered["kappa1"]["truth"] == pytest.approx(crust / (2 * total) - 1)
+            assert recovered["kappa2"]["truth"] == pytest.approx(1.0)
     else:
-        with pytest.raises(ValueError, match="Q_xitot.*strictly inside") as error:
+        with pytest.raises(ValueError, match=expected_error) as error:
             study_module._validate_truth(runtime, truth, owner="test injection")
-        assert f"({effective_low}, 8e-24)" in str(error.value)
+        if expected_error == "strictly inside":
+            assert total_name in str(error.value)
+            assert "(1e-24, 8e-24)" in str(error.value)
 
 
 def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
@@ -390,7 +509,7 @@ def test_marginalized_recovery_omits_integrated_quantities(marginalized_injectio
         "kappa1",
         "kappa2",
     }
-    assert summary["truth_and_recovery"]["Q_xitot"]["prior_width_contraction"] is None
+    assert summary["truth_and_recovery"]["Q_xitot"]["prior_width_contraction"] is not None
     assert summary["truth_and_recovery"]["Q_c"]["prior_width_contraction"] is not None
 
 

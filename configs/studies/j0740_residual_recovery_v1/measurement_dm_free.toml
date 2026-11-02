@@ -1,0 +1,85 @@
+# J0740 residual injection study; see README.md for conventions and execution.
+schema_version = 3
+
+[measurement]
+selection_flag = "f"
+ecorr_selection = [{ kind = "all_values", flag = "f" }]
+equad_convention = "t2equad"
+
+[measurement.parameters."*_efac"]
+kind = "log_uniform"
+low = 0.1
+high = 4.0
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "uniform"
+low = -9.0
+high = -5.0
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "uniform"
+low = -9.0
+high = -5.0
+
+[physical]
+kind = "two_component"
+initial_delta_lag = "stationary_marginalized"
+phase_spin_spindown = "improper_flat_marginalized"
+
+[physical.torque_noise]
+covariance = [["Q_c / (1 + ratio)**2", "0"], ["0", "Q_xitot - Q_c / (1 + ratio)**2"]]
+[linear_components]
+n_dm_fourier_modes = 30
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 0
+
+[linear_components.timing]
+mode = "improper_flat_marginalized"
+
+[parameters.tau]
+kind = "log_uniform"
+low = 10000.0
+high = 10000000.0
+
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+[parameters.ratio]
+kind = "log_uniform"
+low = 0.01
+high = 100.0
+
+# The joint base prior is conditioned on positive-semidefinite torque covariance.
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1e-30
+high = 1e-25
+
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters."J0740+6620_dmGP_gamma"]
+kind = "uniform"
+low = 0.0
+high = 7.0
+
+[parameters."J0740+6620_dmGP_log10_A"]
+kind = "uniform"
+low = -18.0
+high = -10.0
+
+[sampler]
+backend = "nuts"
+seed = 1151
+num_warmup = 500
+num_samples_per_chain = 500
+checkpoint_every = 125
+num_chains = 4
+chain_method = "sequential"
+target_accept = 0.95
+
+[output]
+directory = "generated_by_study"

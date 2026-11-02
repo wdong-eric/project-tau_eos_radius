@@ -10,9 +10,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FeatherConfig, RunConfig, load_run_config, resolved_config_toml
+from psrspin.config import (
+    FeatherConfig,
+    RunConfig,
+    SamplingBoundsConfig,
+    load_run_config,
+    resolved_config_toml,
+)
+from psrspin.inference import draw_from_nested_results, load_nested_results
 from psrspin.observations import SpinPulsar
-from psrspin.parameters import UniformParameterSpec
+from psrspin.parameters import ParameterRegistry, UniformParameterSpec
 from psrspin.runtime import (
     _select_unskipped_rows,
     _subset_spin_pulsar,
@@ -54,7 +61,8 @@ def _config(*, feather_path=None, **overrides):
                 "feather_path": feather_path,
                 "allow_reduced_precision": True,
             }
-            if feather_path is not None else None
+            if feather_path is not None
+            else None
         ),
         "measurement": {
             "selection_flag": "be",
@@ -66,7 +74,15 @@ def _config(*, feather_path=None, **overrides):
                 "*_log10_ecorr": _parameter(value=-7.0),
             },
         },
-        "physical": {"kind": "two_component"},
+        "physical": {
+            "kind": "two_component",
+            "torque_noise": {
+                "covariance": [
+                    ["Q_c / (1 + ratio)**2", "0"],
+                    ["0", "Q_xitot - Q_c / (1 + ratio)**2"],
+                ],
+            },
+        },
         "linear_components": {
             "n_dm_fourier_modes": 1,
             "n_chromatic_fourier_modes": 0,
@@ -141,7 +157,9 @@ def test_feather_loading_does_not_preprocess(runtime, monkeypatch):
 
     monkeypatch.setattr(SpinPulsar, "from_partim", unexpected_preprocessing)
     restored = load_spin_pulsar(config.input)
-    np.testing.assert_array_equal(restored.state_time_s, runtime.spin_pulsar.state_time_s)
+    np.testing.assert_array_equal(
+        restored.state_time_s, runtime.spin_pulsar.state_time_s
+    )
     np.testing.assert_array_equal(restored.pulsar.Mmat, runtime.spin_pulsar.pulsar.Mmat)
 
 
@@ -169,6 +187,32 @@ def time_cut_runtime():
         timing_design_units=("1 / (Hz lsec)",),
     )
     return assemble_runtime(_config(input=None), spin_pulsar)
+
+
+@pytest.fixture
+def triangular_prior_runtime(time_cut_runtime, monkeypatch):
+    """Unit likelihood with q,t ~ U(0,1) and C_xi = diag(q, t-q)."""
+    payload = time_cut_runtime.config.model_dump()
+    payload["physical"]["torque_noise"]["covariance"] = [
+        ["q", "0"],
+        ["0", "t - q"],
+    ]
+    specifications = payload["parameters"]
+    specifications.pop("Q_c")
+    specifications.pop("Q_xitot")
+    specifications["tau"] = _parameter(value=1.0e5)
+    for name in ("q", "t"):
+        specifications[name] = _parameter("uniform", low=0.0, high=1.0)
+    payload["sampler"]["reparameterization"] = {"parameter": "t", "lower": "q"}
+    configured = assemble_runtime(
+        RunConfig.model_validate(payload), time_cut_runtime.spin_pulsar
+    )
+    monkeypatch.setattr(
+        configured.hybrid_model,
+        "_log_likelihood_on_support",
+        lambda parameters: jnp.asarray(0.0),
+    )
+    return configured
 
 
 @pytest.fixture
@@ -396,6 +440,53 @@ def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     }
 
 
+@pytest.mark.parametrize(
+    "external_name, exchange_name",
+    [("external_power", "exchange_power"), ("E", "I")],
+)
+def test_runtime_compiles_correlated_covariance_with_declared_names(
+    runtime, external_name, exchange_name
+):
+    payload = runtime.config.model_dump()
+    payload["input"] = None
+    payload["parameters"].pop("Q_c")
+    payload["parameters"].pop("Q_xitot")
+    payload["parameters"][external_name] = _parameter(
+        "log_uniform", low=1.0e-29, high=1.0e-25
+    )
+    payload["parameters"][exchange_name] = _parameter(value=1.0e-27)
+    payload["physical"]["torque_noise"]["covariance"] = [
+        [f"{external_name} + {exchange_name}", f"-{exchange_name}"],
+        [f"0 - {exchange_name}", exchange_name],
+    ]
+    config = RunConfig.model_validate(payload)
+    round_trip = RunConfig.model_validate(tomllib.loads(resolved_config_toml(config)))
+    assert round_trip == config
+    configured = assemble_runtime(round_trip, runtime.spin_pulsar)
+    physical_model = configured.hybrid_model.physical_model
+    parameters = configured.registry.fixed_values | {
+        "tau": 1.0e5,
+        external_name: 3.0e-27,
+    }
+
+    assert physical_model.torque_noise_param_names == tuple(
+        sorted((external_name, exchange_name))
+    )
+    assert set(configured.registry.sampled_names) == {"tau", external_name}
+    for name in (external_name, exchange_name):
+        assert configured.registry.owner_by_name[name] == "physical"
+    np.testing.assert_allclose(
+        physical_model.eval_torque_cov(
+            *(parameters[name] for name in physical_model.torque_noise_param_names)
+        ),
+        1.0e-27 * np.array([[4.0, -1.0], [-1.0, 1.0]]),
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    assert physical_model.torque_covariance_is_valid(parameters)
+    assert np.isfinite(configured.hybrid_model.log_likelihood(parameters))
+
+
 def test_measurement_patterns_preserve_exact_registry_and_likelihood(runtime):
     payload = runtime.config.model_dump()
     payload["input"] = None
@@ -546,6 +637,7 @@ def test_runtime_assembles_marginalized_physical_modes(runtime, coordinates):
         input=None,
         physical={
             "kind": "two_component",
+            "torque_noise": runtime.config.physical.torque_noise,
             "state_coordinates": coordinates,
             "initial_delta_lag": "stationary_marginalized",
             "phase_spin_spindown": "improper_flat_marginalized",
@@ -822,6 +914,246 @@ def test_runtime_rejects_sampling_the_unidentifiable_equilibrium_lag(tmp_path):
         build_runtime(config.model_copy(update={"parameters": parameters}))
 
 
+def test_sampling_bounds_preserve_triangular_joint_prior(triangular_prior_runtime):
+    utils = pytest.importorskip("numpyro.infer.util")
+    runtime = triangular_prior_runtime
+    registry = runtime.registry
+    original_entries = registry.entries
+    model = registry.make_numpyro_model(
+        runtime.hybrid_model,
+        reparameterization=runtime.config.sampler.reparameterization,
+    )
+
+    def log_density(point):
+        return utils.log_density(model, (), {}, {"q": point[0], "t": point[1]})[0]
+
+    points = jnp.array([[0.0, 0.0], [0.25, 0.75], [0.5, 0.8], [0.99, 0.995]])
+    np.testing.assert_allclose(jax.jit(jax.vmap(log_density))(points), 0.0, atol=1e-14)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(jax.grad(log_density)))(points), 0.0, atol=1e-13
+    )
+    _, trace = utils.log_density(model, (), {}, {"q": 0.25, "t": 0.75})
+    assert trace["__psrspin_sampling_bounds"]["fn"].log_factor == pytest.approx(
+        np.log(0.75), abs=1e-14
+    )
+    assert registry.entries == original_entries
+    assert model._psrspin_sampled_param_names == registry.sampled_names
+
+    # Integrate in t = q + (1-q)u coordinates, including the Jacobian 1-q.
+    nodes, weights = np.polynomial.legendre.leggauss(8)
+    nodes, weights = (nodes + 1.0) / 2.0, weights / 2.0
+    q, u = np.meshgrid(nodes, nodes, indexing="ij")
+    points = jnp.asarray(np.stack((q, q + (1.0 - q) * u), axis=-1).reshape(-1, 2))
+    density = np.exp(np.asarray(jax.jit(jax.vmap(log_density))(points))).reshape(q.shape)
+    mass = weights[:, None] * weights[None, :] * density * (1.0 - q)
+    assert mass.sum() == pytest.approx(0.5, abs=1e-14)
+    assert (mass * q).sum() / mass.sum() == pytest.approx(1.0 / 3.0, abs=1e-14)
+
+
+def test_sampling_bounds_numpyro_transform_has_correct_jacobian(
+    triangular_prior_runtime,
+):
+    utils = pytest.importorskip("numpyro.infer.util")
+    runtime = triangular_prior_runtime
+    model = runtime.registry.make_numpyro_model(
+        runtime.hybrid_model,
+        reparameterization=runtime.config.sampler.reparameterization,
+    )
+
+    def potential(point):
+        return utils.potential_energy(model, (), {}, {"q": point[0], "t": point[1]})
+
+    def expected_potential(point):
+        # q = sigmoid(z_q), t = q + (1-q)sigmoid(z_t); unnormalized density is 1.
+        q, u = jax.nn.sigmoid(point)
+        return -jnp.log(q * (1.0 - q) ** 2 * u * (1.0 - u))
+
+    point = jnp.array([-1.0, 0.7])
+    np.testing.assert_allclose(
+        jax.jit(potential)(point), expected_potential(point), atol=1e-14
+    )
+    np.testing.assert_allclose(
+        jax.grad(potential)(point), jax.grad(expected_potential)(point), atol=1e-14
+    )
+
+
+@pytest.mark.parametrize("lower", ["q", "0"], ids=("exact-bound", "loose-bound"))
+def test_sampling_bounds_reject_empty_intervals_and_keep_covariance_guard(
+    triangular_prior_runtime, lower
+):
+    utils = pytest.importorskip("numpyro.infer.util")
+    runtime = triangular_prior_runtime
+    specifications = {
+        entry.name: entry.specification for entry in runtime.registry.entries
+    }
+    specifications["q"] = UniformParameterSpec(low=0.0, high=2.0)
+    registry = ParameterRegistry.from_hybrid_model(runtime.hybrid_model, specifications)
+    model = registry.make_numpyro_model(
+        runtime.hybrid_model,
+        reparameterization=SamplingBoundsConfig(parameter="t", lower=lower),
+    )
+
+    def log_density(point):
+        return utils.log_density(model, (), {}, {"q": point[0], "t": point[1]})[0]
+
+    points = jnp.array([[0.25, 0.75], [1.0, 0.5], [1.2, 0.5]])
+    values = jax.jit(jax.vmap(log_density))(points)
+    assert values[0] == pytest.approx(-np.log(2.0), abs=1e-14)
+    assert np.isneginf(values[1:]).all()
+    assert np.isfinite(jax.jit(jax.vmap(jax.grad(log_density)))(points)).all()
+
+    _, trace = utils.log_density(model, (), {}, {"q": 1.2, "t": 0.5})
+    expected_factor = -np.inf if lower == "q" else 0.0
+    assert trace["__psrspin_sampling_bounds"]["fn"].log_factor == expected_factor
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"parameter": "Q_xitot", "lower": "Q_c / (1 + ratio)**2"},
+        {"parameter": "Q_c", "upper": "Q_xitot * (1 + ratio)**2"},
+    ],
+    ids=("total-lower-bound", "crust-upper-bound"),
+)
+def test_sampling_bounds_preserve_ratio_dependent_timing_density(
+    time_cut_runtime, bounds
+):
+    utils = pytest.importorskip("numpyro.infer.util")
+    payload = time_cut_runtime.config.model_dump()
+    specifications = payload["parameters"]
+    specifications["tau"] = _parameter(value=1.0e5)
+    for name in ("Q_c", "Q_xitot"):
+        specifications[name] = _parameter("log_uniform", low=1.0e-30, high=1.0e-25)
+    specifications["ratio"] = _parameter("log_uniform", low=0.01, high=100.0)
+    payload["sampler"]["reparameterization"] = bounds
+    runtime = assemble_runtime(
+        RunConfig.model_validate(payload), time_cut_runtime.spin_pulsar
+    )
+    raw_model = runtime.registry.make_numpyro_model(runtime.hybrid_model)
+    bounded_model = runtime.registry.make_numpyro_model(
+        runtime.hybrid_model,
+        reparameterization=runtime.config.sampler.reparameterization,
+    )
+
+    def difference(log_parameters):
+        crust, ratio, total = jnp.exp(log_parameters)
+        parameters = {"Q_c": crust, "ratio": ratio, "Q_xitot": total}
+        raw, _ = utils.log_density(raw_model, (), {}, parameters)
+        bounded, _ = utils.log_density(bounded_model, (), {}, parameters)
+        return bounded - raw
+
+    # Include both active expression bounds and intervals limited by the base prior.
+    points = jnp.log(jnp.array([
+        [1.0e-27, 1.0, 5.0e-27],
+        [1.0e-30, 10.0, 5.0e-29],
+        [9.0e-26, 0.02, 9.5e-26],
+    ]))
+    np.testing.assert_allclose(jax.jit(jax.vmap(difference))(points), 0.0, atol=2e-12)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(jax.grad(difference)))(points), 0.0, atol=2e-12
+    )
+    _, trace = utils.log_density(
+        bounded_model, (), {}, {"Q_c": 1.0e-27, "ratio": 1.0, "Q_xitot": 5.0e-27}
+    )
+    sampled_names = [
+        name
+        for name, site in trace.items()
+        if site["type"] == "sample" and not site["is_observed"]
+    ]
+    assert sampled_names[-1] == bounds["parameter"]
+    assert bounded_model._psrspin_sampled_param_names == runtime.registry.sampled_names
+
+
+@pytest.mark.parametrize(
+    "bounds, error, message",
+    [
+        ({"parameter": "tau", "lower": "q"}, ValueError, "fixed parameter tau"),
+        ({"parameter": "missing", "lower": "q"}, KeyError, "missing"),
+        ({"parameter": "t", "lower": "unknown"}, ValueError, "undeclared parameters"),
+        ({"parameter": "t", "lower": "t / 2"}, ValueError, "cannot depend on itself"),
+    ],
+    ids=("fixed", "unknown-target", "unknown-parent", "self-dependent"),
+)
+def test_sampling_bounds_invalid_declarations_fail_during_setup(
+    triangular_prior_runtime, bounds, error, message
+):
+    runtime = triangular_prior_runtime
+    with pytest.raises(error, match=message):
+        runtime.registry.make_numpyro_model(
+            runtime.hybrid_model,
+            reparameterization=SamplingBoundsConfig(**bounds),
+        )
+
+
+def test_sampling_bounds_runtime_uses_and_persists_configured_interval(
+    triangular_prior_runtime, monkeypatch, tmp_path
+):
+    utils = pytest.importorskip("numpyro.infer.util")
+    runtime = triangular_prior_runtime
+
+    def fake_nuts(model, **kwargs):
+        density, trace = utils.log_density(model, (), {}, {"q": 0.25, "t": 0.75})
+        assert trace["t"]["fn"].low == 0.25
+        assert trace["__psrspin_sampling_bounds"]["fn"].log_factor == pytest.approx(
+            np.log(0.75)
+        )
+        assert density == pytest.approx(0.0, abs=1e-14)
+        idata = az.from_dict(
+            posterior={"q": np.array([[0.25, 0.5]]), "t": np.array([[0.75, 0.8]])}
+        )
+        idata.attrs.update(chain_method="sequential", num_chains=1, local_device_count=1)
+        return idata
+
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fake_nuts)
+    config = runtime.config.model_copy(
+        update={
+            "output": runtime.config.output.model_copy(update={"directory": tmp_path})
+        }
+    )
+    run_configured_runtime(replace(runtime, config=config), progress_bar=False)
+
+    saved = load_run_config(tmp_path / "resolved_config.toml")
+    assert saved.sampler.reparameterization == config.sampler.reparameterization
+    assert saved.parameters == config.parameters
+    assert set(az.from_netcdf(tmp_path / "samples.nc").posterior.data_vars) == {"q", "t"}
+
+
+@pytest.mark.sampler_slow
+def test_sampling_bounds_nuts_recovers_triangular_joint_prior(
+    triangular_prior_runtime, tmp_path
+):
+    runtime = triangular_prior_runtime
+    sampler = runtime.config.sampler.model_copy(
+        update={
+            "seed": 918,
+            "num_warmup": 400,
+            "num_samples_per_chain": 800,
+            "num_chains": 2,
+            "chain_method": "sequential",
+            "target_accept": 0.95,
+            "checkpoint_every": 800,
+        }
+    )
+    config = runtime.config.model_copy(
+        update={
+            "sampler": sampler,
+            "output": runtime.config.output.model_copy(update={"directory": tmp_path}),
+        }
+    )
+    idata = run_configured_runtime(replace(runtime, config=config), progress_bar=False)
+
+    assert set(idata.posterior.data_vars) == {"q", "t"}
+    q, t = np.asarray(idata.posterior["q"]), np.asarray(idata.posterior["t"])
+    assert q.shape == t.shape == (2, 800)
+    assert np.all((0.0 <= q) & (q <= t) & (t <= 1.0))
+    assert np.mean(q) == pytest.approx(1.0 / 3.0, abs=0.04)
+    assert np.mean(t) == pytest.approx(2.0 / 3.0, abs=0.04)
+    assert not np.asarray(idata.sample_stats["diverging"]).any()
+    assert np.isfinite(np.asarray(idata.sample_stats["lp"])).all()
+    diagnostics = json.loads((tmp_path / "sampler_diagnostics.json").read_text())
+    assert diagnostics["r_hat_max"] < 1.05
+
+
 def _fake_nuts(model_fn, **kwargs):
     assert model_fn._psrspin_sampled_param_names == ("tau",)
     assert "init_values" not in kwargs
@@ -906,7 +1238,9 @@ def test_nuts_runtime_persists_full_feather_and_replays_cut_once(
     else:
         source = config.input
     config = config.model_copy(
-        update={"input": source.model_copy(update={"ignore_first_days": ignore_first_days})}
+        update={
+            "input": source.model_copy(update={"ignore_first_days": ignore_first_days})
+        }
     )
     runtime = build_runtime(config)
     source_bytes = (tmp_path / "binary_bt.feather").read_bytes()
@@ -1019,7 +1353,9 @@ def test_runtime_enforces_the_pinned_discovery_revision(monkeypatch, tmp_path, r
     assert list(output.iterdir()) == []
 
 
-def test_runtime_trusts_configured_partim_files_when_snapshotting(monkeypatch, tmp_path):
+def test_runtime_trusts_configured_partim_files_when_snapshotting(
+    monkeypatch, tmp_path
+):
     parfile = tmp_path / "source.par"
     timfile = tmp_path / "source.tim"
     parfile.write_bytes((PINT_DATA / "binary_bt.par").read_bytes())
@@ -1049,6 +1385,7 @@ def _jaxns_config(output):
             "dlogz": 0.5,
             "logz_uncertainty": 0.3,
             "checkpoint_every_s": 10.0,
+            "prior_mass_est_draws": 16,
         },
     )
 
@@ -1142,7 +1479,9 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
     output = tmp_path / backend
     output.mkdir()
     source = (
-        _config(feather_path=tmp_path / "binary_bt.feather", output={"directory": output})
+        _config(
+            feather_path=tmp_path / "binary_bt.feather", output={"directory": output}
+        )
         if backend == "nuts"
         else _jaxns_config(output)
     )
@@ -1163,7 +1502,8 @@ def test_time_cut_change_is_rejected_before_resuming_either_sampler(
         if path.is_file()
     }
     monkeypatch.setattr(
-        "psrspin.runtime.load_spin_pulsar", lambda input_config: time_cut_runtime.spin_pulsar
+        "psrspin.runtime.load_spin_pulsar",
+        lambda input_config: time_cut_runtime.spin_pulsar,
     )
 
     def unexpected_sampler(*args, **kwargs):
@@ -1209,6 +1549,14 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
         "log_z_mean": -8.0,
         "log_z_uncert": 0.2,
         "termination_reason": 0,
+        "prior_mass": {
+            "method": "monte_carlo",
+            "alpha": 1.0,
+            "num_valid": 16,
+            "num_draws": 16,
+            "seed": 4,
+        },
+        "log_z_phys": -8.0,
     }
     assert (output / "ns_results.pkl").exists()
     assert (output / "nested_checkpoint/CHECKPOINT").exists()
@@ -1224,6 +1572,138 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
     run_configured_runtime(changed, progress_bar=False)
 
     assert (output / "resolved_config.toml").read_text() == resolved_config
+
+
+def test_zero_accepted_prior_draws_leave_evidence_correction_unresolved(
+    runtime, monkeypatch, tmp_path, caplog
+):
+    output = tmp_path / "unresolved-prior-mass"
+    payload = _jaxns_config(output).model_dump()
+    payload["input"] = None
+    payload["parameters"].pop("Q_c")
+    payload["parameters"].pop("Q_xitot")
+    payload["physical"]["torque_noise"]["covariance"] = [
+        ["1e-26", "0"],
+        ["0", "1e-26 * (1001 - tau)"],
+    ]
+    configured = assemble_runtime(
+        RunConfig.model_validate(payload), runtime.spin_pulsar
+    )
+    # The base prior admits 1000 < tau <= 1001, although these 16 draws miss it.
+    assert configured.hybrid_model.physical_model.torque_covariance_is_valid(
+        configured.registry.fixed_values | {"tau": 1000.5}
+    )
+
+    def fake_jaxns(model, posterior_samples, **kwargs):
+        idata = _fake_jaxns(model, posterior_samples, **kwargs)
+        idata.posterior["tau"].values[:] = [[1000.25, 1000.75]]
+        return idata
+
+    monkeypatch.setattr("psrspin.runtime.run_jaxns_model", fake_jaxns)
+    with caplog.at_level("WARNING", logger="psrspin.runtime"):
+        idata = run_configured_runtime(configured, progress_bar=False)
+
+    evidence = json.loads((output / "evidence.json").read_text())
+    assert evidence["prior_mass"] == {
+        "method": "monte_carlo",
+        "alpha": 0.0,
+        "num_valid": 0,
+        "num_draws": 16,
+        "seed": 4,
+    }
+    assert evidence["log_z_phys"] is None
+    assert evidence["log_z_mean"] == idata.attrs["log_z_mean"] == -8.0
+    assert evidence["log_z_uncert"] == idata.attrs["log_z_uncert"] == 0.2
+    np.testing.assert_array_equal(idata.posterior["tau"], [[1000.25, 1000.75]])
+    assert "No covariance-valid base-prior draws were found" in caplog.text
+    assert "correction remains unresolved" in caplog.text
+
+
+def test_joint_prior_evidence_normalization(runtime, monkeypatch, tmp_path):
+    """Unit likelihood on 0 <= q <= t <= 1 gives alpha=Z_base=1/2 and Z_phys=1."""
+    output = tmp_path / "joint-prior"
+    payload = _jaxns_config(output).model_dump()
+    payload["input"] = None
+    payload["physical"]["torque_noise"]["covariance"] = [
+        ["q", "0"],
+        ["0", "t - q"],
+    ]
+    specifications = payload["parameters"]
+    specifications.pop("Q_c")
+    specifications.pop("Q_xitot")
+    specifications["tau"] = _parameter(value=1.0e5)
+    for name in ("q", "t"):
+        specifications[name] = _parameter("uniform", low=0.0, high=1.0)
+    payload["sampler"].update(
+        posterior_samples=1024,
+        root_alloc_degree_per_dim=256,
+        allocation_target="uniform",
+        dlogz=0.001,
+        logz_uncertainty=0.05,
+        prior_mass_est_draws=65_536,
+    )
+    configured = assemble_runtime(
+        RunConfig.model_validate(payload), runtime.spin_pulsar
+    )
+    assert set(configured.registry.sampled_names) == {"q", "t"}
+
+    # Keep the actual covariance guard; only the on-support likelihood is constant.
+    monkeypatch.setattr(
+        configured.hybrid_model,
+        "_log_likelihood_on_support",
+        lambda parameters: jnp.asarray(0.0),
+    )
+    fixed_values = configured.registry.fixed_values
+    for q, t in ((0.25, 0.75), (0.5, 0.5), (0.0, 0.0)):
+        assert (
+            float(
+                configured.hybrid_model.log_likelihood(fixed_values | {"q": q, "t": t})
+            )
+            == 0.0
+        )
+    assert np.isneginf(
+        configured.hybrid_model.log_likelihood(fixed_values | {"q": 0.75, "t": 0.25})
+    )
+
+    idata = run_configured_runtime(configured, progress_bar=False)
+    evidence = json.loads((output / "evidence.json").read_text())
+    results = load_nested_results(output / "ns_results.pkl")
+    sampler = configured.config.sampler
+    prior_mass = evidence["prior_mass"]
+    assert prior_mass["method"] == "monte_carlo"
+    assert prior_mass["num_draws"] == sampler.prior_mass_est_draws
+    assert prior_mass["seed"] == sampler.seed + 2
+    assert prior_mass["alpha"] == prior_mass["num_valid"] / prior_mass["num_draws"]
+    assert prior_mass["alpha"] == pytest.approx(0.5, abs=0.01)
+    assert evidence["converged"] == 1
+    assert evidence["log_z_uncert"] <= sampler.logz_uncertainty
+    assert (
+        evidence["log_z_mean"] == idata.attrs["log_z_mean"] == float(results.log_Z_mean)
+    )
+    assert (
+        evidence["log_z_uncert"]
+        == idata.attrs["log_z_uncert"]
+        == float(results.log_Z_uncert)
+    )
+    log_z_tolerance = max(0.08, 4.0 * evidence["log_z_uncert"])
+    assert abs(evidence["log_z_mean"] - np.log(0.5)) < log_z_tolerance
+    assert evidence["log_z_phys"] == pytest.approx(
+        evidence["log_z_mean"] - np.log(prior_mass["alpha"]), abs=1.0e-14
+    )
+    # The allowed 0.01 alpha error contributes at most 0.021 in log evidence.
+    assert abs(evidence["log_z_phys"]) < log_z_tolerance + 0.021
+
+    raw_posterior = draw_from_nested_results(
+        results, num_samples=sampler.posterior_samples, seed=sampler.seed + 1
+    )
+    for name in ("q", "t"):
+        np.testing.assert_array_equal(idata.posterior[name], raw_posterior[name])
+    q = np.asarray(idata.posterior["q"])
+    t = np.asarray(idata.posterior["t"])
+    assert np.all((0.0 <= q) & (q <= t) & (t <= 1.0))
+    # Joint conditioning changes both uniform base-prior marginals.
+    assert float(q.mean()) == pytest.approx(1.0 / 3.0, abs=0.08)
+    assert float(t.mean()) == pytest.approx(2.0 / 3.0, abs=0.08)
 
 
 @pytest.mark.parametrize("flat_source", ["physical", "timing"])
@@ -1280,7 +1760,9 @@ def test_sampling_failure_leaves_only_first_run_inputs(monkeypatch, tmp_path):
 
     monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", fail_nuts)
     runtime = build_runtime(
-        _config(feather_path=tmp_path / "binary_bt.feather", output={"directory": output})
+        _config(
+            feather_path=tmp_path / "binary_bt.feather", output={"directory": output}
+        )
     )
 
     with pytest.raises(RuntimeError, match="sampler failed"):

@@ -16,6 +16,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import arviz as az
+import jax
 import numpy as np
 from pydantic import TypeAdapter
 from scipy.stats import spearmanr
@@ -41,6 +42,7 @@ from psrspin.runtime import (
     load_spin_pulsar,
     run_configured_runtime,
 )
+from psrspin.statespace import TwoComponentTimingModel
 
 _MAX_STUDY_SEED = 2**63 - 2
 _INJECTION_ARTIFACT_SCHEMA_VERSION = 2
@@ -324,9 +326,6 @@ def _validate_truth(runtime, truth: dict, *, owner: str) -> None:
                 f"{entry.name!r} must equal {specification.value}"
             )
         low = specification.low
-        if entry.owner == "physical" and entry.name == "Q_xitot":
-            x_c = 1.0 / (1.0 + truth["ratio"])
-            low = max(low, truth["Q_c"] * x_c**2)
         if low < value < specification.high:
             continue
         raise ValueError(
@@ -334,6 +333,14 @@ def _validate_truth(runtime, truth: dict, *, owner: str) -> None:
             f"{entry.name!r} must lie strictly inside "
             f"({low}, {specification.high})"
         )
+
+    if runtime.config.physical.kind == "two_component":
+        physical_model = runtime.hybrid_model.physical_model
+        if not physical_model.torque_covariance_is_valid(truth):
+            raise ValueError(
+                f"{owner} injected truth must give a finite, "
+                "positive-semidefinite torque covariance"
+            )
 
 
 def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
@@ -351,7 +358,11 @@ def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
     fit_runtime = assemble_runtime(fit_config, spin_pulsar)
     _validate_truth(fit_runtime, truth, owner=f"case {case['name']!r}")
     available_correlations = set(fit_runtime.registry.sampled_names).union(
-        _derived_parameters(truth, float(spin_pulsar.state_time_s[-1]))
+        _derived_parameters(
+            fit_runtime.hybrid_model.physical_model,
+            truth,
+            float(spin_pulsar.state_time_s[-1]),
+        )
     )
     for pair in case["correlation_pairs"]:
         if (
@@ -509,6 +520,10 @@ def _injection_preflight(
             reference_lag = 0.0
         else:
             assert_never(coordinates)
+        physical_model = validation_model.physical_model
+        C_xi = physical_model.eval_torque_cov(
+            *(truth[name] for name in physical_model.torque_noise_param_names)
+        )
         reference_F, reference_Q, reference_B = make_two_component_fqb_van_loan(
             np.diff(
                 np.asarray(
@@ -524,8 +539,7 @@ def _injection_preflight(
                 else truth["delta_omgc_dot"]
             ),
             ratio=truth["ratio"],
-            Q_xitot=truth["Q_xitot"],
-            Q_c=truth["Q_c"],
+            C_xi=C_xi,
         )
         if coordinates == "phic_omgc_xsdlag":
             x_s = truth["ratio"] / (1.0 + truth["ratio"])
@@ -822,7 +836,9 @@ def _merge_study_summary(previous: dict, current: dict) -> dict:
     return merged
 
 
-def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.ndarray]:
+def _draws_with_derived(
+    idata, physical_model: TwoComponentTimingModel, truth: dict, baseline_s: float
+) -> dict[str, np.ndarray]:
     draws = {
         name: np.asarray(values, dtype=np.float64).reshape(-1)
         for name, values in idata.posterior.data_vars.items()
@@ -833,24 +849,41 @@ def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.n
         name: draws[name] if name in draws else np.full(n_draws, value)
         for name, value in truth.items()
     }
-    draws.update(_derived_parameters(values, baseline_s))
+    draws.update(_derived_parameters(physical_model, values, baseline_s))
     return draws
 
 
-def _derived_parameters(truth: dict, baseline_s: float) -> dict:
-    """Evaluate noise diagnostics for positive total noise and explicit means.
+def _derived_parameters(
+    physical_model: TwoComponentTimingModel, truth: dict, baseline_s: float
+) -> dict:
+    """Evaluate phase-response diagnostics from the configured torque covariance.
 
-    Zero-noise runs omit the undefined normalized noise diagnostics.
+    With s = xi_c + xi_s and b = ratio * xi_c - xi_s, the phase impulse is
+    s*t + b*tau*(1-exp(-t/tau)). Thus kappa1 = Cov(s,b)/Var(s) and
+    kappa2 = Var(b)/Var(s), including correlated torques. Omit these normalized
+    quantities when total-torque variance is zero, including pure exchange
+    noise. ``truth`` holds either scalar values or aligned posterior vectors.
     """
+
+    def covariance(parameters):
+        return physical_model.eval_torque_cov(
+            *(parameters[name] for name in physical_model.torque_noise_param_names)
+        )
+
     ratio = truth["ratio"]
-    total = np.asarray(truth["Q_xitot"])
+    if np.ndim(ratio):
+        axes = {name: 0 if np.ndim(value) else None for name, value in truth.items()}
+        C_xi = np.asarray(jax.vmap(covariance, in_axes=(axes,))(truth))
+    else:
+        C_xi = np.asarray(covariance(truth))
+    crust, cross, superfluid = C_xi[..., 0, 0], C_xi[..., 0, 1], C_xi[..., 1, 1]
+    total = crust + 2.0 * cross + superfluid
     derived = {}
 
     if np.all(total > 0.0):
-        crust_fraction = truth["Q_c"] / ((1.0 + ratio) ** 2 * total)
         derived.update(
-            kappa1=crust_fraction * (1.0 + ratio) - 1.0,
-            kappa2=crust_fraction * ratio**2 + (1.0 - crust_fraction),
+            kappa1=(ratio * crust + (ratio - 1.0) * cross - superfluid) / total,
+            kappa2=(ratio**2 * crust - 2.0 * ratio * cross + superfluid) / total,
         )
     if "delta_lag_0" in truth:
         derived["A_lag"] = ratio / (1.0 + ratio) * truth["delta_lag_0"]
@@ -867,9 +900,14 @@ def summarize_recovery(
     hdi_probability: float,
     correlation_pairs,
 ) -> dict:
+    """Summarize recovery; width contraction uses the declared base-prior interval.
+
+    Covariance conditioning can change the marginal prior within that interval.
+    """
     baseline_s = float(runtime.spin_pulsar.state_time_s[-1])
-    draws = _draws_with_derived(idata, truth, baseline_s)
-    derived_truth = _derived_parameters(truth, baseline_s)
+    physical_model = runtime.hybrid_model.physical_model
+    draws = _draws_with_derived(idata, physical_model, truth, baseline_s)
+    derived_truth = _derived_parameters(physical_model, truth, baseline_s)
     truth_values = {**truth, **derived_truth}
     specifications = {
         entry.name: entry.specification for entry in runtime.registry.entries
@@ -888,11 +926,7 @@ def summarize_recovery(
         specification = specifications.get(name)
         if specification is not None and specification.kind == "uniform":
             contraction = float((high - low) / (specification.high - specification.low))
-        elif (
-            specification is not None
-            and specification.kind == "log_uniform"
-            and not (name == "Q_xitot" and runtime.registry.owner_by_name[name] == "physical")
-        ):
+        elif specification is not None and specification.kind == "log_uniform":
             contraction = float(
                 np.log(high / low) / np.log(specification.high / specification.low)
             )

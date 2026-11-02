@@ -1,0 +1,188 @@
+# Milestone 5B.1b recovery-study manifest consumed by
+# scripts/run_physical_recovery_study.py. Paths are resolved relative to this
+# file, and hdi_probability is used only when summarizing posterior recovery.
+schema_version = 1
+output_directory = "../../../results-physical-recovery/5b1b"
+hdi_probability = 0.94
+
+# The runner multiplies normalized_times by time_scale_s to form both the SSB
+# and physical-state clocks. This identity-clock synthetic dataset has zero
+# retained timing-design columns and one backend; residuals are injected later.
+[dataset]
+pulsar_name = "J1234+5678"
+time_scale_s = 2.0e4
+normalized_times = [
+  0.0,
+  0.003,
+  0.004690172873354574,
+  0.007332573860650356,
+  0.011463679671030368,
+  0.017922213140630958,
+  0.028019425967555373,
+  0.04380531719999829,
+  0.06848483681337478,
+  0.1070685746194016,
+  0.16739004142288563,
+  0.26169607718377197,
+  0.4091332807568772,
+  0.6396352716641552,
+  1.0,
+  1.2,
+  1.4344827586206896,
+  1.6689655172413793,
+  1.9034482758620688,
+  2.1379310344827585,
+  2.372413793103448,
+  2.606896551724138,
+  2.8413793103448275,
+  3.075862068965517,
+  3.3103448275862064,
+  3.544827586206896,
+  3.7793103448275858,
+  4.0137931034482754,
+  4.248275862068965,
+  4.482758620689655,
+  4.7172413793103445,
+  4.951724137931034,
+  5.186206896551724,
+  5.4206896551724135,
+  5.655172413793103,
+  5.889655172413793,
+  6.124137931034483,
+  6.358620689655172,
+  6.593103448275862,
+  6.827586206896552,
+  7.062068965517241,
+  7.296551724137931,
+  7.531034482758621,
+  7.76551724137931,
+  8.0,
+]
+nominal_uncertainty_s = 2.0e-6
+frequency_mhz = 1400.0
+backend = "A"
+reference_omega_rad_s = 100.0
+sky_position_icrs = [1.0, 0.0, 0.0]
+
+# Each case points to one strict runtime fit configuration. correlation_pairs
+# may name sampled coordinates or derived recovery summaries such as A_lag.
+# simulation_seed controls the residual draw; sampler_seed controls NUTS.
+[[cases]]
+name = "deterministic_dot_fixed_tau"
+fit_config = "deterministic_dot_fixed_tau.toml"
+correlation_pairs = [
+  ["delta_omgc_0", "delta_omgc_dot"],
+  ["delta_lag_0", "delta_omgc_dot"],
+  ["A_lag", "delta_omgc_dot"],
+]
+realizations = [
+  { simulation_seed = 20260821, sampler_seed = 731 },
+  { simulation_seed = 20260822, sampler_seed = 947 },
+]
+
+# Truth must provide exactly every public parameter owned by the assembled
+# likelihood, including fixed physical and Discovery measurement parameters.
+[cases.truth]
+tau = 2.0e4
+lag = 0.0
+delta_omgc_dot = -2.0e-12
+ratio = 0.25
+Q_xitot = 0.0
+Q_c = 0
+delta_phic_0 = 0.02
+delta_omgc_0 = 3.0e-7
+delta_lag_0 = 2.0e-6
+"J1234+5678_A_efac" = 1.0
+"J1234+5678_A_log10_t2equad" = -8.0
+"J1234+5678_be_A_log10_ecorr" = -8.0
+
+# Freeing tau tests whether the deterministic relaxation transient, rather than
+# a fixed timescale, supports recovery of the injected angular acceleration.
+[[cases]]
+name = "deterministic_dot_free_tau"
+fit_config = "deterministic_dot.toml"
+correlation_pairs = [
+  ["tau", "delta_omgc_dot"],
+  ["delta_omgc_0", "delta_omgc_dot"],
+  ["delta_lag_0", "delta_omgc_dot"],
+  ["A_lag", "delta_omgc_dot"],
+]
+realizations = [
+  { simulation_seed = 20260821, sampler_seed = 731 },
+  { simulation_seed = 20260822, sampler_seed = 947 },
+]
+
+[cases.truth]
+tau = 2.0e4
+lag = 0.0
+delta_omgc_dot = -2.0e-12
+ratio = 0.25
+Q_xitot = 0.0
+Q_c = 0
+delta_phic_0 = 0.02
+delta_omgc_0 = 3.0e-7
+delta_lag_0 = 2.0e-6
+"J1234+5678_A_efac" = 1.0
+"J1234+5678_A_log10_t2equad" = -8.0
+"J1234+5678_be_A_log10_ecorr" = -8.0
+
+# Stochastic cases retain physical process covariance. This first case fixes
+# ratio so the recovery target is tau, delta_lag_0, and delta_omgc_dot.
+[[cases]]
+name = "stochastic_ratio_fixed"
+fit_config = "stochastic_ratio_fixed.toml"
+correlation_pairs = [
+  ["delta_lag_0", "delta_omgc_dot"],
+  ["A_lag", "delta_omgc_dot"],
+  ["tau", "delta_omgc_dot"],
+]
+realizations = [
+  { simulation_seed = 20260831, sampler_seed = 731 },
+  { simulation_seed = 20260901, sampler_seed = 947 },
+  { simulation_seed = 20260902, sampler_seed = 1151 },
+]
+
+[cases.truth]
+tau = 2.0e4
+lag = 0.0
+delta_omgc_dot = -2.0e-11
+ratio = 0.25
+Q_xitot = 1.0e-18
+Q_c = 6.25e-19
+delta_phic_0 = 0.02
+delta_omgc_0 = 3.0e-7
+delta_lag_0 = 2.0e-6
+"J1234+5678_A_efac" = 1.0
+"J1234+5678_A_log10_t2equad" = -8.0
+"J1234+5678_be_A_log10_ecorr" = -8.0
+
+# The final case additionally frees ratio and requests correlations that expose
+# its coupling to the initial lag transient and angular acceleration.
+[[cases]]
+name = "stochastic_ratio_free"
+fit_config = "stochastic_ratio_free.toml"
+correlation_pairs = [
+  ["ratio", "delta_lag_0"],
+  ["ratio", "delta_omgc_dot"],
+  ["A_lag", "delta_omgc_dot"],
+  ["tau", "delta_omgc_dot"],
+]
+realizations = [
+  { simulation_seed = 20260831, sampler_seed = 731 },
+  { simulation_seed = 20260901, sampler_seed = 947 },
+  { simulation_seed = 20260902, sampler_seed = 1151 },
+]
+
+[cases.truth]
+tau = 2.0e4
+lag = 0.0
+delta_omgc_dot = -2.0e-11
+ratio = 0.25
+Q_xitot = 1.0e-18
+Q_c = 6.25e-19
+delta_phic_0 = 0.02
+delta_omgc_0 = 3.0e-7
+delta_lag_0 = 2.0e-6
+"J1234+5678_A_efac" = 1.0
+"J1234+5678_A_log10_t2equad" = -8.0
+"J1234+5678_be_A_log10_ecorr" = -8.0

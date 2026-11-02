@@ -244,6 +244,12 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
             "physical": {
                 "kind": "two_component",
                 "state_coordinates": case["state_coordinates"],
+                "torque_noise": {
+                    "covariance": [
+                        ["Q_c / (1 + ratio)**2", "0"],
+                        ["0", "Q_xitot - Q_c / (1 + ratio)**2"],
+                    ],
+                },
             },
             "linear_components": {
                 "n_dm_fourier_modes": case["n_dm_fourier_modes"],
@@ -330,6 +336,13 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
     top_level_scan_count = sum(
         equation.primitive.name == "scan" for equation in closed.jaxpr.eqns
     )
+    conditional_branch_scan_count = sum(
+        child.primitive.name == "scan"
+        for equation in closed.jaxpr.eqns
+        if equation.primitive.name == "cond"
+        for branch in equation.params["branches"]
+        for child in branch.jaxpr.eqns
+    )
     equation_count = 0
     recursive_scan_count = 0
     shapes = set()
@@ -351,6 +364,7 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
     )
     return {
         "top_level_scan_count": top_level_scan_count,
+        "conditional_branch_scan_count": conditional_branch_scan_count,
         "recursive_scan_count": recursive_scan_count,
         "jaxpr_equation_count_recursive": equation_count,
         "aval_shape_count": len(shapes),
@@ -361,7 +375,10 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
 
 def _primal_structure(value: Any, theta: Any, *, n_toas: int) -> dict[str, Any]:
     inventory = _jaxpr_inventory(value, theta, n_toas=n_toas)
-    scan_count = inventory["top_level_scan_count"]
+    # Include the covariance-support branch, excluding nested polynomial scans.
+    scan_count = (
+        inventory["top_level_scan_count"] + inventory["conditional_branch_scan_count"]
+    )
     forbidden = inventory["forbidden_n_toa_squared_aval_shapes"]
     report = {
         "primal_scan_count": scan_count,
