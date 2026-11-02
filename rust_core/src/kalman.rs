@@ -1,5 +1,11 @@
+use crate::linalg::{
+    LowerTriangularSolver, cholesky_f64_vjp, solve_lower_triangular_f64_vjp, solve_spd_f64_vjp,
+};
 use crate::observation::EpochObservation;
-use crate::{MatrixMxD, MatrixMxM, MatrixMxS, MatrixSxD, MatrixSxM, MatrixSxS, VecM, VecS};
+use crate::{
+    MatrixMxD, MatrixMxM, MatrixMxS, MatrixSxD, MatrixSxM, MatrixSxS, MatrixViewMxD, VecM, VecS,
+    VecViewM,
+};
 use nalgebra::{Cholesky, Dyn, RealField, Scalar};
 
 #[derive(Debug)]
@@ -42,6 +48,30 @@ impl<T: RealField, const STATE_DIM: usize> StateTransition<T, STATE_DIM> {
     }
 }
 
+pub struct EpochTape<T: Scalar, const STATE_DIM: usize> {
+    pub(crate) moments_before: StateMoments<T, STATE_DIM>,
+    pub(crate) aux_before: MatrixSxD<T, STATE_DIM>,
+    pub(crate) p_pred: MatrixSxS<T, STATE_DIM>,
+    pub(crate) innovation: VecM<T>,
+    pub(crate) aux_innov: MatrixMxD<T>,
+    pub(crate) l_chol: MatrixMxM<T>,
+    pub(crate) k_gain: MatrixSxM<T, STATE_DIM>,
+}
+
+pub(crate) struct StateAdjoint<const STATE_DIM: usize> {
+    pub(crate) x_bar: VecS<f64, STATE_DIM>,
+    pub(crate) p_bar: MatrixSxS<f64, STATE_DIM>,
+    pub(crate) aux_bar: MatrixSxD<f64, STATE_DIM>,
+}
+
+pub(crate) struct EpochAdjoint<const STATE_DIM: usize> {
+    pub(crate) state_before_bar: StateAdjoint<STATE_DIM>,
+    pub(crate) f_bar: MatrixSxS<f64, STATE_DIM>,
+    pub(crate) b_bar: VecS<f64, STATE_DIM>,
+    pub(crate) q_bar: MatrixSxS<f64, STATE_DIM>,
+    pub(crate) r_bar: MatrixMxM<f64>,
+}
+
 #[derive(Debug)]
 // Storage requires only Scalar.
 pub struct KalmanFilter<T: Scalar, const STATE_DIM: usize> {
@@ -58,17 +88,25 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
     }
 
     /// Update the state and covariance with a single epoch of observations.
-    /// Returns the innovation, Cholesky factorization of the innovation covariance, and the Kalman gain.
+    /// Returns the innovation, Cholesky factorization of the innovation covariance, the Kalman gain, and the predicted covariance.
     pub fn step_epoch(
         &mut self,
-        t_transition: &MatrixSxS<T, STATE_DIM>,
-        b_control: &VecS<T, STATE_DIM>,
+        f_transition: &MatrixSxS<T, STATE_DIM>,
+        b_drive: &VecS<T, STATE_DIM>,
         q_process_noise: &MatrixSxS<T, STATE_DIM>,
         epoch_obs: &EpochObservation<T, STATE_DIM>,
-    ) -> Result<(VecM<T>, Cholesky<T, Dyn>, MatrixSxM<T, STATE_DIM>), String> {
+    ) -> Result<
+        (
+            VecM<T>,
+            Cholesky<T, Dyn>,
+            MatrixSxM<T, STATE_DIM>,
+            MatrixSxS<T, STATE_DIM>,
+        ),
+        String,
+    > {
         // Predict
-        self.moments.x = predict_state(&self.moments.x, t_transition, b_control);
-        self.moments.p = predict_covariance(&self.moments.p, t_transition, q_process_noise);
+        self.moments.x = predict_state(&self.moments.x, f_transition, b_drive);
+        self.moments.p = predict_covariance(&self.moments.p, f_transition, q_process_noise);
 
         // Update preparation
         let innovation = innovation(&self.moments.x, &epoch_obs.y, &epoch_obs.h);
@@ -82,9 +120,10 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
         let k_gain = chol_s.solve(&hp_transpose).transpose();
         // Update state and covariance
         self.moments.x = update_state(&self.moments.x, &k_gain, &innovation);
-        self.moments.p = update_covariance(&self.moments.p, &k_gain, &epoch_obs.h, &epoch_obs.r);
+        let p_updated = update_covariance(&self.moments.p, &k_gain, &epoch_obs.h, &epoch_obs.r);
+        let p_pred = std::mem::replace(&mut self.moments.p, p_updated);
 
-        Ok((innovation, chol_s, k_gain))
+        Ok((innovation, chol_s, k_gain, p_pred))
     }
 
     /// Initialize the auxiliary design-response state matrix to zeros
@@ -93,60 +132,81 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
     }
 
     /// Perform a single epoch of whitening on the auxiliary states.
-    pub fn step_epoch_whitening(
+    pub fn step_epoch_whitening<Solver: LowerTriangularSolver<T>, const RECORD: bool>(
         &mut self,
         aux_states: &MatrixSxD<T, STATE_DIM>,
         epoch_obs: &EpochObservation<T, STATE_DIM>,
-        t_transition: &MatrixSxS<T, STATE_DIM>,
-        b_control: &VecS<T, STATE_DIM>,
+        f_transition: &MatrixSxS<T, STATE_DIM>,
+        b_drive: &VecS<T, STATE_DIM>,
         q_process_noise: &MatrixSxS<T, STATE_DIM>,
-    ) -> Result<(MatrixSxD<T, STATE_DIM>, VecM<T>, MatrixMxD<T>, T), String> {
-        let (innovation, chol_s, k_gain) =
-            self.step_epoch(t_transition, b_control, q_process_noise, epoch_obs)?;
+    ) -> Result<
+        (
+            MatrixSxD<T, STATE_DIM>,
+            VecM<T>,
+            MatrixMxD<T>,
+            T,
+            Option<EpochTape<T, STATE_DIM>>,
+        ),
+        String,
+    > {
+        let moments_before = RECORD.then(|| StateMoments {
+            x: self.moments.x.clone(),
+            p: self.moments.p.clone(),
+        });
+        let (innovation, chol_s, k_gain, p_pred) =
+            self.step_epoch(f_transition, b_drive, q_process_noise, epoch_obs)?;
         let logdet_s = chol_s.ln_determinant();
 
         // Predict the auxiliary state -> form its innovation -> update with the same gain
-        let mut aux_states = t_transition * aux_states;
-        let aux_innov = &epoch_obs.design - &epoch_obs.h * &aux_states;
-        aux_states += &k_gain * &aux_innov;
+        let aux_states_pred = f_transition * aux_states;
+        let aux_innov = &epoch_obs.design - &epoch_obs.h * &aux_states_pred;
+        let aux_states_update = &aux_states_pred + &k_gain * &aux_innov;
+
         // S = L L^T. Whiten by applying L^-1
         let l_chol = chol_s.l();
         let whitened_innovation = l_chol
             .solve_lower_triangular(&innovation)
             .ok_or_else(|| "L^-1 solve for innovation failed")?;
-        let whitened_design = l_chol
-            .solve_lower_triangular(&aux_innov)
-            .ok_or_else(|| "L^-1 solve for auxiliary innovation failed")?;
 
-        Ok((aux_states, whitened_innovation, whitened_design, logdet_s))
+        let (mut whitened_design, saved_inputs) = match moments_before {
+            Some(moments_before) => (aux_innov.clone(), Some((moments_before, aux_innov))),
+            None => (aux_innov, None),
+        };
+        Solver::solve_in_place(&l_chol, &mut whitened_design)?;
+        let tape = saved_inputs.map(|input| EpochTape {
+            moments_before: input.0,
+            aux_before: aux_states.clone(),
+            p_pred,
+            innovation,
+            aux_innov: input.1,
+            l_chol,
+            k_gain,
+        });
+
+        Ok((
+            aux_states_update,
+            whitened_innovation,
+            whitened_design,
+            logdet_s,
+            tape,
+        ))
     }
 
     /// Run whitening on a sequence of epochs and transitions.
-    pub fn run_whitening(
+    pub fn run_whitening<Solver: LowerTriangularSolver<T>, const RECORD: bool>(
         mut self,
         epochs: &[EpochObservation<T, STATE_DIM>],
         transitions: &[StateTransition<T, STATE_DIM>],
-    ) -> Result<(VecM<T>, MatrixMxD<T>, T), String> {
-        if !(epochs.len() > 0) {
-            return Err("At least one epoch is required".to_string());
-        }
-        if epochs.len() - 1 != transitions.len() {
-            return Err(format!(
-                "Number of transitions must be one less than number of epochs. Got {} transitions for {} epochs",
-                transitions.len(),
-                epochs.len()
-            ));
-        }
-        // check that all epochs have the same number of design columns
-        let n_design = epochs[0].design.ncols();
-        for (i, epoch) in epochs.iter().enumerate() {
-            if epoch.design.ncols() != n_design {
-                return Err(format!(
-                    "All epochs must have the same number of design columns. Epoch 0 has {n_design} columns, but epoch {i} has {} columns",
-                    epoch.design.ncols()
-                ));
-            }
-        }
+    ) -> Result<
+        (
+            VecM<T>,
+            MatrixMxD<T>,
+            T,
+            Option<Vec<EpochTape<T, STATE_DIM>>>,
+        ),
+        String,
+    > {
+        let n_design = validate_whitening_inputs(epochs, transitions)?;
         // n_observations = sum of all m_i
         let n_obs: usize = epochs.iter().map(|e| e.y.len()).sum();
         // initialize
@@ -154,6 +214,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
         let mut design = MatrixMxD::<T>::zeros(n_obs, n_design);
         let mut aux_states = Self::init_aux_states(n_design);
         let mut logdet_sum = T::zero();
+        let mut tapes = RECORD.then(|| Vec::with_capacity(epochs.len()));
 
         // prepend transition for the first epoch with identity and zero control and process noise
         let initial_transition = StateTransition::<T, STATE_DIM>::identity();
@@ -161,8 +222,8 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
 
         let mut row_start = 0;
         for (i, (epoch, transition)) in epochs.iter().zip(all_transitions).enumerate() {
-            let (new_aux_states, whitened_innovation, whitened_design_row, logdet_s) = self
-                .step_epoch_whitening(
+            let (new_aux_states, whitened_innovation, whitened_design_row, logdet_s, epoch_tape) =
+                self.step_epoch_whitening::<Solver, RECORD>(
                     &aux_states,
                     epoch,
                     &transition.f,
@@ -180,30 +241,260 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
 
             aux_states = new_aux_states;
             logdet_sum += logdet_s;
+            if let Some(recorded) = &mut tapes {
+                recorded.push(epoch_tape.expect("recorded whitening must return an epoch tape"));
+            }
         }
 
-        Ok((z, design, logdet_sum))
+        Ok((z, design, logdet_sum, tapes))
+    }
+}
+
+/// Validate the sequence layout shared by ordinary and prepared whitening.
+pub(crate) fn validate_whitening_inputs<T: Scalar, const STATE_DIM: usize>(
+    epochs: &[EpochObservation<T, STATE_DIM>],
+    transitions: &[StateTransition<T, STATE_DIM>],
+) -> Result<usize, String> {
+    if epochs.is_empty() {
+        return Err("At least one epoch is required".to_string());
+    }
+    if epochs.len() - 1 != transitions.len() {
+        return Err(format!(
+            "Number of transitions must be one less than number of epochs. Got {} transitions for {} epochs",
+            transitions.len(),
+            epochs.len()
+        ));
+    }
+    let n_design = epochs[0].design.ncols();
+    for (i, epoch) in epochs.iter().enumerate() {
+        if epoch.design.ncols() != n_design {
+            return Err(format!(
+                "All epochs must have the same number of design columns. Epoch 0 has {n_design} columns, but epoch {i} has {} columns",
+                epoch.design.ncols()
+            ));
+        }
+    }
+    Ok(n_design)
+}
+
+pub(crate) fn state_transition_parameter_vjp<const STATE_DIM: usize, const PARAM_DIM: usize>(
+    transition: &StateTransition<num_dual::DualSVec64<PARAM_DIM>, STATE_DIM>,
+    f_bar: &MatrixSxS<f64, STATE_DIM>,
+    b_bar: &VecS<f64, STATE_DIM>,
+    q_bar: &MatrixSxS<f64, STATE_DIM>,
+) -> VecS<f64, PARAM_DIM> {
+    let mut transition_gradient = VecS::<f64, PARAM_DIM>::zeros();
+
+    let entries = transition
+        .f
+        .iter()
+        .zip(f_bar.iter())
+        .chain(transition.b.iter().zip(b_bar.iter()))
+        .chain(transition.q.iter().zip(q_bar.iter()));
+    for (value, &bar) in entries {
+        let derivatives = value
+            .eps
+            .unwrap_generic(nalgebra::Const::<PARAM_DIM>, nalgebra::Const::<1>);
+        transition_gradient += derivatives * bar;
+    }
+    transition_gradient
+}
+
+pub(crate) fn initial_state_parameter_vjp<const STATE_DIM: usize, const PARAM_DIM: usize>(
+    initial: &StateMoments<num_dual::DualSVec64<PARAM_DIM>, STATE_DIM>,
+    x_bar: &VecS<f64, STATE_DIM>,
+    p_bar: &MatrixSxS<f64, STATE_DIM>,
+) -> VecS<f64, PARAM_DIM> {
+    let mut initial_gradient = VecS::<f64, PARAM_DIM>::zeros();
+
+    let entries = initial
+        .x
+        .iter()
+        .zip(x_bar.iter())
+        .chain(initial.p.iter().zip(p_bar.iter()));
+    for (value, &bar) in entries {
+        let derivatives = value
+            .eps
+            .unwrap_generic(nalgebra::Const::<PARAM_DIM>, nalgebra::Const::<1>);
+        initial_gradient += derivatives * bar;
+    }
+    initial_gradient
+}
+
+/// Pull back the concatenated whitening outputs and summed log determinant.
+///
+/// Tapes, saved outputs, observations, and transitions must belong to the same
+/// successful recorded forward evaluation, with model inputs unchanged. Output
+/// adjoints follow the saved outputs' row and column order; the final updated
+/// state has no output seed.
+///
+/// Consumes the tapes and calls the accumulator in reverse epoch order, including
+/// epoch zero. Its identity transition is fixed, but its measurement covariance
+/// still contributes. Returns the initial mean, covariance, and auxiliary-state
+/// adjoints.
+pub(crate) fn run_whitening_f64_vjp<const STATE_DIM: usize>(
+    tapes: Vec<EpochTape<f64, STATE_DIM>>,
+    epochs: &[EpochObservation<f64, STATE_DIM>],
+    transitions: &[StateTransition<f64, STATE_DIM>],
+    whitened_innovation: VecViewM<'_, f64>,
+    whitened_design: MatrixViewMxD<'_, f64>,
+    whitened_innovation_bar: VecM<f64>,
+    whitened_design_bar: MatrixMxD<f64>,
+    logdet_bar: f64,
+    mut acc_epoch_adjoint: impl FnMut(usize, &EpochAdjoint<STATE_DIM>),
+) -> StateAdjoint<STATE_DIM> {
+    let n_design = whitened_design.ncols();
+    // The final updated state is unused by the likelihood, so its adjoint starts at zero
+    let mut state_bar = StateAdjoint {
+        x_bar: VecS::<f64, STATE_DIM>::zeros(),
+        p_bar: MatrixSxS::<f64, STATE_DIM>::zeros(),
+        aux_bar: MatrixSxD::<f64, STATE_DIM>::zeros(n_design),
+    };
+    let mut row_end = whitened_innovation.len();
+    let initial_transition = StateTransition::<f64, STATE_DIM>::identity();
+
+    for (i, tape) in tapes.into_iter().enumerate().rev() {
+        let row_start = row_end - epochs[i].y.len();
+        let f_transition = if i == 0 {
+            &initial_transition.f
+        } else {
+            &transitions[i - 1].f
+        };
+        let epoch_bar = step_epoch_whitening_f64_vjp(
+            tape,
+            &epochs[i],
+            f_transition,
+            state_bar,
+            whitened_innovation.rows(row_start, row_end - row_start),
+            whitened_design.rows(row_start, row_end - row_start),
+            whitened_innovation_bar
+                .rows(row_start, row_end - row_start)
+                .into_owned(),
+            whitened_design_bar
+                .rows(row_start, row_end - row_start)
+                .into_owned(),
+            logdet_bar,
+        );
+        acc_epoch_adjoint(i, &epoch_bar);
+        state_bar = epoch_bar.state_before_bar;
+        row_end = row_start;
+    }
+    state_bar
+}
+
+pub(crate) fn step_epoch_whitening_f64_vjp<const STATE_DIM: usize>(
+    tape: EpochTape<f64, STATE_DIM>,
+    epoch_obs: &EpochObservation<f64, STATE_DIM>,
+    f_transition: &MatrixSxS<f64, STATE_DIM>,
+    updated_bar: StateAdjoint<STATE_DIM>,
+    whitened_innovation: VecViewM<'_, f64>,
+    whitened_design: MatrixViewMxD<'_, f64>,
+    whitened_innovation_bar: VecM<f64>,
+    whitened_design_bar: MatrixMxD<f64>,
+    logdet_bar: f64,
+) -> EpochAdjoint<STATE_DIM> {
+    let (mut p_pred_bar, mut k_gain_bar, mut r_bar) = update_covariance_f64_vjp(
+        &tape.p_pred,
+        &tape.k_gain,
+        &epoch_obs.h,
+        &epoch_obs.r,
+        &updated_bar.p_bar,
+    );
+    let (mut s_bar, innov_bar, aux_innov_bar) = whitening_outputs_f64_vjp(
+        &tape.l_chol,
+        whitened_innovation,
+        whitened_design,
+        whitened_innovation_bar,
+        whitened_design_bar,
+        logdet_bar,
+    );
+    k_gain_bar += &updated_bar.x_bar * tape.innovation.transpose()
+        + &updated_bar.aux_bar * tape.aux_innov.transpose();
+    let innov_bar = innov_bar + tape.k_gain.transpose() * &updated_bar.x_bar;
+    let aux_innov_bar = aux_innov_bar + tape.k_gain.transpose() * &updated_bar.aux_bar;
+
+    let (p_pred_bar_gain, s_bar_gain) =
+        kalman_gain_f64_vjp(&tape.l_chol, &tape.k_gain, &epoch_obs.h, k_gain_bar);
+    p_pred_bar += p_pred_bar_gain;
+    s_bar += s_bar_gain;
+    // reverse S = H P_pred H^T + R
+    p_pred_bar += epoch_obs.h.transpose() * &s_bar * &epoch_obs.h;
+    r_bar += s_bar;
+    // symmetrize p_pred_bar
+    let p_pred_bar = (p_pred_bar + p_pred_bar.transpose()) * 0.5;
+    let (p_before_bar, f_bar_cov, q_bar) =
+        predict_covariance_f64_vjp(&tape.moments_before.p, f_transition, p_pred_bar);
+
+    let x_pred_bar = updated_bar.x_bar - epoch_obs.h.transpose() * &innov_bar;
+    let (x_before_bar, f_bar_state, b_bar) =
+        predict_state_f64_vjp(&tape.moments_before.x, f_transition, x_pred_bar);
+
+    let aux_pred_bar = updated_bar.aux_bar - epoch_obs.h.transpose() * &aux_innov_bar;
+    // F affects the mean, auxiliary states, and F P_0 F^T
+    let f_bar = f_bar_state + &aux_pred_bar * tape.aux_before.transpose() + f_bar_cov;
+
+    EpochAdjoint {
+        state_before_bar: StateAdjoint {
+            x_bar: x_before_bar,
+            p_bar: p_before_bar,
+            aux_bar: f_transition.transpose() * aux_pred_bar,
+        },
+        f_bar,
+        b_bar,
+        q_bar,
+        r_bar,
     }
 }
 
 /// Propagate the mean state between consecutive observation epochs.
 pub(crate) fn predict_state<T: RealField, const STATE_DIM: usize>(
     x: &VecS<T, STATE_DIM>,
-    t_transition: &MatrixSxS<T, STATE_DIM>,
-    b_control: &VecS<T, STATE_DIM>,
+    f_transition: &MatrixSxS<T, STATE_DIM>,
+    b_drive: &VecS<T, STATE_DIM>,
 ) -> VecS<T, STATE_DIM> {
     // x <- T x + B
-    t_transition * x + b_control
+    f_transition * x + b_drive
+}
+
+fn predict_state_f64_vjp<const STATE_DIM: usize>(
+    x_before: &VecS<f64, STATE_DIM>,
+    f_transition: &MatrixSxS<f64, STATE_DIM>,
+    x_pred_bar: VecS<f64, STATE_DIM>,
+) -> (
+    VecS<f64, STATE_DIM>,
+    MatrixSxS<f64, STATE_DIM>,
+    VecS<f64, STATE_DIM>,
+) {
+    let x_before_bar = f_transition.transpose() * &x_pred_bar;
+    let f_bar_state = x_pred_bar * x_before.transpose();
+    let b_bar = x_pred_bar;
+    (x_before_bar, f_bar_state, b_bar)
 }
 
 /// Propagate the covariance between consecutive observation epochs.
 pub(crate) fn predict_covariance<T: RealField, const STATE_DIM: usize>(
     p: &MatrixSxS<T, STATE_DIM>,
-    t_transition: &MatrixSxS<T, STATE_DIM>,
+    f_transition: &MatrixSxS<T, STATE_DIM>,
     q_process_noise: &MatrixSxS<T, STATE_DIM>,
 ) -> MatrixSxS<T, STATE_DIM> {
     // P <- T P T^T + Q
-    t_transition * p * t_transition.transpose() + q_process_noise
+    f_transition * p * f_transition.transpose() + q_process_noise
+}
+
+fn predict_covariance_f64_vjp<const STATE_DIM: usize>(
+    p_before: &MatrixSxS<f64, STATE_DIM>,
+    f_transition: &MatrixSxS<f64, STATE_DIM>,
+    p_pred_bar: MatrixSxS<f64, STATE_DIM>,
+) -> (
+    MatrixSxS<f64, STATE_DIM>,
+    MatrixSxS<f64, STATE_DIM>,
+    MatrixSxS<f64, STATE_DIM>,
+) {
+    let p_before_bar = f_transition.transpose() * &p_pred_bar * f_transition;
+    let f_bar_cov = &p_pred_bar * f_transition * p_before.transpose()
+        + &p_pred_bar.transpose() * f_transition * p_before;
+    let q_bar = p_pred_bar;
+    (p_before_bar, f_bar_cov, q_bar)
 }
 
 fn innovation<T: RealField, const STATE_DIM: usize>(
@@ -222,6 +513,26 @@ fn innovation_covariance<T: RealField, const STATE_DIM: usize>(
 ) -> MatrixMxM<T> {
     // S = H P H^T + R
     h_measurement * p * h_measurement.transpose() + r_measurement_noise
+}
+
+fn kalman_gain_f64_vjp<const STATE_DIM: usize>(
+    l_chol: &MatrixMxM<f64>,
+    k_gain: &MatrixSxM<f64, STATE_DIM>,
+    h_measurement: &MatrixMxS<f64, STATE_DIM>,
+    k_gain_bar: MatrixSxM<f64, STATE_DIM>,
+) -> (MatrixSxS<f64, STATE_DIM>, MatrixMxM<f64>) {
+    // K^T = S^{-1} (H P_pred^T)
+    let m = k_gain.ncols();
+    let kt = k_gain.transpose().reshape_generic(Dyn(m), Dyn(STATE_DIM));
+    let kt_bar = k_gain_bar
+        .transpose()
+        .reshape_generic(Dyn(m), Dyn(STATE_DIM));
+
+    let (s_bar_gain, hp_transpose_bar) = solve_spd_f64_vjp(l_chol, &kt, kt_bar);
+    let hp_transpose_bar = hp_transpose_bar.reshape_generic(Dyn(m), nalgebra::Const::<STATE_DIM>);
+
+    let p_pred_bar_gain = hp_transpose_bar.transpose() * h_measurement;
+    (p_pred_bar_gain, s_bar_gain)
 }
 
 fn update_state<T: RealField, const STATE_DIM: usize>(
@@ -246,220 +557,60 @@ fn update_covariance<T: RealField, const STATE_DIM: usize>(
     &i_minus_kh * p * &i_minus_kh.transpose() + k_gain * r_measurement_noise * k_gain.transpose()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nalgebra::Const;
+fn update_covariance_f64_vjp<const STATE_DIM: usize>(
+    p_pred: &MatrixSxS<f64, STATE_DIM>,
+    k_gain: &MatrixSxM<f64, STATE_DIM>,
+    h_measurement: &MatrixMxS<f64, STATE_DIM>,
+    r_measurement_noise: &MatrixMxM<f64>,
+    p_updated_bar: &MatrixSxS<f64, STATE_DIM>,
+) -> (
+    MatrixSxS<f64, STATE_DIM>,
+    MatrixSxM<f64, STATE_DIM>,
+    MatrixMxM<f64>,
+) {
+    let i_minus_kh = MatrixSxS::<f64, STATE_DIM>::identity() - k_gain * h_measurement;
+    let sym_p_updated_bar = (p_updated_bar + p_updated_bar.transpose()) * 0.5;
+    let p_pred_bar = &i_minus_kh.transpose() * &sym_p_updated_bar * &i_minus_kh;
+    let r_bar = k_gain.transpose() * &sym_p_updated_bar * k_gain;
+    let i_minus_kh_bar = sym_p_updated_bar * i_minus_kh * p_pred.transpose()
+        + sym_p_updated_bar.transpose() * i_minus_kh * p_pred;
 
-    #[test]
-    fn test_predict() {
-        let mut kf = KalmanFilter::<f64, 2>::new(
-            VecS::<f64, 2>::from_vec(vec![1.0, -2.0]),
-            MatrixSxS::<f64, 2>::from_vec(vec![2.0, 0.3, 0.3, 1.0]),
-        );
-        let f_transit = MatrixSxS::<f64, 2>::from_vec(vec![1.0, 0.0, 0.5, 1.0]);
-        let b_drive = VecS::<f64, 2>::from_vec(vec![0.25, -0.1]);
-        let q_process = MatrixSxS::<f64, 2>::from_vec(vec![0.2, 0.05, 0.05, 0.1]);
-        kf.moments.x = predict_state(&kf.moments.x, &f_transit, &b_drive);
-        kf.moments.p = predict_covariance(&kf.moments.p, &f_transit, &q_process);
+    let k_gain_direct_bar = sym_p_updated_bar * k_gain * r_measurement_noise.transpose()
+        + sym_p_updated_bar.transpose() * k_gain * r_measurement_noise;
+    // i_minus_kh_bar also owes a dependency to k_gain
+    let k_gain_bar = k_gain_direct_bar - i_minus_kh_bar * h_measurement.transpose();
 
-        let _expected_x = VecS::<f64, 2>::from_vec(vec![0.25, -2.1]);
-        let _expected_p = MatrixSxS::<f64, 2>::from_vec(vec![2.75, 0.85, 0.85, 1.10]);
-        assert!(
-            (kf.moments.x - _expected_x).abs().max() < 1e-12,
-            "predicted state {:?} does not match expected state {:?}",
-            kf.moments.x,
-            _expected_x
-        );
-        assert!(
-            (kf.moments.p - _expected_p).abs().max() < 1e-12,
-            "predicted covariance {:?} does not match expected covariance {:?}",
-            kf.moments.p,
-            _expected_p
-        );
-    }
-
-    #[test]
-    fn test_whitening() {
-        const N_STATE: usize = 1;
-        let mut kf = KalmanFilter::<f64, N_STATE>::new(
-            VecS::<f64, N_STATE>::from_vec(vec![1.0]),
-            MatrixSxS::<f64, N_STATE>::from_vec(vec![2.0]),
-        );
-        let f_transit = MatrixSxS::<f64, N_STATE>::from_vec(vec![2.0]);
-        let b_drive = VecS::<f64, N_STATE>::from_vec(vec![0.5]);
-        let q_process = MatrixSxS::<f64, N_STATE>::from_vec(vec![1.0]);
-        let y_obs = VecM::<f64>::from_vec(vec![6.5]);
-        let h_measure = MatrixMxS::<f64, N_STATE>::from_vec(vec![1.0]);
-        let r_measure = MatrixMxM::<f64>::from_vec(1, 1, vec![7.0]);
-        let design = MatrixMxD::<f64>::from_vec(1, 2, vec![6.0, 4.0]);
-        let aux_states =
-            MatrixSxD::<f64, N_STATE>::from_vec_generic(Const::<N_STATE>, Dyn(2), vec![1.0, -2.0]);
-        let epoch_obs = EpochObservation::<f64, N_STATE>::new(
-            y_obs.clone(),
-            h_measure.clone(),
-            r_measure.clone(),
-            design.clone(),
-        )
-        .unwrap();
-        let (aux_states, whitened_innovation, whitened_design, logdet_s) = kf
-            .step_epoch_whitening(&aux_states, &epoch_obs, &f_transit, &b_drive, &q_process)
-            .unwrap();
-
-        let _expected_aux_states =
-            MatrixSxD::<f64, N_STATE>::from_vec_generic(Const::<N_STATE>, Dyn(2), vec![4.25, 0.5]);
-        assert!(
-            (&aux_states - &_expected_aux_states).abs().max() < 1e-12,
-            "whitened auxiliary states {:?} do not match expected {:?}",
-            aux_states,
-            _expected_aux_states
-        );
-        let _expected_whitened_innovation = VecM::<f64>::from_vec(vec![1.0]);
-        assert!(
-            (&whitened_innovation - &_expected_whitened_innovation)
-                .abs()
-                .max()
-                < 1e-12,
-            "whitened innovation {:?} does not match expected {:?}",
-            whitened_innovation,
-            _expected_whitened_innovation
-        );
-        let _expected_whitened_design = MatrixMxD::<f64>::from_vec(1, 2, vec![1.0, 2.0]);
-        assert!(
-            (&whitened_design - &_expected_whitened_design).abs().max() < 1e-12,
-            "whitened design {:?} does not match expected {:?}",
-            whitened_design,
-            _expected_whitened_design
-        );
-        let _expected_logdet_s = 16.0_f64.ln();
-        assert!(
-            (logdet_s - _expected_logdet_s).abs() < 1e-12,
-            "log determinant of S {:?} does not match expected {:?}",
-            logdet_s,
-            _expected_logdet_s
-        );
-        let _expected_updated_state = VecS::<f64, N_STATE>::from_vec(vec![4.75]);
-        let _expected_updated_covariance = MatrixSxS::<f64, N_STATE>::from_vec(vec![3.9375]);
-        assert!(
-            (kf.moments.x - _expected_updated_state).abs().max() < 1e-12,
-            "updated state {:?} does not match expected {:?}",
-            kf.moments.x,
-            _expected_updated_state
-        );
-        assert!(
-            (kf.moments.p - _expected_updated_covariance).abs().max() < 1e-12,
-            "updated covariance {:?} does not match expected {:?}",
-            kf.moments.p,
-            _expected_updated_covariance
-        );
-    }
-
-    #[test]
-    fn test_run_whitening() {
-        const N_STATE: usize = 1;
-        let kf = KalmanFilter::<f64, N_STATE>::new(
-            VecS::<f64, N_STATE>::from_vec(vec![2.5]),
-            MatrixSxS::<f64, N_STATE>::from_vec(vec![9.0]),
-        );
-        let y = VecM::<f64>::from_vec(vec![6.5]);
-        let h = MatrixMxS::<f64, N_STATE>::from_vec(vec![1.0]);
-        let r = MatrixMxM::<f64>::from_vec(1, 1, vec![7.0]);
-        let design = MatrixMxD::<f64>::from_vec(1, 2, vec![6.0, 4.0]);
-
-        let epoch_obs = EpochObservation::<f64, N_STATE>::new(y, h, r, design).unwrap();
-        let (z, design, logdet_sum) = kf.run_whitening(&[epoch_obs], &[]).unwrap();
-        let _expected_z = VecM::<f64>::from_vec(vec![1.0]);
-        let _expected_design = MatrixMxD::<f64>::from_vec(1, 2, vec![1.5, 1.0]);
-        let _expected_logdet_sum = 16.0_f64.ln();
-        assert!(
-            (&z - &_expected_z).abs().max() < 1e-12,
-            "whitened innovation vector {z:?} does not match expected {_expected_z:?}",
-        );
-        assert!(
-            (&design - &_expected_design).abs().max() < 1e-12,
-            "whitened design matrix {design:?} does not match expected {_expected_design:?}",
-        );
-        assert!(
-            (logdet_sum - _expected_logdet_sum).abs() < 1e-12,
-            "log determinant sum {logdet_sum:?} does not match expected {_expected_logdet_sum:?}"
-        );
-    }
-
-    #[test]
-    fn test_run_whitening_matches_dense() {
-        use crate::reference::materialize_state_space_observation_moments;
-        use nalgebra::{dmatrix, dvector};
-
-        const STATE_DIM: usize = 2;
-        let kf = KalmanFilter::<f64, STATE_DIM>::new(
-            VecS::<f64, STATE_DIM>::from_vec(vec![1.0, -2.0]),
-            MatrixSxS::<f64, STATE_DIM>::from_vec(vec![2.0, 0.3, 0.3, 1.0]),
-        );
-        let transitions = StateTransition::<f64, STATE_DIM>::new(
-            MatrixSxS::<f64, STATE_DIM>::from_vec(vec![1.0, 0.0, 0.5, 1.0]),
-            MatrixSxS::<f64, STATE_DIM>::from_vec(vec![0.2, 0.05, 0.05, 0.1]),
-            VecS::<f64, STATE_DIM>::from_vec(vec![0.25, -0.1]),
-        );
-
-        let epoch_obs1 = EpochObservation::<f64, STATE_DIM>::new(
-            VecM::<f64>::from_vec(vec![1.2]),
-            MatrixMxS::<f64, STATE_DIM>::from_vec(vec![1.0, 0.0]),
-            MatrixMxM::<f64>::from_vec(1, 1, vec![0.5]),
-            MatrixMxD::<f64>::from_vec(1, STATE_DIM, vec![1.0, 0.2]),
-        )
-        .unwrap();
-        let epoch_obs2 = EpochObservation::<f64, STATE_DIM>::new(
-            VecM::<f64>::from_vec(vec![-0.3, 0.8]),
-            MatrixMxS::<f64, STATE_DIM>::from_vec(vec![1.0, 0.5, 0.0, 1.0]),
-            MatrixMxM::<f64>::from_vec(2, 2, vec![0.4, 0.1, 0.1, 0.3]),
-            MatrixMxD::<f64>::from_vec(2, STATE_DIM, vec![1.0, 1.0, -0.4, 0.7]),
-        )
-        .unwrap();
-
-        // Check that the whitened innovation and design match the expected values from a dense Kalman filter implementation.
-        let epochs = [epoch_obs1, epoch_obs2];
-        let state_transitions = [transitions];
-        let (mean_ref, cov_ref) = materialize_state_space_observation_moments(
-            &kf.moments.x,
-            &kf.moments.p,
-            &state_transitions,
-            &epochs,
-        )
-        .unwrap();
-
-        let expected_mean = dvector![1.0, 0.25, -1.975];
-        let expected_cov = dmatrix![
-            2.5,   2.15,  1.375;
-            2.15,  3.15,  2.325;
-            1.375, 2.325, 2.9375
-        ];
-        assert!((&mean_ref - &expected_mean).abs().max() < 1e-12);
-        assert!((&cov_ref - &expected_cov).abs().max() < 1e-12);
-
-        // Run the whitening and compare to the dense solution.
-        let (z_whitened, design_whitened, logdet_sum) =
-            kf.run_whitening(&epochs, &state_transitions).unwrap();
-
-        let chol_c = cov_ref.cholesky().unwrap();
-        let y = nalgebra::DVector::<f64>::from_vec(vec![1.2, -0.3, 0.8]);
-        let z_dense = chol_c.l().solve_lower_triangular(&(y - mean_ref)).unwrap();
-        let design_dense = chol_c
-            .l()
-            .solve_lower_triangular(&nalgebra::DMatrix::<f64>::from_vec(
-                3,
-                2,
-                vec![1.0, 1.0, 1.0, 0.2, -0.4, 0.7],
-            ))
-            .unwrap();
-
-        assert!(
-            (&z_whitened - &z_dense).abs().max() < 1e-12,
-            "whitened innovation vector {z_whitened:?} does not match expected {z_dense:?}",
-        );
-        assert!(
-            (&design_whitened - &design_dense).abs().max() < 1e-12,
-            "whitened design matrix {design_whitened:?} does not match expected {design_dense:?}",
-        );
-        assert!((logdet_sum - chol_c.ln_determinant()).abs() < 1e-12);
-    }
+    (p_pred_bar, k_gain_bar, r_bar)
 }
+
+fn whitening_outputs_f64_vjp(
+    l_chol: &MatrixMxM<f64>,
+    whitened_innovation: VecViewM<'_, f64>,
+    whitened_design: MatrixViewMxD<'_, f64>,
+    whitened_innovation_bar: VecM<f64>,
+    whitened_design_bar: MatrixMxD<f64>,
+    logdet_bar: f64,
+) -> (MatrixMxM<f64>, VecM<f64>, MatrixMxD<f64>) {
+    let m = whitened_innovation.len();
+    let z_bar_rhs = whitened_innovation_bar.reshape_generic(Dyn(m), Dyn(1));
+
+    let (l_bar_innov, innov_bar) =
+        solve_lower_triangular_f64_vjp(l_chol, whitened_innovation.as_view(), z_bar_rhs);
+    let (l_bar_design, aux_innov_bar) =
+        solve_lower_triangular_f64_vjp(l_chol, whitened_design, whitened_design_bar);
+    let mut l_bar = l_bar_innov + l_bar_design;
+    for i in 0..m {
+        l_bar[(i, i)] += 2.0 * logdet_bar / l_chol[(i, i)];
+    }
+
+    let s_bar = cholesky_f64_vjp(l_chol, &l_bar);
+    let innov_bar = innov_bar.reshape_generic(Dyn(m), nalgebra::Const::<1>);
+
+    (s_bar, innov_bar, aux_innov_bar)
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod vjp_tests;

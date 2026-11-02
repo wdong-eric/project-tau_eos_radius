@@ -7,6 +7,8 @@ edition = "2024"
 nalgebra = "0.35"
 pyo3 = { version = "0.29.2", optional = true }
 numpy = { version = "0.29", optional = true }
+num-dual = "0.15"
+cblas = "0.5"
 
 [profile.dev]
 opt-level = 1
@@ -20,3 +22,9 @@ python = ["dep:pyo3", "dep:numpy"]
 
 [dev-dependencies]
 clap = { version = "4.6.6", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+blas-src = { version = "0.14", features = ["accelerate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openblas-src = { version = "0.10", features = ["system"] }

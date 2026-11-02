@@ -1,0 +1,741 @@
+use super::*;
+use crate::linalg::{BlasSolver, NalgebraSolver};
+use nalgebra::Const;
+use num_dual::Dual64;
+
+// Freeze the output cotangents and differentiate the existing generic forward epoch.
+fn epoch_objective<T: RealField, const STATE_DIM: usize>(
+    mut filter: KalmanFilter<T, STATE_DIM>,
+    aux: &MatrixSxD<T, STATE_DIM>,
+    epoch: &EpochObservation<T, STATE_DIM>,
+    transition: &StateTransition<T, STATE_DIM>,
+    updated_seed: &StateAdjoint<STATE_DIM>,
+    z_seed: &VecM<f64>,
+    w_seed: &MatrixMxD<f64>,
+    logdet_seed: f64,
+) -> T {
+    let (aux_updated, z, w, logdet, _) = filter
+        .step_epoch_whitening::<NalgebraSolver, false>(
+            aux,
+            epoch,
+            &transition.f,
+            &transition.b,
+            &transition.q,
+        )
+        .unwrap();
+    let c = |v| T::from_f64(v).unwrap();
+    filter.moments.x.dot(&updated_seed.x_bar.map(c))
+        + filter.moments.p.dot(&updated_seed.p_bar.map(c))
+        + aux_updated.dot(&updated_seed.aux_bar.map(c))
+        + z.dot(&z_seed.map(c))
+        + w.dot(&w_seed.map(c))
+        + logdet * c(logdet_seed)
+}
+
+fn sequence_objective<T: RealField, const STATE_DIM: usize>(
+    filter: KalmanFilter<T, STATE_DIM>,
+    epochs: &[EpochObservation<T, STATE_DIM>],
+    transitions: &[StateTransition<T, STATE_DIM>],
+    z_seed: &VecM<f64>,
+    w_seed: &MatrixMxD<f64>,
+    logdet_seed: f64,
+) -> T {
+    let (z, w, logdet, _) = filter
+        .run_whitening::<NalgebraSolver, false>(epochs, transitions)
+        .unwrap();
+    let c = |v| T::from_f64(v).unwrap();
+    z.dot(&z_seed.map(c)) + w.dot(&w_seed.map(c)) + logdet * c(logdet_seed)
+}
+
+#[test]
+fn transition_parameter_vjp_matches_known_polynomial_gradient() {
+    use num_dual::DualSVec64;
+    type Dual4 = DualSVec64<4>;
+
+    let point = [2.0, -3.0, 0.5, 1.0];
+    let f_seed = MatrixSxS::<f64, 2>::from_row_slice(&[1.0, -2.0, 3.0, 4.0]);
+    let b_seed = VecS::<f64, 2>::new(7.0, -3.0);
+    let q_seed = MatrixSxS::<f64, 2>::from_row_slice(&[5.0, -1.0, -1.0, 2.0]);
+    for scales in [[1.0; 4], [2.0, 0.5, -3.0, 4.0]] {
+        // Preserve physical values while changing the coordinates used to seed derivatives.
+        let seeded: [Dual4; 4] =
+            std::array::from_fn(|i| Dual4::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
+        let [a, b, c, _] = seeded;
+        let transition = StateTransition::new(
+            MatrixSxS::<Dual4, 2>::from_row_slice(&[a * b, c, a * a, Dual4::from_re(1.0)]),
+            MatrixSxS::from_row_slice(&[c * c, a * c, a * c, Dual4::from_re(10.0)]),
+            VecS::<Dual4, 2>::new(b * c, a * 3.0 - b),
+        );
+        // With these seeds: J_F=ab-2c+3a^2+4, J_b=7bc-9a+3b, J_Q=5c^2-2ac+20.
+        for (f_weight, b_weight, q_weight, expected) in [
+            (1.0, 0.0, 0.0, [9.0, 2.0, -2.0, 0.0]),
+            (0.0, 1.0, 0.0, [-9.0, 6.5, -21.0, 0.0]),
+            (0.0, 0.0, 1.0, [-1.0, 0.0, 1.0, 0.0]),
+            (1.0, 1.0, 1.0, [-1.0, 8.5, -22.0, 0.0]),
+        ] {
+            let actual = state_transition_parameter_vjp(
+                &transition,
+                &(f_seed * f_weight),
+                &(b_seed * b_weight),
+                &(q_seed * q_weight),
+            );
+            let expected = VecS::<f64, 4>::from_fn(|i, _| expected[i] * scales[i]);
+            assert!((actual - expected).norm() < 1e-12);
+        }
+
+        let constant = StateTransition::new(
+            transition.f.map(|v| Dual4::from_re(v.re)),
+            transition.q.map(|v| Dual4::from_re(v.re)),
+            transition.b.map(|v| Dual4::from_re(v.re)),
+        );
+        assert_eq!(
+            state_transition_parameter_vjp(&constant, &f_seed, &b_seed, &q_seed),
+            VecS::<f64, 4>::zeros()
+        );
+    }
+}
+
+#[test]
+fn initial_parameter_vjp_matches_known_polynomial_gradient() {
+    use num_dual::DualSVec64;
+    type Dual4 = DualSVec64<4>;
+
+    let point = [2.0, -3.0, 0.5, 1.0];
+    let x_seed = VecS::<f64, 2>::new(3.0, -2.0);
+    let p_seed = MatrixSxS::<f64, 2>::from_row_slice(&[5.0, -1.0, -1.0, 2.0]);
+    for scales in [[1.0; 4], [2.0, 0.5, -3.0, 4.0]] {
+        let seeded: [Dual4; 4] =
+            std::array::from_fn(|i| Dual4::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
+        let [a, b, c, _] = seeded;
+        let initial = StateMoments {
+            x: VecS::<Dual4, 2>::new(a * b, c * c),
+            p: MatrixSxS::<Dual4, 2>::from_row_slice(&[a * a + 1.0, a * c, a * c, c * c + 2.0]),
+        };
+        // J_x=3ab-2c^2; J_P=5(a^2+1)-2ac+2(c^2+2), including both off-diagonal entries.
+        for (x_weight, p_weight, expected) in [
+            (1.0, 0.0, [-9.0, 6.0, -2.0, 0.0]),
+            (0.0, 1.0, [19.0, 0.0, -2.0, 0.0]),
+            (1.0, 1.0, [10.0, 6.0, -4.0, 0.0]),
+        ] {
+            let actual =
+                initial_state_parameter_vjp(&initial, &(x_seed * x_weight), &(p_seed * p_weight));
+            let expected = VecS::<f64, 4>::from_fn(|i, _| expected[i] * scales[i]);
+            assert!((actual - expected).norm() < 1e-12);
+        }
+        let constant = StateMoments {
+            x: initial.x.map(|v| Dual4::from_re(v.re)),
+            p: initial.p.map(|v| Dual4::from_re(v.re)),
+        };
+        assert_eq!(
+            initial_state_parameter_vjp(&constant, &x_seed, &p_seed),
+            VecS::<f64, 4>::zeros()
+        );
+    }
+}
+
+#[test]
+fn scalar_epoch_vjp_combines_state_and_whitening_seeds() {
+    let mut filter = KalmanFilter::new(
+        VecS::<f64, 1>::from_vec(vec![1.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+    );
+    let aux = MatrixSxD::<f64, 1>::from_row_slice(&[1.0, -2.0]);
+    let f = MatrixSxS::<f64, 1>::from_vec(vec![2.0]);
+    let b = VecS::<f64, 1>::from_vec(vec![0.5]);
+    let q = MatrixSxS::<f64, 1>::from_vec(vec![1.0]);
+    let epoch = EpochObservation::new(
+        VecM::from_vec(vec![6.5]),
+        MatrixMxS::<f64, 1>::from_vec(vec![1.0]),
+        MatrixMxM::from_vec(1, 1, vec![7.0]),
+        MatrixMxD::from_vec(1, 2, vec![6.0, 4.0]),
+    )
+    .unwrap();
+    let (_, z, w, _, tape) = filter
+        .step_epoch_whitening::<BlasSolver, true>(&aux, &epoch, &f, &b, &q)
+        .unwrap();
+
+    // J = x+ + P+/2 + 2*U+[0] - U+[1] + 3*z + 5*W[0] + 7*W[1] + 2*ln(S).
+    let result = step_epoch_whitening_f64_vjp(
+        tape.unwrap(),
+        &epoch,
+        &f,
+        StateAdjoint {
+            x_bar: VecS::<f64, 1>::from_vec(vec![1.0]),
+            p_bar: MatrixSxS::<f64, 1>::from_vec(vec![0.5]),
+            aux_bar: MatrixSxD::<f64, 1>::from_row_slice(&[2.0, -1.0]),
+        },
+        z.as_view(),
+        w.as_view(),
+        VecM::from_vec(vec![3.0]),
+        MatrixMxD::from_vec(1, 2, vec![5.0, 7.0]),
+        2.0,
+    );
+
+    assert!((result.state_before_bar.x_bar[0] + 5.0 / 8.0).abs() < 1e-12);
+    assert!((result.state_before_bar.p_bar[(0, 0)] + 183.0 / 128.0).abs() < 1e-12);
+    let expected_aux = MatrixSxD::<f64, 1>::from_row_slice(&[-3.0 / 4.0, -35.0 / 8.0]);
+    assert!((result.state_before_bar.aux_bar - expected_aux).norm() < 1e-12);
+    assert!((result.f_bar[(0, 0)] - 53.0 / 64.0).abs() < 1e-12);
+    assert!((result.b_bar[0] + 5.0 / 16.0).abs() < 1e-12);
+    assert!((result.q_bar[(0, 0)] + 183.0 / 512.0).abs() < 1e-12);
+    assert!((result.r_bar[(0, 0)] + 279.0 / 512.0).abs() < 1e-12);
+}
+
+#[test]
+fn epoch_vjp_matches_forward_and_finite_differences() {
+    let state_factor = MatrixSxS::<f64, 3>::from_fn(|i, j| 0.1 * ((i + 2 * j + 1) as f64).sin());
+    let f = MatrixSxS::<f64, 3>::identity()
+        + MatrixSxS::<f64, 3>::from_fn(|i, j| 0.1 * ((2 * i + j + 1) as f64).cos());
+    for (m, columns) in [(1, 0), (1, 3), (4, 0), (4, 105), (16, 3), (59, 3)] {
+        let h = MatrixMxS::<f64, 3>::from_fn_generic(Dyn(m), Const::<3>, |i, j| {
+            0.3 * ((i + 2 * j + 1) as f64).cos()
+        });
+        let noise_factor =
+            MatrixMxM::<f64>::from_fn(m, m, |i, j| 0.05 * ((i + 2 * j + 1) as f64).sin());
+        for scale in [1.0_f64, 1e-8] {
+            let root_scale = scale.sqrt();
+            let x = VecS::<f64, 3>::from_fn(|i, _| root_scale * 0.2 * ((i + 1) as f64).sin());
+            let p = (state_factor * state_factor.transpose() + MatrixSxS::identity()) * scale;
+            let aux = MatrixSxD::<f64, 3>::from_fn_generic(Const::<3>, Dyn(columns), |i, j| {
+                root_scale * 0.2 * ((i + 2 * j + 1) as f64).cos()
+            });
+            let b = VecS::<f64, 3>::from_fn(|i, _| root_scale * 0.1 * ((2 * i + 1) as f64).cos());
+            let q = (state_factor * state_factor.transpose() + 0.3 * MatrixSxS::identity()) * scale;
+            let r = (&noise_factor * noise_factor.transpose()
+                + 0.7 * MatrixMxM::<f64>::identity(m, m))
+                * scale;
+            let epoch = EpochObservation::new(
+                VecM::from_fn(m, |i, _| root_scale * ((i + 1) as f64).cos()),
+                h.clone(),
+                r.clone(),
+                MatrixMxD::from_fn(m, columns, |i, j| {
+                    root_scale * ((2 * i + j + 1) as f64).sin()
+                }),
+            )
+            .unwrap();
+
+            for (seed_index, weights) in [
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], // updated mean
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], // updated covariance
+                [0.0, 0.0, 1.0, 0.0, 0.0, 0.0], // updated auxiliary state
+                [0.0, 0.0, 0.0, 1.0, 0.0, 0.0], // whitened residual
+                [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], // whitened design
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0], // log determinant
+                [1.0; 6],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // Scale the state seeds so every objective term remains O(1).
+                let updated_seed = StateAdjoint {
+                    x_bar: VecS::<f64, 3>::from_fn(|i, _| {
+                        weights[0] / root_scale * ((i + 1) as f64).cos()
+                    }),
+                    // Deliberately nonsymmetric: covariance adjoints must discard its skew part.
+                    p_bar: MatrixSxS::<f64, 3>::from_fn(|i, j| {
+                        weights[1] / scale * ((i + 2 * j + 1) as f64).sin()
+                    }),
+                    aux_bar: MatrixSxD::<f64, 3>::from_fn_generic(
+                        Const::<3>,
+                        Dyn(columns),
+                        |i, j| weights[2] / root_scale * ((i + 2 * j + 1) as f64).cos(),
+                    ),
+                };
+                let z_seed = VecM::from_fn(m, |i, _| weights[3] * ((2 * i + 1) as f64).cos());
+                let w_seed = MatrixMxD::from_fn(m, columns, |i, j| {
+                    weights[4] * ((i + 2 * j + 1) as f64).sin()
+                });
+                let logdet_seed = -0.7 * weights[5];
+                let mut filter = KalmanFilter::new(x, p);
+                let (_, z, w, _, tape) = filter
+                    .step_epoch_whitening::<BlasSolver, true>(&aux, &epoch, &f, &b, &q)
+                    .unwrap();
+                // Mimic saved outputs inside sequence arrays; neighbouring rows must not contribute.
+                let mut combined_z = VecM::repeat(m + 5, -321.0);
+                let mut combined_w = MatrixMxD::repeat(m + 5, columns, 987.0);
+                combined_z.rows_mut(2, m).copy_from(&z);
+                combined_w.rows_mut(2, m).copy_from(&w);
+                let z_view = combined_z.rows(2, m);
+                let w_view = combined_w.rows(2, m);
+                assert_eq!(z_view.shape(), (m, 1));
+                assert_eq!(w_view.shape(), (m, columns));
+                assert_eq!(w_view.strides(), (1, m + 5));
+
+                let result = step_epoch_whitening_f64_vjp(
+                    tape.unwrap(),
+                    &epoch,
+                    &f,
+                    StateAdjoint {
+                        x_bar: updated_seed.x_bar,
+                        p_bar: updated_seed.p_bar,
+                        aux_bar: updated_seed.aux_bar.clone(),
+                    },
+                    z_view,
+                    w_view,
+                    z_seed.clone(),
+                    w_seed.clone(),
+                    logdet_seed,
+                );
+                for covariance_bar in [&result.state_before_bar.p_bar, &result.q_bar] {
+                    assert!(
+                        (covariance_bar - covariance_bar.transpose()).norm()
+                            <= 1e-12 * (1.0 + covariance_bar.norm())
+                    );
+                }
+                assert!(
+                    (&result.r_bar - result.r_bar.transpose()).norm()
+                        <= 1e-12 * (1.0 + result.r_bar.norm())
+                );
+                assert_eq!(result.state_before_bar.aux_bar.shape(), (3, columns));
+                assert_eq!(result.r_bar.shape(), (m, m));
+
+                for direction in 0..8 {
+                    // Seven independent inputs, followed by one simultaneous perturbation.
+                    let active = |input| direction == input || direction == 7;
+                    let dx = VecS::<f64, 3>::from_fn(|i, _| {
+                        if active(0) {
+                            root_scale * 0.08 * ((i + 1) as f64).cos()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dp = MatrixSxS::<f64, 3>::from_fn(|i, j| {
+                        if active(1) {
+                            scale * 0.04 * ((i + j + 1) as f64).cos()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let da =
+                        MatrixSxD::<f64, 3>::from_fn_generic(Const::<3>, Dyn(columns), |i, j| {
+                            if active(2) {
+                                root_scale * 0.08 * ((i + 2 * j + 1) as f64).sin()
+                            } else {
+                                0.0
+                            }
+                        });
+                    let df = MatrixSxS::<f64, 3>::from_fn(|i, j| {
+                        if active(3) {
+                            0.04 * ((i + 2 * j + 1) as f64).cos()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let db = VecS::<f64, 3>::from_fn(|i, _| {
+                        if active(4) {
+                            root_scale * 0.08 * ((2 * i + 1) as f64).sin()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dq = MatrixSxS::<f64, 3>::from_fn(|i, j| {
+                        if active(5) {
+                            scale * 0.04 * ((i + j + 1) as f64).sin()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dr = MatrixMxM::from_fn(m, m, |i, j| {
+                        if active(6) {
+                            scale * 0.04 * ((i + j + 1) as f64).cos()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dual_epoch = EpochObservation::new(
+                        epoch.y.map(Dual64::from_re),
+                        h.map(Dual64::from_re),
+                        r.zip_map(&dr, Dual64::new),
+                        epoch.design.map(Dual64::from_re),
+                    )
+                    .unwrap();
+                    let dual_transition = StateTransition::new(
+                        f.zip_map(&df, Dual64::new),
+                        q.zip_map(&dq, Dual64::new),
+                        b.zip_map(&db, Dual64::new),
+                    );
+                    let forward = epoch_objective(
+                        KalmanFilter::new(x.zip_map(&dx, Dual64::new), p.zip_map(&dp, Dual64::new)),
+                        &aux.zip_map(&da, Dual64::new),
+                        &dual_epoch,
+                        &dual_transition,
+                        &updated_seed,
+                        &z_seed,
+                        &w_seed,
+                        logdet_seed,
+                    )
+                    .eps;
+                    let reverse = result.state_before_bar.x_bar.dot(&dx)
+                        + result.state_before_bar.p_bar.dot(&dp)
+                        + result.state_before_bar.aux_bar.dot(&da)
+                        + result.f_bar.dot(&df)
+                        + result.b_bar.dot(&db)
+                        + result.q_bar.dot(&dq)
+                        + result.r_bar.dot(&dr);
+                    assert!(
+                        (forward - reverse).abs() <= 2e-10 * (1.0 + forward.abs()),
+                        "m={m} columns={columns} scale={scale} seed={seed_index} direction={direction} forward={forward} reverse={reverse}"
+                    );
+
+                    let value_at = |step: f64| {
+                        let perturbed_epoch = EpochObservation::new(
+                            epoch.y.clone(),
+                            h.clone(),
+                            &r + step * &dr,
+                            epoch.design.clone(),
+                        )
+                        .unwrap();
+                        epoch_objective(
+                            KalmanFilter::new(x + step * dx, p + step * dp),
+                            &(&aux + step * &da),
+                            &perturbed_epoch,
+                            &StateTransition::new(f + step * df, q + step * dq, b + step * db),
+                            &updated_seed,
+                            &z_seed,
+                            &w_seed,
+                            logdet_seed,
+                        )
+                    };
+                    for step in [1e-4, 1e-5] {
+                        let finite = (value_at(step) - value_at(-step)) / (2.0 * step);
+                        assert!(
+                            (finite - reverse).abs() <= 2e-7 * (1.0 + reverse.abs()),
+                            "m={m} columns={columns} scale={scale} seed={seed_index} direction={direction} step={step} finite={finite} reverse={reverse}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sequence_vjp_propagates_last_epoch_seeds_to_initial_state() {
+    let filter = KalmanFilter::new(
+        VecS::<f64, 1>::from_vec(vec![1.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+    );
+    let epochs: Vec<_> = [(3.0, 2.0, [2.0, -1.0]), (8.5, 9.0, [6.0, 7.0])]
+        .into_iter()
+        .map(|(y, r, design)| {
+            EpochObservation::new(
+                VecM::from_vec(vec![y]),
+                MatrixMxS::<f64, 1>::from_vec(vec![1.0]),
+                MatrixMxM::from_vec(1, 1, vec![r]),
+                MatrixMxD::from_row_slice(1, 2, &design),
+            )
+            .unwrap()
+        })
+        .collect();
+    let transitions = [StateTransition::new(
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![3.0]),
+        VecS::<f64, 1>::from_vec(vec![0.5]),
+    )];
+    let (z, w, _, tapes) = filter
+        .run_whitening::<BlasSolver, true>(&epochs, &transitions)
+        .unwrap();
+
+    // Only epoch 1 is seeded: J = 3*z[1] + 5*W[1,0] + 7*W[1,1].
+    // Epoch 0 gives x+=2, P+=1, U+=[1,-1/2]; epoch 1 gives S=16, v=4, E=[4,8].
+    let mut visited = Vec::new();
+    let initial_bar = run_whitening_f64_vjp(
+        tapes.unwrap(),
+        &epochs,
+        &transitions,
+        z.as_view(),
+        w.as_view(),
+        VecM::from_vec(vec![0.0, 3.0]),
+        MatrixMxD::from_row_slice(2, 2, &[0.0, 0.0, 5.0, 7.0]),
+        0.0,
+        |i, bar| {
+            visited.push(i);
+            if i == 1 {
+                assert!((bar.f_bar[(0, 0)] + 37.0 / 8.0).abs() < 1e-12);
+                assert!((bar.b_bar[0] + 3.0 / 4.0).abs() < 1e-12);
+                assert!((bar.q_bar[(0, 0)] + 11.0 / 16.0).abs() < 1e-12);
+                assert!((bar.r_bar[(0, 0)] + 11.0 / 16.0).abs() < 1e-12);
+            } else {
+                assert!((bar.r_bar[(0, 0)] + 1.0 / 8.0).abs() < 1e-12);
+            }
+        },
+    );
+    assert_eq!(visited, vec![1, 0]);
+    assert!((initial_bar.x_bar[0] + 3.0 / 4.0).abs() < 1e-12);
+    assert!((initial_bar.p_bar[(0, 0)] + 5.0 / 4.0).abs() < 1e-12);
+    let expected_aux_bar = MatrixSxD::<f64, 1>::from_row_slice(&[-5.0 / 4.0, -7.0 / 4.0]);
+    assert!((initial_bar.aux_bar - expected_aux_bar).norm() < 1e-12);
+}
+
+#[test]
+fn sequence_vjp_matches_forward_and_finite_differences() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Input {
+        InitialMean,
+        InitialCovariance,
+        Transition(usize),
+        ProcessNoise(usize),
+        Drive(usize),
+        MeasurementNoise(usize),
+        All,
+    }
+
+    for columns in [0, 3, 105] {
+        for scale in [1.0_f64, 1e-8] {
+            let root_scale = scale.sqrt();
+            let x = VecS::<f64, 2>::new(0.3, -0.4) * root_scale;
+            let p = MatrixSxS::<f64, 2>::from_row_slice(&[1.0, 0.2, 0.2, 0.8]) * scale;
+            let epochs: Vec<_> = [2, 1, 3]
+                .into_iter()
+                .enumerate()
+                .map(|(epoch_index, m)| {
+                    EpochObservation::<f64, 2>::new(
+                        VecM::from_fn(m, |i, _| {
+                            root_scale * ((i + 2 * epoch_index + 1) as f64).sin()
+                        }),
+                        MatrixMxS::from_fn_generic(Dyn(m), Const::<2>, |i, j| {
+                            0.3 * ((i + 2 * j + epoch_index + 1) as f64).cos()
+                        }),
+                        MatrixMxM::from_fn(m, m, |i, j| {
+                            scale
+                                * if i == j {
+                                    0.6 + 0.1 * (i + epoch_index) as f64
+                                } else {
+                                    0.02
+                                }
+                        }),
+                        MatrixMxD::from_fn(m, columns, |i, j| {
+                            root_scale * ((2 * i + j + epoch_index + 1) as f64).sin()
+                        }),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let transitions: Vec<_> = (0..2)
+                .map(|i| {
+                    let t = i as f64;
+                    StateTransition::new(
+                        MatrixSxS::<f64, 2>::from_row_slice(&[
+                            1.0 + 0.04 * t,
+                            0.12 + 0.05 * t,
+                            -0.08 + 0.02 * t,
+                            0.85 + 0.03 * t,
+                        ]),
+                        MatrixSxS::from_row_slice(&[
+                            0.12 + 0.02 * t,
+                            0.015,
+                            0.015,
+                            0.09 + 0.02 * t,
+                        ]) * scale,
+                        VecS::<f64, 2>::new(0.05 + 0.02 * t, -0.03 + 0.01 * t) * root_scale,
+                    )
+                })
+                .collect();
+
+            for epoch_count in [1, 3] {
+                let epochs = &epochs[..epoch_count];
+                let transitions = &transitions[..epoch_count - 1];
+                let n_obs = epochs.iter().map(|epoch| epoch.y.len()).sum();
+                let mut directions = vec![Input::InitialMean, Input::InitialCovariance];
+                for i in 0..transitions.len() {
+                    directions.extend([
+                        Input::Transition(i),
+                        Input::ProcessNoise(i),
+                        Input::Drive(i),
+                    ]);
+                }
+                directions.extend((0..epoch_count).map(Input::MeasurementNoise));
+                directions.push(Input::All);
+
+                for (seed_case, z_weight, w_weight, logdet_seed, first_only) in [
+                    ("innovation", 1.0, 0.0, 0.0, false),
+                    ("design", 0.0, 1.0, 0.0, false),
+                    ("logdet", 0.0, 0.0, -0.7, false),
+                    ("combined", 1.0, 1.0, 0.4, false),
+                    ("first_epoch", 1.0, 1.0, 0.0, true),
+                ] {
+                    let mut z_seed =
+                        VecM::from_fn(n_obs, |i, _| z_weight * ((2 * i + 1) as f64).cos());
+                    let mut w_seed = MatrixMxD::from_fn(n_obs, columns, |i, j| {
+                        w_weight * ((i + 2 * j + 1) as f64).sin()
+                    });
+                    if first_only {
+                        let first_rows = epochs[0].y.len();
+                        z_seed.rows_mut(first_rows, n_obs - first_rows).fill(0.0);
+                        w_seed.rows_mut(first_rows, n_obs - first_rows).fill(0.0);
+                    }
+                    let (z, w, _, tapes) = KalmanFilter::new(x, p)
+                        .run_whitening::<BlasSolver, true>(epochs, transitions)
+                        .unwrap();
+                    let mut epoch_bars = Vec::new();
+                    let initial_bar = run_whitening_f64_vjp(
+                        tapes.unwrap(),
+                        epochs,
+                        transitions,
+                        z.as_view(),
+                        w.as_view(),
+                        z_seed.clone(),
+                        w_seed.clone(),
+                        logdet_seed,
+                        |i, bar| {
+                            epoch_bars.push((
+                                i,
+                                bar.f_bar,
+                                bar.q_bar,
+                                bar.b_bar,
+                                bar.r_bar.clone(),
+                            ));
+                        },
+                    );
+                    assert_eq!(
+                        epoch_bars.iter().map(|bar| bar.0).collect::<Vec<_>>(),
+                        (0..epoch_count).rev().collect::<Vec<_>>()
+                    );
+
+                    for &direction in &directions {
+                        let active = |input| direction == input || direction == Input::All;
+                        let dx = if active(Input::InitialMean) {
+                            VecS::<f64, 2>::new(0.07, -0.04) * root_scale
+                        } else {
+                            VecS::zeros()
+                        };
+                        let dp = if active(Input::InitialCovariance) {
+                            MatrixSxS::<f64, 2>::from_row_slice(&[0.03, 0.01, 0.01, -0.02]) * scale
+                        } else {
+                            MatrixSxS::zeros()
+                        };
+                        let transition_directions: Vec<_> = (0..transitions.len())
+                            .map(|i| {
+                                let factor = (i + 1) as f64;
+                                StateTransition::new(
+                                    if active(Input::Transition(i)) {
+                                        MatrixSxS::<f64, 2>::from_row_slice(&[
+                                            0.03, -0.02, 0.01, 0.04,
+                                        ]) * factor
+                                    } else {
+                                        MatrixSxS::zeros()
+                                    },
+                                    if active(Input::ProcessNoise(i)) {
+                                        MatrixSxS::from_row_slice(&[0.02, 0.007, 0.007, -0.015])
+                                            * (scale * factor)
+                                    } else {
+                                        MatrixSxS::zeros()
+                                    },
+                                    if active(Input::Drive(i)) {
+                                        VecS::<f64, 2>::new(0.04, -0.03) * (root_scale * factor)
+                                    } else {
+                                        VecS::zeros()
+                                    },
+                                )
+                            })
+                            .collect();
+                        let noise_directions: Vec<_> = epochs
+                            .iter()
+                            .enumerate()
+                            .map(|(index, epoch)| {
+                                MatrixMxM::from_fn(epoch.y.len(), epoch.y.len(), |i, j| {
+                                    if active(Input::MeasurementNoise(index)) {
+                                        scale * 0.02 * ((i + j + index + 1) as f64).cos()
+                                    } else {
+                                        0.0
+                                    }
+                                })
+                            })
+                            .collect();
+                        let dual_epochs: Vec<_> = epochs
+                            .iter()
+                            .zip(&noise_directions)
+                            .map(|(epoch, dr)| {
+                                EpochObservation::new(
+                                    epoch.y.map(Dual64::from_re),
+                                    epoch.h.map(Dual64::from_re),
+                                    epoch.r.zip_map(dr, Dual64::new),
+                                    epoch.design.map(Dual64::from_re),
+                                )
+                                .unwrap()
+                            })
+                            .collect();
+                        let dual_transitions: Vec<_> = transitions
+                            .iter()
+                            .zip(&transition_directions)
+                            .map(|(transition, d)| {
+                                StateTransition::new(
+                                    transition.f.zip_map(&d.f, Dual64::new),
+                                    transition.q.zip_map(&d.q, Dual64::new),
+                                    transition.b.zip_map(&d.b, Dual64::new),
+                                )
+                            })
+                            .collect();
+                        let forward = sequence_objective(
+                            KalmanFilter::new(
+                                x.zip_map(&dx, Dual64::new),
+                                p.zip_map(&dp, Dual64::new),
+                            ),
+                            &dual_epochs,
+                            &dual_transitions,
+                            &z_seed,
+                            &w_seed,
+                            logdet_seed,
+                        )
+                        .eps;
+                        let mut reverse = initial_bar.x_bar.dot(&dx) + initial_bar.p_bar.dot(&dp);
+                        for (i, f_bar, q_bar, b_bar, r_bar) in &epoch_bars {
+                            reverse += r_bar.dot(&noise_directions[*i]);
+                            // Epoch zero's identity transition is fixed, but its R is not.
+                            if *i > 0 {
+                                let d = &transition_directions[i - 1];
+                                reverse += f_bar.dot(&d.f) + q_bar.dot(&d.q) + b_bar.dot(&d.b);
+                            }
+                        }
+                        assert!(
+                            (forward - reverse).abs() <= 2e-10 * (1.0 + forward.abs()),
+                            "epochs={epoch_count} columns={columns} scale={scale} seed={seed_case} direction={direction:?} forward={forward} reverse={reverse}"
+                        );
+
+                        let value_at = |step: f64| {
+                            let perturbed_epochs: Vec<_> = epochs
+                                .iter()
+                                .zip(&noise_directions)
+                                .map(|(epoch, dr)| {
+                                    EpochObservation::new(
+                                        epoch.y.clone(),
+                                        epoch.h.clone(),
+                                        &epoch.r + step * dr,
+                                        epoch.design.clone(),
+                                    )
+                                    .unwrap()
+                                })
+                                .collect();
+                            let perturbed_transitions: Vec<_> = transitions
+                                .iter()
+                                .zip(&transition_directions)
+                                .map(|(transition, d)| {
+                                    StateTransition::new(
+                                        transition.f + step * d.f,
+                                        transition.q + step * d.q,
+                                        transition.b + step * d.b,
+                                    )
+                                })
+                                .collect();
+                            sequence_objective(
+                                KalmanFilter::new(x + step * dx, p + step * dp),
+                                &perturbed_epochs,
+                                &perturbed_transitions,
+                                &z_seed,
+                                &w_seed,
+                                logdet_seed,
+                            )
+                        };
+                        for step in [1e-4, 1e-5] {
+                            let finite = (value_at(step) - value_at(-step)) / (2.0 * step);
+                            assert!(
+                                (finite - reverse).abs() <= 2e-7 * (1.0 + reverse.abs()),
+                                "epochs={epoch_count} columns={columns} scale={scale} seed={seed_case} direction={direction:?} step={step} finite={finite} reverse={reverse}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
