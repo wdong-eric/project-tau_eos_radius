@@ -25,6 +25,20 @@ from ._kalman_core import JaxKalmanFilterBasics
 
 @dataclass(frozen=True)
 class KFResult:
+    """Sequential-filter moments and diagnostics in observation-epoch order.
+
+    ``loglike`` contains one conditional Gaussian log density per epoch;
+    summing it gives the total log likelihood. ``x_pred`` and ``P_pred`` are
+    moments before that epoch's observation, while ``x_filt`` and ``P_filt``
+    condition on observations through that epoch. At epoch zero the predicted
+    moments equal ``x0`` and ``P0``.
+
+    ``innovation`` is ``y - H @ x_pred`` and ``innovation_covariance`` is its
+    full covariance ``H @ P_pred @ H.T + R``. ``kalman_gain`` maps innovations
+    to state updates. Array axes and padding follow :class:`PreparedKFInputs`;
+    observation-shaped outputs retain the padded channels.
+    """
+
     loglike: ScalarByEpoch
     x_filt: VectorSByEpoch
     P_filt: MatrixSxSByEpoch
@@ -37,11 +51,31 @@ class KFResult:
 
 @dataclass(frozen=True)
 class PreparedKFInputs:
-    """Padded inputs for one physical parameter point.
+    """Canonical padded arrays for a linear Gaussian state-space model.
 
-    ``x0`` and ``P0`` are prior moments at the first observation epoch, so the
-    first row of ``y`` contributes to the likelihood.  ``F``, ``B``, and ``Q``
-    contain the ``n_epochs - 1`` propagations between observation epochs.
+    For ``E >= 2`` observation epochs, padded width ``M``, and ``S`` states,
+    ``y`` has shape ``(E, M)``, ``H`` has shape ``(E, M, S)``, and ``R`` has
+    shape ``(E, M, M)``. They specify observations, the state-to-observation
+    response, and measurement covariance. In timing applications, ``y`` is in
+    seconds, ``R`` in seconds squared, and ``H`` converts the physical state
+    coordinates to seconds.
+
+    ``x0`` and ``P0`` are prior moments at the first observation epoch, with
+    shapes ``(S,)`` and ``(S, S)``. That epoch contributes to the likelihood
+    without an initial propagation. ``F`` and ``Q`` have shape
+    ``(E - 1, S, S)`` and ``B`` has shape ``(E - 1, S)``: transition ``i``
+    advances state ``i`` to ``i + 1`` with mean ``F[i] @ x + B[i]`` and
+    additional process covariance ``Q[i]``.
+
+    ``obs_dim_by_epoch`` is an integer array of shape ``(E,)`` counting each
+    epoch's leading realized channels. Remaining channels must have zero
+    ``y`` and ``H`` rows, unit diagonal entries in ``R``, and zero covariance
+    with every other channel. The filters use these inert arrays directly;
+    the counts control the realized Gaussian normalization, not masking.
+
+    Construction checks shapes and observation counts. Callers supply
+    consistent units, finite values, valid covariances, and inert padding;
+    innovation covariances must be positive definite for Cholesky solves.
     """
 
     y: VectorMByEpoch
@@ -67,7 +101,7 @@ class PreparedKFInputs:
         return int(self.y.shape[1])
 
     def __post_init__(self) -> None:
-        """Raise an exception if the shapes of the KF inputs are inconsistent."""
+        """Validate array shapes and realized observation counts."""
         y_shape = np.shape(self.y)
         H_shape = np.shape(self.H)
         if len(y_shape) != 2 or len(H_shape) != 3:
@@ -131,7 +165,13 @@ class KalmanFilterStandard:
         return jnp.asarray(values, dtype=jnp.float64)
 
     def get_likelihood(self, *, use_pkf: bool = False) -> Scalar:
-        """Return the likelihood of every realized observation epoch."""
+        """Return the summed Gaussian log likelihood of realized observations.
+
+        All observation epochs contribute, including epoch zero. Normalization
+        uses ``obs_dim_by_epoch`` with the inert padding specified by
+        :class:`PreparedKFInputs`. ``use_pkf=True`` selects the parallel scan;
+        the default uses the sequential scan for the same statistical model.
+        """
         if use_pkf:
             lls, _, _, _, _ = self._kf.run_pkf_likelihood(
                 Fs=self.F,
@@ -159,6 +199,7 @@ class KalmanFilterStandard:
         return jnp.sum(lls)
 
     def run_skf(self) -> KFResult:
+        """Return per-epoch moments and diagnostics from the sequential scan."""
         (
             loglike,
             x_filt,

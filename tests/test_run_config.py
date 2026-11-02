@@ -1,10 +1,12 @@
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
 from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    EcorrValueSelectionConfig,
+    FeatherConfig,
     MeasurementConfig,
+    PartimInputConfig,
     RunConfig,
     load_run_config,
     resolved_config_toml,
@@ -18,19 +20,26 @@ from psrspin.parameters import (
 
 def _toml(*, parameter='"J1234+5678_A_efac"'):
     return f"""
-schema_version = 2
+schema_version = 3
 
 [input]
+kind = "partim"
+timing_engine = "pint"
 parfile = "data/source.par"
 timfile = "data/source.tim"
+feather_path = "prepared/source.feather"
 allow_reduced_precision = true
 
 [measurement]
 selection_flag = "be"
 equad_convention = "t2equad"
+ecorr_selection = []
 
 [physical]
 kind = "two_component"
+
+[physical.torque_noise]
+covariance = [["Q_c", "0"], ["0", "0"]]
 
 [linear_components]
 n_dm_fourier_modes = 2
@@ -41,6 +50,11 @@ n_achromatic_robustness_fourier_modes = 0
 kind = "log_uniform"
 low = 1.0
 high = 100.0
+
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-32
+high = 1.0e-23
 
 [parameters.delta_phic_0]
 kind = "fixed"
@@ -78,7 +92,7 @@ directory = "results/run-a"
 
 
 @pytest.mark.parametrize("equad_convention", ["t2equad", "tnequad"])
-def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
+def test_toml_v3_preserves_exact_names_and_resolves_relative_paths(
     tmp_path, equad_convention
 ):
     path = tmp_path / "config.toml"
@@ -91,13 +105,18 @@ def test_toml_v2_preserves_exact_names_and_resolves_relative_paths(
 
     config = load_run_config(path)
 
+    assert isinstance(config.input, PartimInputConfig)
     assert config.input.parfile == (tmp_path / "data/source.par").resolve()
+    assert config.input.timfile == (tmp_path / "data/source.tim").resolve()
+    assert config.input.feather_path == (tmp_path / "prepared/source.feather").resolve()
     assert config.output.directory == (tmp_path / "results/run-a").resolve()
     assert config.measurement.equad_convention == equad_convention
     assert "J1234+5678_A_efac" in config.measurement.parameters
     assert config.parameters["tau"].kind == "log_uniform"
 
-    round_trip = RunConfig.model_validate(__import__("tomllib").loads(resolved_config_toml(config)))
+    round_trip = RunConfig.model_validate(
+        __import__("tomllib").loads(resolved_config_toml(config))
+    )
     assert round_trip == config
 
 
@@ -144,9 +163,11 @@ def test_state_coordinates_are_preserved_in_resolved_toml(tmp_path, coordinates)
 
 def test_config_rejects_unknown_state_coordinates(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text(_toml().replace(
-        "[physical]", '[physical]\nstate_coordinates = "phic_omgc_dlag"'
-    ))
+    path.write_text(
+        _toml().replace(
+            "[physical]", '[physical]\nstate_coordinates = "phic_omgc_dlag"'
+        )
+    )
     with pytest.raises(ValidationError, match="state_coordinates"):
         load_run_config(path)
 
@@ -159,14 +180,15 @@ def test_input_time_cut_requires_finite_nonnegative_days(tmp_path, value):
     with pytest.raises(ValidationError, match="ignore_first_days") as error:
         load_run_config(path)
 
-    assert error.value.errors()[0]["loc"] == ("input", "ignore_first_days")
+    assert error.value.errors()[0]["loc"] == ("input", "partim", "ignore_first_days")
 
 
 def test_toml_without_input_is_valid_for_in_memory_assembly(tmp_path):
     document = _toml()
-    document = document[: document.index("[input]")] + document[
-        document.index("[measurement]") :
-    ]
+    document = (
+        document[: document.index("[input]")]
+        + document[document.index("[measurement]") :]
+    )
     path = tmp_path / "synthetic.toml"
     path.write_text(document)
 
@@ -214,7 +236,7 @@ def test_config_requires_raw_prior_kinds_and_serializes_constructor_defaults(
         if section == "parameters"
         else resolved["measurement"]["parameters"]
     )
-    assert resolved["schema_version"] == 2
+    assert resolved["schema_version"] == 3
     assert saved[name] == specification.model_dump()
     assert RunConfig.model_validate(resolved) == config
 
@@ -231,23 +253,29 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
 
     names = (
         "J1234+5678_B_efac",
-        "J1234+5678_A_log10_ecorr",
+        "J1234+5678_be_A_log10_ecorr",
         "J1234+5678_A_efac",
         "J1234+5678_B_log10_t2equad",
         "J1234+5678_A_log10_t2equad",
-        "J1234+5678_B_log10_ecorr",
+        "J1234+5678_be_B_log10_ecorr",
     )
     specifications = config.measurement.parameter_specifications(names)
 
     assert tuple(specifications) == names
-    assert specifications[names[0]] == specifications[names[2]] == LogUniformParameterSpec(
-        low=0.1, high=10.0
+    assert (
+        specifications[names[0]]
+        == specifications[names[2]]
+        == LogUniformParameterSpec(low=0.1, high=10.0)
     )
-    assert specifications[names[1]] == specifications[names[5]] == UniformParameterSpec(
-        low=-10.0, high=-3.0
+    assert (
+        specifications[names[1]]
+        == specifications[names[5]]
+        == UniformParameterSpec(low=-10.0, high=-3.0)
     )
-    assert specifications[names[3]] == specifications[names[4]] == FixedParameterSpec(
-        value=-7.0
+    assert (
+        specifications[names[3]]
+        == specifications[names[4]]
+        == FixedParameterSpec(value=-7.0)
     )
     resolved = __import__("tomllib").loads(resolved_config_toml(config))
 
@@ -262,9 +290,9 @@ def test_measurement_patterns_expand_in_name_order_and_survive_toml_round_trip()
     [
         (
             ("*_efac",),
-            "J_A_log10_ecorr",
+            "J_be_A_log10_ecorr",
             "no parameter pattern matches",
-            "J_A_log10_ecorr",
+            "J_be_A_log10_ecorr",
         ),
         (
             ("*_efac", "*_log10_ecorr"),
@@ -286,6 +314,7 @@ def test_measurement_expansion_rejects_incomplete_or_ambiguous_declarations(
     config = MeasurementConfig(
         selection_flag="be",
         equad_convention="t2equad",
+        ecorr_selection=(),
         parameters={pattern: {"kind": "fixed", "value": 1.0} for pattern in patterns},
     )
     with pytest.raises(ValueError, match=message) as error:
@@ -293,18 +322,61 @@ def test_measurement_expansion_rejects_incomplete_or_ambiguous_declarations(
     assert offending_key in str(error.value)
 
 
-def test_schema_rejects_removed_input_kind_selector():
+def test_feather_input_resolves_relative_path_and_round_trips(tmp_path):
     payload = __import__("tomllib").loads(_toml())
-    payload["input"] = {"kind": "feather", "path": "data/timing.feather"}
+    payload["input"] = {
+        "kind": "feather",
+        "path": "data/timing.feather",
+        "ignore_first_days": 12.5,
+    }
+    path = tmp_path / "run.toml"
+    path.write_text(resolved_config_toml(RunConfig.model_validate(payload)))
 
-    with pytest.raises(ValidationError) as error:
+    config = load_run_config(path)
+
+    assert isinstance(config.input, FeatherConfig)
+    assert config.input.path == (tmp_path / "data/timing.feather").resolve()
+    assert config.input.ignore_first_days == 12.5
+    path.write_text(resolved_config_toml(config))
+    assert load_run_config(path) == config
+
+
+@pytest.mark.parametrize("engine", ["pint", "tempo2"])
+def test_partim_input_requires_an_explicit_timing_engine(engine):
+    payload = __import__("tomllib").loads(_toml())
+    payload["input"]["timing_engine"] = engine
+    assert RunConfig.model_validate(payload).input.timing_engine == engine
+    del payload["input"]["timing_engine"]
+    with pytest.raises(ValidationError, match="timing_engine"):
         RunConfig.model_validate(payload)
 
-    assert ("input", "kind") in {item["loc"] for item in error.value.errors()}
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"path": "timing.feather"},
+        {"kind": "unknown", "path": "timing.feather"},
+        {"kind": "feather", "path": "timing.feather", "parfile": "source.par"},
+        {"kind": "feather", "path": "timing.feather", "allow_reduced_precision": True},
+        {"kind": "feather", "path": "timing.feather", "ignore_first_days": -1.0},
+        {
+            "kind": "partim",
+            "parfile": "source.par",
+            "timfile": "source.tim",
+            "timing_engine": "pint",
+        },
+    ],
+)
+def test_input_union_rejects_missing_tags_and_incompatible_fields(source):
+    payload = __import__("tomllib").loads(_toml())
+    payload["input"] = source
+
+    with pytest.raises(ValidationError, match="input"):
+        RunConfig.model_validate(payload)
 
 
-@pytest.mark.parametrize("version", [1, 3, 2.0, "2", True, None])
-def test_run_schema_requires_integer_version_2(version):
+@pytest.mark.parametrize("version", [1, 2, 4, 3.0, "3", True, None])
+def test_run_schema_requires_integer_version_3(version):
     payload = __import__("tomllib").loads(_toml())
     payload["schema_version"] = version
 
@@ -347,6 +419,126 @@ def test_schema_rejects_legacy_fourier_component_count_names():
     locations = {item["loc"] for item in error.value.errors()}
     assert ("linear_components", "n_dm_fourier_modes") in locations
     assert ("linear_components", "dm_fourier_components") in locations
+
+
+@pytest.mark.parametrize(
+    "specification",
+    [
+        FixedParameterSpec(value=0.0),
+        LogUniformParameterSpec(low=1.0e-32, high=1.0e-23),
+    ],
+    ids=("fixed-zero-diffusion", "log-diffusion"),
+)
+def test_two_component_noise_declaration_survives_resolved_toml(specification):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["Q_c"] = specification.model_dump()
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"]["Q_c"] == specification.model_dump()
+    assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize("name", ["Q_total", "total_torque_power"])
+@pytest.mark.parametrize(
+    "specification",
+    [
+        UniformParameterSpec(low=1.0e-23, high=1.0e-22),
+        LogUniformParameterSpec(low=1.0e-23, high=1.0e-22),
+    ],
+)
+def test_covariance_parameters_preserve_base_prior_declarations(name, specification):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["ratio"] = FixedParameterSpec(value=0.25)
+    payload["parameters"][name] = specification
+    noise = payload["physical"]["torque_noise"]
+    noise["covariance"] = [
+        ["Q_c / (1 + ratio)**2", "0"],
+        ["0", f"{name} - Q_c / (1 + ratio)**2"],
+    ]
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"][name] == specification.model_dump()
+    assert RunConfig.model_validate(resolved) == config
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        None,
+        {"lower": "Q_c"},
+        {"upper": "1.0e-23"},
+        {"lower": "Q_c", "upper": "1.0e-23"},
+    ],
+    ids=("omitted", "lower", "upper", "both"),
+)
+def test_sampling_bounds_round_trip_preserves_numeric_base_priors(bounds):
+    payload = __import__("tomllib").loads(_toml())
+    payload["parameters"]["Q_total"] = payload["parameters"]["Q_c"].copy()
+    payload["physical"]["torque_noise"]["covariance"] = [
+        ["Q_c", "0"],
+        ["0", "Q_total - Q_c"],
+    ]
+    if bounds is not None:
+        payload["sampler"]["reparameterization"] = {
+            "parameter": "Q_total",
+            **bounds,
+        }
+
+    config = RunConfig.model_validate(payload)
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+
+    assert resolved["parameters"] == payload["parameters"]
+    if bounds is None:
+        assert "reparameterization" not in resolved["sampler"]
+    else:
+        assert resolved["sampler"]["reparameterization"] == {
+            "parameter": "Q_total",
+            **bounds,
+        }
+    assert RunConfig.model_validate(resolved) == config
+
+
+def test_sampling_bounds_require_an_endpoint():
+    payload = __import__("tomllib").loads(_toml())
+    payload["sampler"]["reparameterization"] = {"parameter": "Q_c"}
+
+    with pytest.raises(ValidationError, match="at least one of lower or upper"):
+        RunConfig.model_validate(payload)
+
+
+def test_covariance_accepts_nonlinear_parameter_dependence():
+    payload = __import__("tomllib").loads(_toml())
+    noise = payload["physical"]["torque_noise"]
+    noise["covariance"] = [["Q_c**2", "0"], ["0", "0"]]
+
+    config = RunConfig.model_validate(payload)
+    assert config.physical.torque_noise.covariance == (
+        ("Q_c**2", "0"),
+        ("0", "0"),
+    )
+
+
+@pytest.mark.parametrize(
+    "covariance, message",
+    [
+        ([["Q_c", "Q_c"], ["0", "Q_c"]], "must be symmetric"),
+        (
+            [["Q_c", "cross_power"], ["cross_power", "Q_c"]],
+            "missing explicit parameters=.*cross_power",
+        ),
+    ],
+    ids=("asymmetric", "undeclared-symbol"),
+)
+def test_covariance_requires_symmetry_and_declared_symbols(covariance, message):
+    payload = __import__("tomllib").loads(_toml())
+    payload["physical"]["torque_noise"]["covariance"] = covariance
+
+    with pytest.raises(ValidationError, match=message):
+        RunConfig.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -409,7 +601,12 @@ def test_physical_modes_require_explicit_and_forbid_marginalized_parameters(
             "declared marginalized parameters=.*delta_lag_0",
         ),
     ],
-    ids=("explicit-forbids", "stationary-forbids", "scaled-requires", "scaled-forbids-lag"),
+    ids=(
+        "explicit-forbids",
+        "stationary-forbids",
+        "scaled-requires",
+        "scaled-forbids-lag",
+    ),
 )
 def test_initial_lag_mode_owns_multiplier_declaration(
     initial_delta_lag, declarations, message
@@ -475,7 +672,7 @@ def test_schema_rejects_removed_pint_overrides(name):
     payload["input"][name] = "obsolete"
     with pytest.raises(ValidationError) as error:
         RunConfig.model_validate(payload)
-    assert ("input", name) in {item["loc"] for item in error.value.errors()}
+    assert ("input", "partim", name) in {item["loc"] for item in error.value.errors()}
 
 
 @pytest.mark.parametrize("value", [None, "", " ", 4, True])
@@ -495,6 +692,92 @@ def test_measurement_selection_is_required_and_preserves_exact_text():
     assert RunConfig.model_validate(payload).measurement.selection_flag == " Group "
 
 
+def test_ecorr_selections_parse_as_variants_and_preserve_exact_text(tmp_path):
+    document = _toml().replace(
+        "ecorr_selection = []",
+        '''[[measurement.ecorr_selection]]
+kind = "all_values"
+flag = "f"
+
+[[measurement.ecorr_selection]]
+kind = "value"
+flag = "fe"
+value = "all"
+
+[[measurement.ecorr_selection]]
+kind = "value"
+flag = " Group "
+value = " UWL "''',
+    )
+    path = tmp_path / "config.toml"
+    path.write_text(document)
+
+    config = load_run_config(path)
+    assert config.measurement.ecorr_selection == (
+        EcorrAllValuesSelectionConfig(kind="all_values", flag="f"),
+        EcorrValueSelectionConfig(kind="value", flag="fe", value="all"),
+        EcorrValueSelectionConfig(kind="value", flag=" Group ", value=" UWL "),
+    )
+
+    resolved_path = tmp_path / "resolved.toml"
+    resolved_path.write_text(resolved_config_toml(config))
+    assert load_run_config(resolved_path) == config
+
+
+def test_ecorr_selection_requires_an_explicit_list_and_preserves_empty():
+    payload = __import__("tomllib").loads(_toml())
+    config = RunConfig.model_validate(payload)
+    assert config.measurement.ecorr_selection == ()
+    resolved = __import__("tomllib").loads(resolved_config_toml(config))
+    assert resolved["measurement"]["ecorr_selection"] == []
+    assert RunConfig.model_validate(resolved) == config
+
+    del payload["measurement"]["ecorr_selection"]
+    with pytest.raises(ValidationError) as error:
+        RunConfig.model_validate(payload)
+    assert error.value.errors()[0]["loc"] == ("measurement", "ecorr_selection")
+    assert error.value.errors()[0]["type"] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("selection", "error_type"),
+    [
+        ({"flag": "f", "value": "A"}, "union_tag_not_found"),
+        ({"kind": "all", "flag": "f"}, "union_tag_invalid"),
+        ({"kind": "value", "flag": "f"}, "missing"),
+        ({"kind": "value", "value": "A"}, "missing"),
+        ({"kind": "all_values"}, "missing"),
+        ({"kind": "all_values", "flag": "f", "value": "A"}, "extra_forbidden"),
+    ],
+)
+def test_ecorr_selection_rejects_incomplete_or_contradictory_variants(
+    selection, error_type
+):
+    payload = __import__("tomllib").loads(_toml())
+    payload["measurement"]["ecorr_selection"] = [selection]
+    with pytest.raises(ValidationError) as error:
+        RunConfig.model_validate(payload)
+    details = error.value.errors()[0]
+    assert details["loc"][:3] == ("measurement", "ecorr_selection", 0)
+    assert details["type"] == error_type
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [("value", "flag"), ("value", "value"), ("all_values", "flag")],
+)
+@pytest.mark.parametrize("invalid", [None, "", " \t", 4, True])
+def test_ecorr_selection_rejects_blank_or_nonstring_identifiers(kind, field, invalid):
+    selection = {"kind": kind, "flag": "f"}
+    if kind == "value":
+        selection["value"] = "A"
+    selection[field] = invalid
+    payload = __import__("tomllib").loads(_toml())
+    payload["measurement"]["ecorr_selection"] = [selection]
+    with pytest.raises(ValidationError, match=field):
+        RunConfig.model_validate(payload)
+
+
 def test_schema_rejects_invalid_prior_and_sampler_bounds(tmp_path):
     for replacement, message in (
         (("low = 1.0", "low = 0.0"), "low > 0"),
@@ -506,50 +789,32 @@ def test_schema_rejects_invalid_prior_and_sampler_bounds(tmp_path):
             load_run_config(path)
 
 
-def test_jaxns_sample_capacity_must_hold_its_live_points():
-    payload = __import__("tomllib").loads(_toml())
-    payload["sampler"] = {
-        "backend": "jaxns",
-        "seed": 4,
-        "posterior_samples": 20,
-        "num_live_points": 16,
-        "max_samples": 15,
-        "dlogz": 0.1,
-        "checkpoint_every": 10,
-    }
-
-    with pytest.raises(ValidationError, match="at least num_live_points"):
-        RunConfig.model_validate(payload)
-
-
-def test_schema_rejects_scalar_type_coercion_and_unbounded_seeds(tmp_path):
+def test_schema_rejects_scalar_type_coercion_and_accepts_large_seeds(tmp_path):
     for replacement in (
-        ("low = 1.0", "low = false"),
+        ("low = 1.0\n", "low = false\n"),
         ("seed = 4", 'seed = "4"'),
         ("allow_reduced_precision = true", 'allow_reduced_precision = "true"'),
-        ("seed = 4", f"seed = {2**63 - 1}"),
     ):
         path = tmp_path / "coercion.toml"
         path.write_text(_toml().replace(*replacement))
         with pytest.raises(ValidationError):
             load_run_config(path)
 
-    maximum_seed = 2**63 - 2
-    accepted = tmp_path / "maximum-seed.toml"
-    accepted.write_text(_toml().replace("seed = 4", f"seed = {maximum_seed}"))
-    assert load_run_config(accepted).sampler.seed == maximum_seed
+    large_seed = 2**63 - 2
+    accepted = tmp_path / "large-seed.toml"
+    accepted.write_text(_toml().replace("seed = 4", f"seed = {large_seed}"))
+    assert load_run_config(accepted).sampler.seed == large_seed
 
     payload = __import__("tomllib").loads(_toml())
     payload["sampler"] = {
         "backend": "jaxns",
-        "seed": maximum_seed,
+        "seed": large_seed,
         "posterior_samples": 20,
-        "num_live_points": 16,
-        "max_samples": 100,
+        "root_alloc_degree_per_dim": 16,
         "dlogz": 0.1,
-        "checkpoint_every": 10,
+        "checkpoint_every_s": 10.0,
     }
-    assert RunConfig.model_validate(payload).sampler.seed == maximum_seed
+    assert RunConfig.model_validate(payload).sampler.seed == large_seed
 
 
 def test_inline_timing_prior_accepts_labeled_unit_bearing_spd_covariance():
@@ -618,9 +883,7 @@ def test_timing_mode_is_explicit_in_resolved_toml_and_round_trips(timing):
     config = RunConfig.model_validate(payload)
 
     resolved = __import__("tomllib").loads(resolved_config_toml(config))
-    expected_mode = (
-        "improper_flat_marginalized" if timing is None else timing["mode"]
-    )
+    expected_mode = "improper_flat_marginalized" if timing is None else timing["mode"]
     assert resolved["linear_components"]["timing"]["mode"] == expected_mode
     assert "timing_prior" not in resolved["linear_components"]
     assert RunConfig.model_validate(resolved) == config
@@ -634,7 +897,12 @@ def test_timing_mode_is_explicit_in_resolved_toml_and_round_trips(timing):
         {"mode": "gaussian_marginalized"},
         {"mode": "improper_flat_marginalized", "covariance": [[1.0]]},
     ),
-    ids=("missing-mode", "unknown-mode", "missing-gaussian-prior", "prior-in-flat-mode"),
+    ids=(
+        "missing-mode",
+        "unknown-mode",
+        "missing-gaussian-prior",
+        "prior-in-flat-mode",
+    ),
 )
 def test_timing_mode_requires_an_unambiguous_prior_contract(timing):
     payload = __import__("tomllib").loads(_toml())

@@ -5,10 +5,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import MeasurementConfig
-from psrspin.observations import SpinPulsar
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    EcorrValueSelectionConfig,
+    MeasurementConfig,
+)
+from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
+    resolve_ecorr_selections,
 )
 from psrspin.observations.timing_blocks import (
     PADDED_VARIANCE_S2,
@@ -47,37 +52,36 @@ def _parameters(adapter, *, equad_convention="t2equad", **overrides):
         "J1234+5678_B_efac": 0.5,
         f"J1234+5678_A_log10_{equad_convention}": -6.0,
         f"J1234+5678_B_log10_{equad_convention}": -5.0,
-        "J1234+5678_A_log10_ecorr": -6.5,
-        "J1234+5678_B_log10_ecorr": -5.5,
+        "J1234+5678_be_A_log10_ecorr": -6.5,
+        "J1234+5678_be_B_log10_ecorr": -5.5,
     }
     assert set(values) == set(adapter.parameter_names)
     values.update(overrides)
     return values
 
 
-def test_adapter_calls_pinned_discovery_factories_with_explicit_conventions(
+def test_adapter_calls_discovery_diagonal_factory_with_explicit_conventions(
     monkeypatch,
 ):
     from discovery import signals
 
     calls = {}
     original_measurement = signals.makenoise_measurement
-    original_ecorr = signals.makegp_ecorr
 
     def capture_measurement(proxy, **kwargs):
         calls["measurement"] = kwargs
         return original_measurement(proxy, **kwargs)
 
-    def capture_ecorr(proxy, **kwargs):
-        calls["ecorr"] = kwargs
-        calls["ecorr_object"] = original_ecorr(proxy, **kwargs)
-        return calls["ecorr_object"]
-
     monkeypatch.setattr(signals, "makenoise_measurement", capture_measurement)
-    monkeypatch.setattr(signals, "makegp_ecorr", capture_ecorr)
     adapter = build_discovery_measurement_adapter(
-        _spin_pulsar().to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        _spin_pulsar(),
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
 
     assert calls["measurement"] == {
@@ -85,23 +89,13 @@ def test_adapter_calls_pinned_discovery_factories_with_explicit_conventions(
         "ecorr": False,
         "enterprise": False,
     }
-    assert calls["ecorr"] == {
-        "noisedict": {},
-        "scale": 1,
-        "enterprise": False,
-    }
     assert adapter.parameter_names == (
         "J1234+5678_A_efac",
         "J1234+5678_B_efac",
         "J1234+5678_A_log10_t2equad",
         "J1234+5678_B_log10_t2equad",
-        "J1234+5678_A_log10_ecorr",
-        "J1234+5678_B_log10_ecorr",
-    )
-    parameters = _parameters(adapter)
-    np.testing.assert_allclose(
-        adapter.evaluate(parameters).ecorr_coefficient_variance_s2,
-        calls["ecorr_object"].Phi.getN(parameters),
+        "J1234+5678_be_A_log10_ecorr",
+        "J1234+5678_be_B_log10_ecorr",
     )
 
 
@@ -116,11 +110,14 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons(
     equad_convention, expected_variance_us2
 ):
     spin_pulsar = _spin_pulsar()
-    config = MeasurementConfig(selection_flag="be", equad_convention=equad_convention)
-    adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag=config.selection_flag),
-        config=config,
+    config = MeasurementConfig(
+        selection_flag="be",
+        equad_convention=equad_convention,
+        ecorr_selection=(
+            EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+        ),
     )
+    adapter = build_discovery_measurement_adapter(spin_pulsar, config=config)
     result = adapter.evaluate(
         _parameters(adapter, equad_convention=equad_convention)
     )
@@ -161,8 +158,8 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons(
         @ support_matrix_oracle.T
     )
     np.testing.assert_allclose(flat_covariance, expected_flat, rtol=1.0e-14, atol=0.0)
-    # Discovery's enterprise=False convention gives even singleton epochs an
-    # ECORR coefficient, so rows 2, 3, and 4 receive its variance on-diagonal.
+    # Enterprise quantization uses nmin=1, retaining singleton epochs.
+    # Rows 2, 3, and 4 therefore receive ECORR variance on-diagonal.
     assert expected_flat[3, 3] > expected_diagonal[3]
     np.testing.assert_array_equal(
         np.count_nonzero(support_matrix_oracle, axis=1), np.ones(5)
@@ -172,21 +169,189 @@ def test_discovery_measurement_matches_factory_formula_and_covers_singletons(
     assert all(support.ndim == 1 for support in adapter.ecorr_support_rows)
 
 
-def test_proxy_uses_positive_precision_preserving_ssb_translation():
+def test_adapter_preserves_relative_ssb_clock():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
-    expected_translation = 2.0 - np.min(spin_pulsar.pulsar.toas)
-    assert np.all(adapter.discovery_quantization_toa_s > 1.0)
     np.testing.assert_array_equal(
         adapter.discovery_quantization_toa_s,
-        spin_pulsar.pulsar.toas + expected_translation,
+        spin_pulsar.pulsar.toas,
     )
 
 
-def test_positive_translation_preserves_one_second_quantization_boundary():
+def test_overlapping_ecorr_selections_add_covariance():
+    spin_pulsar = _spin_pulsar(
+        flags={
+            "be": np.array(["A", "A", "B", "A", "B"]),
+            "fe": np.array(["UWL", "UWL", "UWL", "legacy", "legacy"]),
+        }
+    )
+    config = MeasurementConfig(
+        selection_flag="be",
+        equad_convention="t2equad",
+        ecorr_selection=(
+            EcorrValueSelectionConfig(kind="value", flag="be", value="A"),
+            EcorrValueSelectionConfig(kind="value", flag="fe", value="UWL"),
+        ),
+    )
+    model = build_timing_observation_model(spin_pulsar, config=config)
+    parameters = {
+        "J1234+5678_A_efac": 1.0,
+        "J1234+5678_B_efac": 1.0,
+        "J1234+5678_A_log10_t2equad": -8.0,
+        "J1234+5678_B_log10_t2equad": -8.0,
+        "J1234+5678_be_A_log10_ecorr": -6.0,
+        "J1234+5678_fe_UWL_log10_ecorr": np.log10(2e-6),
+    }
+    assert set(model.parameter_names) == set(parameters)
+    blocks = model.evaluate(parameters, n_states=3)
+    expected = np.diag(spin_pulsar.pulsar.toaerrs**2 + 1e-16)
+    # The shared row pair receives 1 + 4 us^2; row 3 is a singleton and
+    # row 4 belongs to neither ECORR selection.
+    expected += 1e-12 * np.array(
+        [
+            [5, 5, 4, 0, 0],
+            [5, 5, 4, 0, 0],
+            [4, 4, 4, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 0, 0, 0, 0],
+        ]
+    )
+    assert [rows.tolist() for rows in model.row_indices_by_block] == [
+        [0, 1, 2], [3], [4]
+    ]
+    for block, rows in enumerate(model.row_indices_by_block):
+        np.testing.assert_allclose(
+            np.asarray(blocks.R_padded)[block, :rows.size, :rows.size],
+            expected[np.ix_(rows, rows)],
+            rtol=1e-14,
+            atol=0.0,
+        )
+
+    def summed_covariance(log10_uwl):
+        varied = {**parameters, "J1234+5678_fe_UWL_log10_ecorr": log10_uwl}
+        return model.evaluate(varied, n_states=3).R_padded.sum()
+
+    # UWL contributes to all nine pairs in its three-row support.
+    gradient = jax.jit(jax.grad(summed_covariance))(np.log10(2e-6))
+    np.testing.assert_allclose(
+        gradient, 2 * np.log(10.0) * 4e-12 * 9, rtol=1e-14, atol=0.0
+    )
+
+
+def test_empty_ecorr_selection_gives_diagonal_noise_only():
+    spin_pulsar = _spin_pulsar()
+    adapter = build_discovery_measurement_adapter(
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be", equad_convention="t2equad", ecorr_selection=()
+        ),
+    )
+    assert adapter.ecorr_parameter_names == ()
+    assert adapter.ecorr_support_rows == ()
+    assert adapter.ecorr_selection_index_by_support.shape == (0,)
+    parameters = {
+        name: 1.0 if name.endswith("_efac") else -6.0
+        for name in adapter.parameter_names
+    }
+    evaluation = adapter.evaluate(parameters)
+    assert evaluation.ecorr_coefficient_variance_s2.shape == (0,)
+    expected_variance = spin_pulsar.pulsar.toaerrs**2 + 1e-12
+    layout = build_timing_measurement_block_layout(
+        spin_pulsar.to_timing_observation_view(), adapter
+    )
+    covariance = jax.jit(lambda: layout.evaluate(evaluation, n_states=3).R_padded)()
+    for block, rows in enumerate(layout.row_indices_by_block):
+        np.testing.assert_allclose(
+            np.asarray(covariance)[block, :rows.size, :rows.size],
+            np.diag(expected_variance[rows]),
+            rtol=1e-14,
+            atol=0.0,
+        )
+
+
+def test_ecorr_epochs_use_first_selected_toa_and_strict_one_second_window():
+    adapter = build_discovery_measurement_adapter(
+        _spin_pulsar(
+            toas=np.array([0.0, 0.75, 1.5, 2.5, 4.0]),
+            flags={"be": np.repeat("A", 5)},
+        ),
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrValueSelectionConfig(kind="value", flag="be", value="A"),
+            ),
+        ),
+    )
+    # 1.5 is close to 0.75 but outside the epoch anchored at 0; 2.5 is
+    # exactly one second after the next anchor and starts another epoch.
+    assert [rows.tolist() for rows in adapter.ecorr_support_rows] == [
+        [0, 1], [2], [3], [4]
+    ]
+    np.testing.assert_array_equal(adapter.ecorr_selection_index_by_support, [0] * 4)
+
+
+def test_all_values_expands_in_sorted_order_and_all_is_a_literal_value():
+    spin_pulsar = _spin_pulsar(flags={"be": np.array(["B", "all", "A", "B", "A"])})
+    selections = resolve_ecorr_selections(
+        spin_pulsar, (EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),)
+    )
+    assert [(selection.flag, selection.value) for selection in selections] == [
+        ("be", "A"), ("be", "B"), ("be", "all")
+    ]
+    literal = EcorrValueSelectionConfig(kind="value", flag="be", value="all")
+    assert resolve_ecorr_selections(spin_pulsar, (literal,)) == (literal,)
+
+
+@pytest.mark.parametrize("all_values", [False, True])
+def test_duplicate_concrete_ecorr_selection_is_rejected(all_values):
+    explicit = EcorrValueSelectionConfig(kind="value", flag="be", value="A")
+    second = (
+        EcorrAllValuesSelectionConfig(kind="all_values", flag="be")
+        if all_values else explicit
+    )
+    with pytest.raises(ValueError, match="Duplicate ECORR selection"):
+        resolve_ecorr_selections(_spin_pulsar(), (explicit, second))
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "error", "message"),
+    [
+        ("missing", "A", KeyError, "missing"),
+        ("be", "missing", ValueError, "matches no TOAs"),
+    ],
+)
+def test_ecorr_selection_requires_existing_flag_and_matching_value(
+    flag, value, error, message
+):
+    selection = EcorrValueSelectionConfig(kind="value", flag=flag, value=value)
+    with pytest.raises(error, match=message):
+        resolve_ecorr_selections(_spin_pulsar(), (selection,))
+
+
+@pytest.mark.parametrize("missing", [None, "", " "])
+def test_partial_flag_requires_explicit_ecorr_values(missing):
+    spin_pulsar = _spin_pulsar(
+        flags={"fe": np.array(["UWL", "UWL", missing, "legacy", "legacy"], dtype=object)}
+    )
+    selection = EcorrValueSelectionConfig(kind="value", flag="fe", value="UWL")
+    assert resolve_ecorr_selections(spin_pulsar, (selection,)) == (selection,)
+    with pytest.raises(ValueError, match="missing or blank values"):
+        resolve_ecorr_selections(
+            spin_pulsar, (EcorrAllValuesSelectionConfig(kind="all_values", flag="fe"),)
+        )
+
+
+def test_relative_ssb_clock_preserves_one_second_quantization_boundary():
     from discovery import signals
 
     # At an MJD-sized absolute epoch, float64 rounds this separation to exactly
@@ -199,13 +364,19 @@ def test_positive_translation_preserves_one_second_quantization_boundary():
         flags={"be": np.array(["A", "A", "B", "A", "B"])},
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
 
-    translated_bins = signals.quantize(adapter.discovery_quantization_toa_s)
+    relative_bins = signals.quantize(adapter.discovery_quantization_toa_s)
     absolute_bins = signals.quantize(60000.0 * 86400.0 + ssb_time)
-    assert translated_bins[1] != translated_bins[0]
+    assert relative_bins[1] != relative_bins[0]
     assert absolute_bins[1] == absolute_bins[0]
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -214,87 +385,17 @@ def test_positive_translation_preserves_one_second_quantization_boundary():
     assert layout.row_indices_by_block[1].tolist() == [1]
 
 
-def test_adapter_rejects_invalid_translated_discovery_clock():
-    largest = np.finfo(np.float64).max
-    spin_pulsar = _spin_pulsar(toas=np.array([-largest, 0.0, 1.0, 2.0, largest]))
-
-    with (
-        np.errstate(over="ignore"),
-        pytest.raises(ValueError, match="finite and more than one second"),
-    ):
-        build_discovery_measurement_adapter(
-            spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-            config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
-        )
-
-
-@pytest.mark.parametrize(
-    ("failure", "message"),
-    [
-        ("row_misaligned", "row-misaligned ECORR support matrix"),
-        ("nonbinary", "ECORR supports must be binary"),
-        ("not_a_partition", "cover each row exactly once"),
-        ("empty_column", "empty ECORR support column"),
-    ],
-)
-def test_adapter_checks_discovery_ecorr_support_semantics(
-    monkeypatch, failure, message
-):
-    from discovery import signals
-
-    original_makegp_ecorr = signals.makegp_ecorr
-
-    def malformed_makegp_ecorr(*args, **kwargs):
-        ecorr_gp = original_makegp_ecorr(*args, **kwargs)
-        support_matrix = np.asarray(ecorr_gp.F).copy()
-        if failure == "row_misaligned":
-            support_matrix = support_matrix[:-1]
-        elif failure == "nonbinary":
-            support_matrix = support_matrix.astype(np.float64)
-            support_matrix[0, 0] = 0.5
-        elif failure == "not_a_partition":
-            support_matrix[0, 2] = True
-        else:
-            support_matrix = np.column_stack(
-                (support_matrix, np.zeros(support_matrix.shape[0], dtype=bool))
-            )
-        ecorr_gp.F = support_matrix
-        return ecorr_gp
-
-    monkeypatch.setattr(signals, "makegp_ecorr", malformed_makegp_ecorr)
-    with pytest.raises(ValueError, match=message):
-        build_discovery_measurement_adapter(
-            _spin_pulsar().to_discovery_measurement_view(selection_flag="be"),
-            config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
-        )
-
-
-@pytest.mark.parametrize(
-    ("term", "message"),
-    [
-        ("diagonal", "row-misaligned diagonal covariance"),
-        ("ecorr", "ECORR prior with the wrong dimension"),
-    ],
-)
-def test_adapter_checks_discovery_evaluation_shapes(monkeypatch, term, message):
-    adapter = build_discovery_measurement_adapter(
-        _spin_pulsar().to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
-    )
-    if term == "diagonal":
-        monkeypatch.setattr(adapter._measurement_noise, "getN", lambda _: jnp.ones(4))
-    else:
-        monkeypatch.setattr(adapter._ecorr_prior, "getN", lambda _: jnp.ones(3))
-
-    with pytest.raises(ValueError, match=message):
-        adapter.evaluate(_parameters(adapter))
-
-
 def test_mixed_backend_rows_share_physical_block_and_use_weighted_state_time():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -340,8 +441,14 @@ def test_ecorr_support_transitively_bridges_global_discovery_epochs():
         omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -375,8 +482,14 @@ def test_equal_weighted_state_times_are_rejected():
         omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
 
     with pytest.raises(ValueError, match="strictly increasing"):
@@ -396,8 +509,14 @@ def test_weighted_state_time_and_span_diagnostics_use_their_declared_clocks():
         omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -421,14 +540,20 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
         omega_ref_rad_s=100.0,
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
     )
 
-    # Discovery's pinned factory transiently creates U during preprocessing,
+    # Enterprise transiently creates U during preprocessing,
     # but the retained adapter/layout contain only one support index per row.
     assert len(adapter.ecorr_support_rows) == n_rows
     assert sum(support.size for support in adapter.ecorr_support_rows) == n_rows
@@ -449,8 +574,14 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
 def test_blocks_equal_flat_oracle_and_padding_is_inert():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     result = adapter.evaluate(_parameters(adapter))
     validate_discovery_measurement_covariance(adapter, result)
@@ -459,13 +590,15 @@ def test_blocks_equal_flat_oracle_and_padding_is_inert():
         spin_pulsar.to_timing_observation_view(), adapter
     )
     measurement_blocks = layout.evaluate(result, n_states=3)
-    layout.validate_evaluation(measurement_blocks, result)
 
     for block, rows in enumerate(layout.row_indices_by_block):
         size = rows.size
         covariance = np.asarray(measurement_blocks.R_padded)[block, :size, :size]
-        np.testing.assert_array_equal(
-            covariance, np.asarray(flat_covariance)[np.ix_(rows, rows)]
+        np.testing.assert_allclose(
+            covariance,
+            np.asarray(flat_covariance)[np.ix_(rows, rows)],
+            rtol=1.0e-14,
+            atol=0.0,
         )
     assert not hasattr(measurement_blocks, "measurement_covariance_s2_by_block")
 
@@ -486,8 +619,14 @@ def test_blocks_equal_flat_oracle_and_padding_is_inert():
 def test_state_responses_map_through_phase_observation_with_inert_padding():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -519,56 +658,18 @@ def test_state_responses_map_through_phase_observation_with_inert_padding():
         np.testing.assert_array_equal(design[block, size:], 0.0)
 
 
-def test_layout_validation_rejects_padding_to_padding_covariance():
-    spin_pulsar = _spin_pulsar()
-    adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
-    )
-    result = adapter.evaluate(_parameters(adapter))
-    layout = build_timing_measurement_block_layout(
-        spin_pulsar.to_timing_observation_view(), adapter
-    )
-    measurement_blocks = layout.evaluate(result, n_states=3)
-    corrupted_R = np.asarray(measurement_blocks.R_padded).copy()
-    corrupted_R[1, 1, 2] = 0.2
-    corrupted_R[1, 2, 1] = 0.2
-
-    with pytest.raises(ValueError, match="inert padding"):
-        layout.validate_evaluation(
-            replace(measurement_blocks, R_padded=corrupted_R), result
-        )
-
-
-def test_layout_validation_rejects_truncated_block_outputs():
-    spin_pulsar = _spin_pulsar()
-    adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
-    )
-    result = adapter.evaluate(_parameters(adapter))
-    layout = build_timing_measurement_block_layout(
-        spin_pulsar.to_timing_observation_view(), adapter
-    )
-    measurement_blocks = layout.evaluate(result, n_states=3)
-    truncated = replace(
-        measurement_blocks,
-        y_padded=measurement_blocks.y_padded[:0],
-        H_padded=measurement_blocks.H_padded[:0],
-        R_padded=measurement_blocks.R_padded[:0],
-        obs_dim_by_epoch=np.array([], dtype=np.int32),
-    )
-
-    with pytest.raises(ValueError, match="dimensions differ"):
-        layout.validate_evaluation(truncated, result)
-
-
 def test_dataset_and_adapter_row_counts_must_match_at_layout_construction():
     spin_pulsar = _spin_pulsar()
     adapter = replace(
         build_discovery_measurement_adapter(
-            spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-            config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+            spin_pulsar,
+            config=MeasurementConfig(
+                selection_flag="be",
+                equad_convention="t2equad",
+                ecorr_selection=(
+                    EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+                ),
+            ),
         ),
         discovery_quantization_toa_s=np.arange(spin_pulsar.n_rows - 1),
     )
@@ -581,8 +682,14 @@ def test_dataset_and_adapter_row_counts_must_match_at_layout_construction():
 def test_sampled_measurement_parameters_remain_jax_differentiable():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -607,8 +714,14 @@ def test_sampled_measurement_parameters_remain_jax_differentiable():
 def test_full_standard_kf_likelihood_is_jitted_and_differentiable():
     spin_pulsar = _spin_pulsar()
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -627,7 +740,7 @@ def test_full_standard_kf_likelihood_is_jitted_and_differentiable():
         parameters = {
             **fixed,
             "J1234+5678_A_efac": noise_values[0],
-            "J1234+5678_A_log10_ecorr": noise_values[1],
+            "J1234+5678_be_A_log10_ecorr": noise_values[1],
         }
         measurement_blocks = layout.evaluate(
             adapter.evaluate(parameters), n_states=n_states

@@ -1,8 +1,13 @@
 import arviz as az
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.inference import run_numpyro_model_nuts, summarize_nuts_diagnostics
 from psrspin.observations import SpinPulsar, build_timing_observation_model
@@ -70,9 +75,14 @@ def _spin_pulsar(residual_s: np.ndarray | None = None) -> SpinPulsar:
 
 def _hybrid_model(spin_pulsar):
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -84,7 +94,20 @@ def _hybrid_model(spin_pulsar):
     )
     return (
         HybridModel(
-            TwoComponentTimingModel(measurement_model.state_time_s),
+            TwoComponentTimingModel(
+                measurement_model.state_time_s,
+                torque_noise_covariance=(
+                    ("Q_c", "Q_xitot", "ratio"),
+                    lambda Q_c, Q_xitot, ratio: jnp.diag(
+                        jnp.array(
+                            [
+                                Q_c / (1.0 + ratio) ** 2,
+                                Q_xitot - Q_c / (1.0 + ratio) ** 2,
+                            ]
+                        )
+                    ),
+                ),
+            ),
             measurement_model,
             linear_design_model,
         ),
@@ -99,7 +122,7 @@ def _truth(observation_model):
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
         "delta_phic_0": 0.02,
         "delta_omgc_0": 3.0e-7,
         "delta_lag_0": 2.0e-6,
@@ -112,9 +135,7 @@ def _truth(observation_model):
 def _injected_case():
     truth_hybrid_model, truth_measurement_model = _hybrid_model(_spin_pulsar())
     truth = _truth(truth_measurement_model)
-    simulation = truth_hybrid_model.simulate_hybrid_residuals(
-        truth, seed=20260816
-    )
+    simulation = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260816)
     fit_hybrid_model, _ = _hybrid_model(_spin_pulsar(simulation.residual_s))
     return truth_hybrid_model, fit_hybrid_model, truth, simulation
 
@@ -177,9 +198,14 @@ def test_stochastic_covariance_breaks_ratio_degeneracy_with_crust_torque_noise()
     truth = {
         **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
-        "p_xic": 0.4,
+        "Q_c": 1.0e-18 * 0.4 * 1.25**2,
     }
-    alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
+    alternate = {
+        **truth,
+        "ratio": 1.0,
+        "delta_lag_0": 8.0e-7,
+        "Q_c": truth["Q_c"] * (2.0 / 1.25) ** 2,
+    }
 
     truth_moments = materialize_state_space_observation_moments(
         hybrid_model.prepare(truth)[0]
@@ -208,7 +234,7 @@ def test_ratio_degeneracy_survives_pure_superfluid_torque_noise():
     truth = {
         **_truth(measurement_model),
         "Q_xitot": 1.0e-18,
-        "p_xic": 0.0,
+        "Q_c": 0.0,
     }
     alternate = {**truth, "ratio": 1.0, "delta_lag_0": 8.0e-7}
     truth_moments = materialize_state_space_observation_moments(
@@ -258,7 +284,7 @@ def test_deterministic_two_component_relaxation_recovers_physical_parameters():
     idata = run_numpyro_model_nuts(
         registry.make_numpyro_model(hybrid_model),
         num_warmup=500,
-        num_samples_per_chain=500,
+        num_samples_per_chain=1000,
         num_chains=4,
         chain_method="sequential",
         seed=731,

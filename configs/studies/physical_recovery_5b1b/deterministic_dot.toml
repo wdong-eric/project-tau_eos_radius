@@ -1,0 +1,93 @@
+# Fit declaration for the deterministic, free-tau recovery case in study.toml.
+# The study runner supplies the generated SpinPulsar in memory and sets the
+# output path for each realization.
+schema_version = 3
+
+[measurement]
+selection_flag = "be"
+ecorr_selection = [{ kind = "all_values", flag = "be" }]
+equad_convention = "t2equad"
+
+[physical]
+kind = "two_component"
+
+# The synthetic dataset has no retained timing columns or Fourier-GP terms, so
+# this case isolates the physical mean and Discovery measurement covariance.
+
+[physical.torque_noise]
+covariance = [["Q_c / (1 + ratio)**2", "0"], ["0", "Q_xitot - Q_c / (1 + ratio)**2"]]
+[linear_components]
+n_dm_fourier_modes = 0
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 0
+
+# Q_xitot = 0 makes the physical trajectory deterministic. ratio is fixed
+# because the crust mean identifies only x_s * delta_lag_0 in this limit; tau,
+# angular acceleration, and the initial crust/lag coordinates remain sampled.
+[parameters.tau]
+kind = "log_uniform"
+low = 4.0e3
+high = 1.0e5
+
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_dot]
+kind = "uniform"
+low = -8.0e-12
+high = 4.0e-12
+
+[parameters.ratio]
+kind = "fixed"
+value = 0.25
+
+[parameters.Q_xitot]
+kind = "fixed"
+value = 0.0
+
+[parameters.Q_c]
+kind = "fixed"
+value = 0
+
+[parameters.delta_phic_0]
+kind = "uniform"
+low = 0.0
+high = 0.04
+
+[parameters.delta_omgc_0]
+kind = "uniform"
+low = -1.0e-6
+high = 1.0e-6
+
+[parameters.delta_lag_0]
+kind = "uniform"
+low = -6.0e-6
+high = 8.0e-6
+
+[measurement.parameters."*_efac"]
+kind = "fixed"
+value = 1.0
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "fixed"
+value = -8.0
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "fixed"
+value = -8.0
+
+# Four sequential chains are intentional study settings; seeds in study.toml
+# replace this template seed for each declared realization.
+[sampler]
+backend = "nuts"
+seed = 731
+num_warmup = 500
+num_samples_per_chain = 500
+checkpoint_every = 250
+num_chains = 4
+chain_method = "sequential"
+target_accept = 0.9
+
+[output]
+directory = "generated_by_study"

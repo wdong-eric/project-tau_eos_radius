@@ -1,13 +1,27 @@
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    GaussianTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
 )
 from psrspin.statespace import TwoComponentTimingModel
+
+
+def _torque_covariance(Q_c, Q_xitot, ratio, C12):
+    Q_xic = Q_c / (1.0 + ratio) ** 2
+    return jnp.array([[Q_xic, C12], [C12, Q_xitot - Q_xic]])
+
+
+TORQUE_NOISE_COVARIANCE = (("Q_c", "Q_xitot", "ratio", "C12"), _torque_covariance)
 
 
 def _spin_pulsar(*, retain_timing: bool = True) -> SpinPulsar:
@@ -41,9 +55,14 @@ def _spin_pulsar(*, retain_timing: bool = True) -> SpinPulsar:
 def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
     spin_pulsar = _spin_pulsar(retain_timing=retain_timing)
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -62,7 +81,10 @@ def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
         ),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(measurement_model.state_time_s),
+        TwoComponentTimingModel(
+            measurement_model.state_time_s,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        ),
         measurement_model,
         linear_design_model,
     )
@@ -72,7 +94,8 @@ def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
+        "C12": 0.0,
         "delta_phic_0": 0.02,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 1.0e-3,
@@ -82,7 +105,7 @@ def _hybrid_model_and_parameters(*, flat_timing=False, retain_timing=True):
             parameters[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             parameters[name] = -8.0
-        else:  # pragma: no cover - pinned Discovery factory contract
+        else:  # pragma: no cover - declared measurement parameter contract
             raise AssertionError(name)
     return hybrid_model, parameters
 
@@ -155,6 +178,7 @@ def test_canonical_simulator_rejects_improper_flat_physical_parameters():
         TwoComponentTimingModel(
             explicit_model.measurement_model.state_time_s,
             marginalize_phase_spin_spindown=True,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
         ),
         explicit_model.measurement_model,
         explicit_model.linear_design_model,
@@ -176,6 +200,7 @@ def test_canonical_simulator_rejects_improper_flat_timing_components(flat_physic
             TwoComponentTimingModel(
                 model.measurement_model.state_time_s,
                 marginalize_phase_spin_spindown=True,
+                torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
             ),
             model.measurement_model,
             model.linear_design_model,
@@ -216,7 +241,13 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
     initial_delta_lag, coordinates
 ):
     template, parameters = _hybrid_model_and_parameters(flat_timing=True)
-    parameters.update(Q_xitot=1.0e-14, delta_omgc_0=1.0e-5, delta_omgc_dot=-3.0e-7)
+    parameters.update(
+        Q_xitot=1.0e-14,
+        Q_c=1.0e-14 * 0.4 * 1.25**2,
+        C12=-0.2e-14,
+        delta_omgc_0=1.0e-5,
+        delta_omgc_dot=-3.0e-7,
+    )
     if coordinates == "phic_omgc_xsdlag":
         parameters.pop("lag")
     if initial_delta_lag != "explicit_parameter":
@@ -228,6 +259,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
             template.measurement_model.state_time_s,
             initial_delta_lag=initial_delta_lag,
             state_coordinates=coordinates,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
         ),
         template.measurement_model,
         template.linear_design_model,
@@ -238,12 +270,14 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
             initial_delta_lag=initial_delta_lag,
             state_coordinates=coordinates,
             marginalize_phase_spin_spindown=True,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
         ),
         template.measurement_model,
         template.linear_design_model,
     )
     flat = {
-        name: parameters[name] for name in marginalized.physical_model.flat_parameter_names
+        name: parameters[name]
+        for name in marginalized.physical_model.flat_parameter_names
     }
     conditional_parameters = {
         name: parameters[name] for name in marginalized.parameter_names
@@ -261,7 +295,9 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
         rtol=1.0e-13,
         atol=1.0e-17,
     )
-    np.testing.assert_allclose(simulation.residual_s, reference.residual_s, rtol=1.0e-13)
+    np.testing.assert_allclose(
+        simulation.residual_s, reference.residual_s, rtol=1.0e-13
+    )
     np.testing.assert_array_equal(
         simulation.measurement_noise_s, reference.measurement_noise_s
     )
@@ -275,8 +311,7 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
         initial_mean = np.asarray(dynamics.x0)
         spin_offset = flat["delta_omgc_0"] if coordinates == "phic_omgc_omgs" else 0.0
         assert (
-            simulation.simulated_physical_states[0, 2]
-            != initial_mean[2] + spin_offset
+            simulation.simulated_physical_states[0, 2] != initial_mean[2] + spin_offset
         )
 
 
@@ -286,4 +321,6 @@ def test_conditional_flat_simulation_matches_explicit_physical_injection(
 def test_conditional_flat_simulation_rejects_missing_unknown_or_nonfinite(coefficients):
     model, parameters = _hybrid_model_and_parameters(flat_timing=True)
     with pytest.raises(ValueError):
-        model.simulate_hybrid_residuals(parameters, seed=314, flat_coefficients=coefficients)
+        model.simulate_hybrid_residuals(
+            parameters, seed=314, flat_coefficients=coefficients
+        )

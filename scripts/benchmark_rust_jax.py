@@ -96,6 +96,13 @@ def epoch_times(case: BenchmarkCase) -> np.ndarray:
     return times
 
 
+def independent_torque_covariance(q_xitot, p_xic):
+    """Preserve the benchmark's independent, total-inertia-normalized torques."""
+    return jnp.diag(jnp.array(
+        [q_xitot * p_xic, q_xitot * (1.0 - p_xic)], dtype=jnp.float64,
+    ))
+
+
 def prepare_case(case: BenchmarkCase) -> tuple[PreparedKFInputs, np.ndarray]:
     """Prepare phase observations in radians over ten tau with irregular cadence.
 
@@ -111,6 +118,7 @@ def prepare_case(case: BenchmarkCase) -> tuple[PreparedKFInputs, np.ndarray]:
         times,
         initial_delta_lag="stationary_marginalized",
         state_coordinates=case.state_coordinates,
+        torque_noise_covariance=(("Q_xitot", "p_xic"), independent_torque_covariance),
     )
     parameters = {
         "tau": REFERENCE_TAU, "ratio": 0.25,
@@ -225,23 +233,23 @@ def dynamics_target(obs_dim_by_epoch: np.ndarray, state_coordinates: str):
     @jax.jit
     def evaluate(parameters, dts, fixed, y, H, R, design):
         tau, ratio, q_xitot, p_xic, measurement_scale = parameters
-        noise = two_component.TwoComponentParamSet(ratio, q_xitot, p_xic)
+        noise = two_component.TwoComponentParamSet(
+            tau, ratio, independent_torque_covariance(q_xitot, p_xic),
+        )
         if state_coordinates == "phic_omgc_omgs":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_omgs(
-                dts, tau, ratio, q_xitot, p_xic, fixed["delta_omgc_dot"], lag=fixed["lag"]
+                dts, noise, fixed["delta_omgc_dot"], lag=fixed["lag"]
             )
-            variance = two_component.stationary_lag_variance(
-                noise.Q_xic, noise.Q_xis, tau, noise.x_c, noise.x_s
-            )
+            variance = two_component.stationary_lag_variance(noise)
             x0, P0 = two_component.make_initial_state_phic_omgc_omgs(
                 fixed["delta_phic_0"], fixed["delta_omgc_0"], fixed["lag"], 0.0,
                 lag_variance=variance,
             )
         elif state_coordinates == "phic_omgc_xsdlag":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
-                dts, tau, ratio, q_xitot, p_xic, fixed["delta_omgc_dot"]
+                dts, noise, fixed["delta_omgc_dot"]
             )
-            variance = two_component.stationary_xsdlag_variance(noise.Q_xic, noise.Q_xis, tau, ratio)
+            variance = two_component.stationary_xsdlag_variance(noise)
             x0, P0 = two_component.make_initial_state_phic_omgc_xsdlag(
                 fixed["delta_phic_0"], fixed["delta_omgc_0"], 0.0,
                 x_s=noise.x_s, xsdlag_variance=variance,

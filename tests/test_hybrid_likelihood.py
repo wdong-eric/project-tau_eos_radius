@@ -6,7 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+import psrspin.hybrid as hybrid_module
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    GaussianTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
@@ -16,8 +22,25 @@ from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
 )
 from psrspin.observations.timing_blocks import build_timing_measurement_block_layout
+from psrspin.parameters import (
+    FixedParameterSpec,
+    LogUniformParameterSpec,
+    ParameterRegistry,
+    UniformParameterSpec,
+)
 from psrspin.reference import dense_hybrid_loglike
 from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
+
+
+def _independent_torque_covariance(Q_c, Q_xitot, ratio):
+    crust_power = Q_c / (1.0 + ratio) ** 2
+    return jnp.diag(jnp.array([crust_power, Q_xitot - crust_power]))
+
+
+TORQUE_NOISE_COVARIANCE = (
+    ("Q_c", "Q_xitot", "ratio"),
+    _independent_torque_covariance,
+)
 
 
 def _spin_pulsar() -> SpinPulsar:
@@ -34,11 +57,11 @@ def _spin_pulsar() -> SpinPulsar:
     pulsar.freqs = np.array([700.0, 900.0, 1200.0, 800.0, 1400.0, 1000.0])
     pulsar.pos = np.array([1.0, 0.0, 0.0])
     pulsar.Mmat = np.column_stack(
-            (
-                np.linspace(-1.0, 1.0, 6),
-                np.array([0.3, -0.2, 0.1, 0.4, -0.1, 0.2]),
-            )
+        (
+            np.linspace(-1.0, 1.0, 6),
+            np.array([0.3, -0.2, 0.1, 0.4, -0.1, 0.2]),
         )
+    )
     pulsar.fitpars = ("PX", "DMX_0001")
     pulsar.flags = {"be": np.array(["A", "A", "B", "A", "B", "B"])}
     return SpinPulsar(
@@ -58,7 +81,7 @@ def _measurement_parameters(observation_model):
             parameters[name] = -6.2
         elif name.endswith("_log10_ecorr"):
             parameters[name] = -6.4
-        else:  # pragma: no cover - fixed by the pinned Discovery factories
+        else:  # pragma: no cover - fixed by the measurement configuration
             raise AssertionError(name)
     return parameters
 
@@ -84,7 +107,7 @@ def _physical_parameters():
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 1.0e-26,
-        "p_xic": 0.4,
+        "Q_c": 1.0e-26 * 0.4 * 1.25**2,
         "delta_phic_0": 0.0,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 0.0,
@@ -95,9 +118,14 @@ def _physical_parameters():
 def hybrid_case():
     spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -112,7 +140,10 @@ def hybrid_case():
         ),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(observation_model.state_time_s),
+        TwoComponentTimingModel(
+            observation_model.state_time_s,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        ),
         observation_model,
         linear_model,
     )
@@ -122,6 +153,217 @@ def hybrid_case():
         **_linear_model_parameters(linear_model),
     }
     return hybrid_model, linear_model, observation_model, parameters
+
+
+@pytest.mark.parametrize(
+    "total_spec",
+    [
+        FixedParameterSpec(value=3.0e-24),
+        UniformParameterSpec(low=1.0e-24, high=8.0e-24),
+        LogUniformParameterSpec(low=1.0e-24, high=8.0e-24),
+    ],
+)
+def test_registry_preserves_base_priors_overlapping_invalid_covariance(
+    hybrid_case, total_spec
+):
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    specifications.update(
+        ratio=FixedParameterSpec(value=1.0),
+        Q_c=FixedParameterSpec(value=16.0e-24),
+        Q_xitot=total_spec,
+    )
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    assert {
+        entry.name: entry.specification for entry in registry.entries
+    } == specifications
+    # Registry construction retains the declaration; likelihood owns joint support.
+    assert np.isneginf(
+        hybrid.log_likelihood(
+            {**parameters, "ratio": 1.0, "Q_c": 16.0e-24, "Q_xitot": 3.0e-24}
+        )
+    )
+
+
+def test_registry_two_component_allows_fixed_zero_noise(hybrid_case):
+    hybrid, _, _, parameters = hybrid_case
+    parameters.update(Q_c=0.0, Q_xitot=0.0)
+    registry = ParameterRegistry.from_hybrid_model(
+        hybrid,
+        {name: FixedParameterSpec(value=value) for name, value in parameters.items()},
+    )
+    assert registry.fixed_values["Q_c"] == registry.fixed_values["Q_xitot"] == 0.0
+    assert np.isfinite(hybrid.log_likelihood(parameters))
+
+
+@pytest.mark.parametrize("crust_ratio_kind", ["fixed", "uniform", "log_uniform"])
+@pytest.mark.parametrize("total_kind", ["uniform", "log_uniform"])
+def test_registry_jaxns_model_matches_numpyro_base_priors_and_likelihood(
+    hybrid_case, crust_ratio_kind, total_kind
+):
+    """Both backends transform the same base priors before rejecting invalid points."""
+    from numpyro import handlers
+
+    hybrid, _, _, parameters = hybrid_case
+    specifications = {
+        name: FixedParameterSpec(value=value) for name, value in parameters.items()
+    }
+    if crust_ratio_kind == "fixed":
+        specifications.update(
+            ratio=FixedParameterSpec(value=1.0),
+            Q_c=FixedParameterSpec(value=16.0e-24),
+        )
+    else:
+        base_spec = (
+            UniformParameterSpec
+            if crust_ratio_kind == "uniform"
+            else LogUniformParameterSpec
+        )
+        specifications.update(
+            ratio=base_spec(low=1.0, high=4.0),
+            Q_c=base_spec(low=1.0e-24, high=16.0e-24),
+        )
+    total_spec = (
+        UniformParameterSpec if total_kind == "uniform" else LogUniformParameterSpec
+    )
+    specifications["Q_xitot"] = total_spec(low=1.0e-24, high=8.0e-24)
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    native = registry.make_jaxns_model(hybrid)
+    numpyro_model = registry.make_numpyro_model(hybrid)
+    unit_template = native.sample_U(jax.random.PRNGKey(0))
+
+    for fraction in (0.2, 0.5, 0.8):
+        unit_values = jax.tree.map(
+            lambda value: jnp.full_like(value, fraction), unit_template
+        )
+        values = native.transform_to_X(unit_values).to_dict()
+        assert set(values) == set(registry.sampled_names)
+        assert all(value.dtype == jnp.float64 for value in values.values())
+        trace = handlers.trace(
+            handlers.seed(handlers.substitute(numpyro_model, data=values), rng_seed=0)
+        ).get_trace()
+        expected_log_prior = 0.0
+        for name, value in values.items():
+            specification = specifications[name]
+            low, high = specification.low, specification.high
+            # JAXNS unit coordinates are float32; use their represented values.
+            unit = float(unit_values.to_dict()[name])
+            if specification.kind == "uniform":
+                expected_value = low + unit * (high - low)
+                expected_log_density = -np.log(high - low)
+            else:
+                expected_value = np.exp(np.log(low) + unit * np.log(high / low))
+                expected_log_density = -np.log(value) - np.log(np.log(high / low))
+            np.testing.assert_allclose(value, expected_value, rtol=1.0e-12, atol=0.0)
+            np.testing.assert_allclose(
+                trace[name]["fn"].log_prob(value),
+                expected_log_density,
+                rtol=1.0e-12,
+                atol=1.0e-12,
+            )
+            expected_log_prior += expected_log_density
+        np.testing.assert_allclose(
+            native.log_prior(unit_values),
+            expected_log_prior,
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
+        realized = {**registry.fixed_values, **values}
+        expected_log_likelihood = hybrid.log_likelihood(realized)
+        np.testing.assert_allclose(
+            native.log_likelihood(unit_values),
+            expected_log_likelihood,
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
+        np.testing.assert_allclose(
+            trace["log_likelihood"]["fn"].log_factor,
+            expected_log_likelihood,
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
+        assert numpyro_model._psrspin_sampled_param_names == registry.sampled_names
+
+
+@pytest.mark.parametrize(
+    "coordinates, initial_lag",
+    [
+        ("phic_omgc_omgs", "explicit_parameter"),
+        ("phic_omgc_xsdlag", "stationary_marginalized"),
+    ],
+)
+def test_covariance_support_preserves_finite_values_and_batched_gradients(
+    hybrid_case, coordinates, initial_lag
+):
+    _, linear, measurement, parameters = hybrid_case
+    physical = TwoComponentTimingModel(
+        measurement.state_time_s,
+        state_coordinates=coordinates,
+        initial_delta_lag=initial_lag,
+        torque_noise_covariance=(
+            ("crust_power", "cross_power", "superfluid_power"),
+            lambda crust, cross, superfluid: jnp.array(
+                [[crust, cross], [cross, superfluid]]
+            ),
+        ),
+    )
+    hybrid = HybridModel(physical, measurement, linear)
+    parameters = {
+        name: value
+        for name, value in parameters.items()
+        if name in hybrid.parameter_names
+    }
+
+    def point(theta):
+        return {
+            **parameters,
+            "crust_power": 1.0e-26 * theta[0],
+            "cross_power": 1.0e-26 * theta[1],
+            "superfluid_power": 1.0e-26 * theta[2],
+            "tau": jnp.exp(theta[3]),
+        }
+
+    def log_likelihood(theta):
+        return hybrid.log_likelihood(point(theta))
+
+    covariances = jnp.array(
+        [
+            [0.4, 0.1, 0.6],
+            [0.4, -0.1, 0.6],
+            [1.0, 1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 1.0],
+            [-1.0, 0.0, 1.0],
+            [0.0, 0.1, 1.0],
+            [1.0, jnp.nan, 1.0],
+            [1.0, jnp.inf, 1.0],
+        ]
+    )
+    points = jnp.column_stack((covariances, jnp.full(10, np.log(parameters["tau"]))))
+    values = np.array([log_likelihood(theta) for theta in points])
+    assert np.isfinite(values[:5]).all()
+    assert np.isneginf(values[5:]).all()
+    np.testing.assert_allclose(jax.jit(jax.vmap(log_likelihood))(points), values)
+    for theta, value in zip(points[:5], values[:5]):
+        np.testing.assert_allclose(
+            value,
+            _dense_value(hybrid, linear, point(theta)),
+            rtol=1.0e-10,
+            atol=1.0e-10,
+        )
+
+    # Nonfinite inputs are rejected above; gradients concern finite proposals.
+    finite_points = points[:8]
+    individual_gradients = jax.jit(jax.vmap(jax.grad(log_likelihood)))(finite_points)
+    summed_gradients = jax.jit(
+        jax.grad(lambda theta: jnp.sum(jax.vmap(log_likelihood)(theta)))
+    )(finite_points)
+    assert np.isfinite(individual_gradients).all()
+    np.testing.assert_allclose(summed_gradients, individual_gradients)
+    np.testing.assert_array_equal(individual_gradients[5:], 0.0)
 
 
 def _dense_value(hybrid_model, linear_model, parameters):
@@ -144,13 +386,24 @@ def _dense_value(hybrid_model, linear_model, parameters):
 def test_observation_facade_matches_low_level_composition():
     spin_pulsar = _spin_pulsar()
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     measurement_adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     block_layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), measurement_adapter
@@ -180,17 +433,25 @@ def test_observation_facade_matches_low_level_composition():
 
 
 @pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
-def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spindown):
+@pytest.mark.parametrize("n_dm_modes", (0, 1), ids=("flat-only", "flat-and-dm"))
+def test_flat_timing_likelihood_matches_dense_oracle(
+    marginalize_phase_spin_spindown, n_dm_modes, monkeypatch
+):
     spin_pulsar = _spin_pulsar()
     measurement = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
         spin_pulsar.to_discovery_fourier_view(),
-        n_dm_fourier_modes=1,
+        n_dm_fourier_modes=n_dm_modes,
         n_chromatic_fourier_modes=0,
         n_achromatic_robustness_fourier_modes=0,
         timing=FlatTimingConfig(),
@@ -198,8 +459,10 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
     physical = TwoComponentTimingModel(
         measurement.state_time_s,
         marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+        torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
     hybrid = HybridModel(physical, measurement, linear)
+    np.testing.assert_array_equal(hybrid._realized_flat_indices, [0, 1, 2, 3, 4, 6])
     parameters = {
         **{
             name: value
@@ -221,19 +484,31 @@ def test_flat_timing_likelihood_matches_dense_oracle(marginalize_phase_spin_spin
     elapsed = np.asarray(measurement.state_time_s - measurement.state_time_s[0])
     for block, rows in enumerate(rows_by_block):
         if n_physical_flat:
-            expected_flat[block, :rows.size, :n_physical_flat] = -np.array(
-                [1.0, elapsed[block], 0.5 * elapsed[block] ** 2]
-            ) / spin_pulsar.omega_ref_rad_s
-        expected_flat[block, :rows.size, n_physical_flat:] = spin_pulsar.pulsar.Mmat[
+            expected_flat[block, : rows.size, :n_physical_flat] = (
+                -np.array([1.0, elapsed[block], 0.5 * elapsed[block] ** 2])
+                / spin_pulsar.omega_ref_rad_s
+            )
+        expected_flat[block, : rows.size, n_physical_flat:] = spin_pulsar.pulsar.Mmat[
             rows
         ]
     np.testing.assert_allclose(hybrid._flat_design_mat, expected_flat, rtol=1.0e-15)
 
     kf_inputs, proper_design = hybrid.prepare(parameters)
-    covariance = linear.evaluate_coefficient_covariance(_linear_model_parameters(linear))
+    covariance = linear.evaluate_coefficient_covariance(
+        _linear_model_parameters(linear)
+    )
     expected = dense_hybrid_loglike(
         kf_inputs, proper_design, covariance, flat_design_matrix=expected_flat
     )
+    original_project = hybrid_module._project_improper_flat
+
+    def project_realized_rows(residuals, proper_design, flat_design):
+        assert residuals.shape == (measurement.n_rows,)
+        assert proper_design.shape == (measurement.n_rows, linear.n_design_coeffs)
+        assert flat_design.shape == (measurement.n_rows, n_flat)
+        return original_project(residuals, proper_design, flat_design)
+
+    monkeypatch.setattr(hybrid_module, "_project_improper_flat", project_realized_rows)
     np.testing.assert_allclose(
         hybrid.log_likelihood(parameters), expected, rtol=1.0e-8, atol=1.0e-8
     )
@@ -252,6 +527,7 @@ def test_hybrid_matches_dense_oracle_and_gradients(
             TwoComponentTimingModel(
                 observation_model.state_time_s,
                 marginalize_phase_spin_spindown=True,
+                torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
             ),
             observation_model,
             linear_model,
@@ -317,7 +593,14 @@ def test_hybrid_is_jittable_and_has_one_primal_scan(hybrid_case):
     np.testing.assert_allclose(compiled, eager, rtol=1.0e-10, atol=1.0e-10)
 
     jaxpr = jax.make_jaxpr(hybrid_model.log_likelihood)(parameters).jaxpr
-    assert sum(equation.primitive.name == "scan" for equation in jaxpr.eqns) == 1
+    support_branch = next(
+        equation for equation in jaxpr.eqns if equation.primitive.name == "cond"
+    )
+    assert sum(
+        equation.primitive.name == "scan"
+        for branch in support_branch.params["branches"]
+        for equation in branch.jaxpr.eqns
+    ) == 1
     assert hybrid_model._Z_KEY not in hybrid_model.parameter_names
     assert hybrid_model._WHITENED_DESIGN_MATRIX_KEY not in hybrid_model.parameter_names
 
@@ -357,9 +640,14 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing_design_units=(),
     )
     observation_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -370,7 +658,10 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(observation_model.state_time_s),
+        TwoComponentTimingModel(
+            observation_model.state_time_s,
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        ),
         observation_model,
         linear_model,
     )

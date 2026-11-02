@@ -398,6 +398,9 @@ def test_native_dynamics_match_canonical_model_and_dense(coordinates):
             array.fill(np.nan)
     model = benchmark.TwoComponentTimingModel(
         times, state_coordinates=coordinates, initial_delta_lag="stationary_marginalized",
+        torque_noise_covariance=(
+            ("Q_xitot", "p_xic"), benchmark.independent_torque_covariance,
+        ),
     )
     target = benchmark.dynamics_target(kf.obs_dim_by_epoch, coordinates)
     base = np.array([benchmark.REFERENCE_TAU, 0.25, 1e-24, 0.4, 1.0])

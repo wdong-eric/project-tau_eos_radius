@@ -1,12 +1,25 @@
-from copy import copy
+import hashlib
 import importlib.util
 import json
+import tomllib
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
 import arviz as az
 import numpy as np
 import pytest
+import sympy
+import tomlkit
+
+from psrspin.config import (
+    FeatherConfig,
+    PartimInputConfig,
+    RunConfig,
+    TorqueNoiseConfig,
+    resolved_config_toml,
+)
+from psrspin.statespace import TwoComponentTimingModel
 
 ROOT = Path(__file__).parents[1]
 MANIFEST = ROOT / "configs" / "studies" / "physical_recovery_5b1b" / "study.toml"
@@ -18,6 +31,119 @@ SCRIPT = ROOT / "scripts" / "run_physical_recovery_study.py"
 SPEC = importlib.util.spec_from_file_location("physical_recovery_study", SCRIPT)
 study_module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(study_module)
+
+
+@pytest.fixture
+def independent_torque_model():
+    noise = TorqueNoiseConfig(
+        covariance=(
+            ("Q_c / (1 + ratio)**2", "0"),
+            ("0", "Q_xitot - Q_c / (1 + ratio)**2"),
+        )
+    )
+    symbols = {
+        name: sympy.Symbol(name, real=True) for name in ("Q_c", "Q_xitot", "ratio")
+    }
+    return TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance(symbols)
+    )
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_derived_noise_diagnostics_preserve_physical_partition(
+    vectorized, independent_torque_model
+):
+    ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
+    total = 1.0e-24
+    truth = {
+        "ratio": ratio,
+        "Q_xitot": np.full(3, total) if vectorized else total,
+        "Q_c": total * 0.4 * (1.0 + ratio) ** 2,
+        "delta_lag_0": 2.0e-6,
+        "delta_omgc_dot": -3.0e-12,
+    }
+    derived = study_module._derived_parameters(
+        independent_torque_model, truth, baseline_s=10.0
+    )
+
+    assert set(derived) == {"kappa1", "kappa2", "A_lag", "A_dot"}
+    np.testing.assert_allclose(
+        derived["kappa1"],
+        [-0.5, -0.2, 1.0] if vectorized else -0.5,
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    np.testing.assert_allclose(
+        derived["kappa2"],
+        [0.625, 1.0, 7.0] if vectorized else 0.625,
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    np.testing.assert_allclose(
+        derived["A_lag"],
+        ratio / (1.0 + ratio) * 2.0e-6,
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    assert derived["A_dot"] == pytest.approx(-1.5e-10, rel=1.0e-14, abs=0.0)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_derived_zero_noise_omits_undefined_noise_diagnostics(
+    vectorized, independent_torque_model
+):
+    zero = np.zeros(3) if vectorized else 0.0
+    truth = {
+        "ratio": np.full(3, 0.25) if vectorized else 0.25,
+        "Q_xitot": zero,
+        "Q_c": zero,
+        "delta_lag_0": 2.0e-6,
+    }
+    with np.errstate(divide="raise", invalid="raise"):
+        derived = study_module._derived_parameters(
+            independent_torque_model, truth, baseline_s=10.0
+        )
+    assert set(derived) == {"A_lag"}
+    np.testing.assert_allclose(derived["A_lag"], 4.0e-7, rtol=1.0e-14, atol=0.0)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+@pytest.mark.parametrize("cross", [-0.5, 0.5])
+def test_correlated_noise_diagnostics_reconstruct_phase_response(vectorized, cross):
+    covariance = np.array([[0.4, cross], [cross, 0.9]])
+    noise = TorqueNoiseConfig(
+        covariance=tuple(tuple(str(value) for value in row) for row in covariance)
+    )
+    model = TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance({})
+    )
+    ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
+    derived = study_module._derived_parameters(model, {"ratio": ratio}, baseline_s=10.0)
+
+    # Recover g(a).T C_xi g(b), including correlated torque noise.
+    a, b, tau = 3.0, 7.0, 10.0
+    fa, fb = tau * -np.expm1(-np.array([a, b]) / tau)
+    ga = np.stack(np.broadcast_arrays(a + ratio * fa, a - fa), axis=-1)
+    gb = np.stack(np.broadcast_arrays(b + ratio * fb, b - fb), axis=-1)
+    expected = np.einsum("...i,ij,...j->...", ga, covariance, gb)
+    actual = covariance.sum() * (
+        a * b + derived["kappa1"] * (a * fb + b * fa) + derived["kappa2"] * fa * fb
+    )
+    np.testing.assert_allclose(actual, expected, rtol=1e-13)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_pure_exchange_noise_omits_undefined_normalized_diagnostics(vectorized):
+    noise = TorqueNoiseConfig(covariance=(("1", "-1"), ("-1", "1")))
+    model = TwoComponentTimingModel(
+        np.array([0.0, 10.0]), torque_noise_covariance=noise.compile_covariance({})
+    )
+    ratio = np.array([0.25, 1.0, 4.0]) if vectorized else 0.25
+    with np.errstate(divide="raise", invalid="raise"):
+        derived = study_module._derived_parameters(
+            model, {"ratio": ratio}, baseline_s=10.0
+        )
+    assert derived == {}
 
 
 def _factored_dataset_specification():
@@ -32,6 +158,130 @@ def _factored_dataset_specification():
         "reference_omega_rad_s": 100.0,
         "sky_position_icrs": [1.0, 0.0, 0.0],
     }
+
+
+@pytest.mark.parametrize(
+    "crust_name, total_name",
+    [("Q_c", "Q_xitot"), ("crust_power", "total_power")],
+    ids=("legacy_names", "custom_names"),
+)
+@pytest.mark.parametrize(
+    "crust, total, total_kind, expected_error",
+    [
+        (16.0e-24, 3.0e-24, "log_uniform", "positive-semidefinite"),
+        (16.0e-24, 4.0e-24, "log_uniform", None),
+        (16.0e-24, 6.0e-24, "log_uniform", None),
+        (2.0e-24, 1.0e-24, "log_uniform", "strictly inside"),
+        (2.0e-24, 2.0e-24, "log_uniform", None),
+        (2.0e-24, 8.0e-24, "log_uniform", "strictly inside"),
+        (0.0, 0.0, "fixed", None),
+        (16.0e-24, 3.0e-24, "fixed", "positive-semidefinite"),
+    ],
+    ids=(
+        "negative-superfluid",
+        "physical-boundary",
+        "physical-interior",
+        "configured-boundary",
+        "configured-interior",
+        "upper-boundary",
+        "fixed-zero-covariance",
+        "fixed-invalid-covariance",
+    ),
+)
+def test_injected_truth_uses_base_bounds_and_covariance_support(
+    crust_name, total_name, crust, total, total_kind, expected_error, tmp_path
+):
+    total_specification = (
+        {"kind": "fixed", "value": total}
+        if total_kind == "fixed"
+        else {"kind": "log_uniform", "low": 1.0e-24, "high": 8.0e-24}
+    )
+    config = RunConfig.model_validate(
+        {
+            "schema_version": 3,
+            "measurement": {
+                "selection_flag": "be",
+                "ecorr_selection": [{"kind": "all_values", "flag": "be"}],
+                "equad_convention": "t2equad",
+                "parameters": {
+                    "*_efac": {"kind": "fixed", "value": 1.0},
+                    "*_log10_t2equad": {"kind": "fixed", "value": -8.0},
+                    "*_log10_ecorr": {"kind": "fixed", "value": -8.0},
+                },
+            },
+            "physical": {
+                "kind": "two_component",
+                "state_coordinates": "phic_omgc_xsdlag",
+                "phase_spin_spindown": "improper_flat_marginalized",
+                "initial_delta_lag": "stationary_marginalized",
+                "torque_noise": {
+                    "covariance": [
+                        [f"{crust_name} / (1 + ratio)**2", "0"],
+                        ["0", f"{total_name} - {crust_name} / (1 + ratio)**2"],
+                    ],
+                },
+            },
+            "linear_components": {
+                "n_dm_fourier_modes": 0,
+                "n_chromatic_fourier_modes": 0,
+                "n_achromatic_robustness_fourier_modes": 0,
+            },
+            "parameters": {
+                "tau": {"kind": "fixed", "value": 10.0},
+                "ratio": {"kind": "fixed", "value": 1.0},
+                crust_name: {"kind": "fixed", "value": crust},
+                total_name: total_specification,
+            },
+            "sampler": {
+                "backend": "nuts",
+                "seed": 0,
+                "num_warmup": 0,
+                "num_samples_per_chain": 1,
+                "num_chains": 1,
+                "chain_method": "sequential",
+                "target_accept": 0.9,
+                "checkpoint_every": 1,
+            },
+            "output": {"directory": "unused"},
+        }
+    )
+    spin = study_module._synthetic_pulsar(_factored_dataset_specification())
+    runtime = study_module.assemble_runtime(config, spin)
+    truth = {**runtime.registry.fixed_values, total_name: total}
+    if expected_error is None:
+        study_module._validate_truth(runtime, truth, owner="test injection")
+        path = tmp_path / "fit.toml"
+        path.write_text(resolved_config_toml(config))
+        _, prepared = study_module._prepare_fit_case(
+            {"name": "test", "fit_config": path, "correlation_pairs": []}, spin, truth
+        )
+        if total_kind != "fixed":
+            samples = np.linspace(total, 7.9e-24, 40).reshape(2, 20)
+            idata = az.from_dict(
+                posterior={total_name: samples},
+                sample_stats={
+                    "lp": np.zeros_like(samples),
+                    "diverging": np.zeros_like(samples, dtype=bool),
+                },
+            )
+            summary = study_module.summarize_recovery(
+                idata,
+                prepared,
+                truth,
+                hdi_probability=0.94,
+                correlation_pairs=[(total_name, "kappa1")],
+            )
+            recovered = summary["truth_and_recovery"]
+            assert recovered[total_name]["truth"] == total
+            assert recovered[total_name]["prior_width_contraction"] is not None
+            assert recovered["kappa1"]["truth"] == pytest.approx(crust / (2 * total) - 1)
+            assert recovered["kappa2"]["truth"] == pytest.approx(1.0)
+    else:
+        with pytest.raises(ValueError, match=expected_error) as error:
+            study_module._validate_truth(runtime, truth, owner="test injection")
+        if expected_error == "strictly inside":
+            assert total_name in str(error.value)
+            assert "(1e-24, 8e-24)" in str(error.value)
 
 
 def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
@@ -51,8 +301,53 @@ def test_synthetic_dataset_expands_epoch_channel_geometry_epoch_major():
     np.testing.assert_array_equal(spin_pulsar.pulsar.flags["be"], ["A"] * 6)
 
 
-def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_path):
-    study = study_module.load_study(J0740_MANIFEST)
+@pytest.mark.parametrize(
+    "input_kind,timing_engine,allow_reduced_precision",
+    [
+        ("partim", "pint", False),
+        ("partim", "pint", True),
+        ("partim", "tempo2", False),
+        ("feather", None, False),
+    ],
+)
+def test_j0740_study_loads_geometry_and_declares_all_nuisance(
+    monkeypatch, tmp_path, input_kind, timing_engine, allow_reduced_precision
+):
+    declaration = tomllib.loads(J0740_MANIFEST.read_text())
+    if input_kind == "partim":
+        input_files = {"parfile": "source.par", "timfile": "source.tim"}
+        declaration["dataset"] = {
+            "kind": input_kind,
+            "timing_engine": timing_engine,
+            "feather_path": "prepared/source.feather",
+            **input_files,
+        }
+    else:
+        input_files = {"path": "source.feather"}
+        declaration["dataset"] = {"kind": input_kind, **input_files}
+    expected_hashes = {}
+    for name, filename in input_files.items():
+        contents = f"fixture {filename}".encode()
+        (tmp_path / filename).write_bytes(contents)
+        expected_hashes[name] = hashlib.sha256(contents).hexdigest()
+    declaration["injection"]["config"] = str(
+        J0740_MANIFEST.parent / declaration["injection"]["config"]
+    )
+    for case in declaration["cases"]:
+        case["fit_config"] = str(J0740_MANIFEST.parent / case["fit_config"])
+    manifest = tmp_path / "study.toml"
+    manifest.write_text(tomlkit.dumps(declaration))
+    study = study_module.load_study(manifest)
+    dataset = study["dataset"]
+    if input_kind == "partim":
+        assert isinstance(dataset, PartimInputConfig)
+        assert dataset.timing_engine == timing_engine
+        assert dataset.parfile == tmp_path / "source.par"
+        assert dataset.timfile == tmp_path / "source.tim"
+        assert dataset.feather_path == tmp_path / "prepared/source.feather"
+    else:
+        assert isinstance(dataset, FeatherConfig)
+        assert dataset.path == tmp_path / "source.feather"
     old_study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
     source = study_module._synthetic_pulsar(old_study["dataset"])
     source.pulsar.name = "J0740+6620"
@@ -60,11 +355,13 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     source.pulsar.flags = {
         "f": np.where(
             np.arange(source.n_rows) < source.n_rows // 2,
-            "Rcvr1_2_GUPPI", "Rcvr_800_GUPPI",
+            "Rcvr1_2_GUPPI",
+            "Rcvr_800_GUPPI",
         )
     }
     labels = tuple(
-        name for name in study["injection"]["flat_coefficients"]
+        name
+        for name in study["injection"]["flat_coefficients"]
         if not name.startswith("delta_")
     )
     source.pulsar.fitpars = labels
@@ -72,12 +369,13 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     source.timing_design_units = ("native",) * len(labels)
     calls = []
 
-    def load(parfile, timfile, *, allow_reduced_precision):
-        calls.append((parfile, timfile, allow_reduced_precision))
+    def load(input_config):
+        calls.append(input_config)
         return source
 
-    monkeypatch.setattr(study_module, "load_spin_pulsar_from_pint", load)
+    monkeypatch.setattr(study_module, "load_spin_pulsar", load)
     prepared = study_module._load_study_pulsar(study["dataset"])
+    assert calls[-1] is dataset
     np.testing.assert_array_equal(source.pulsar.residuals, 42.0)
     np.testing.assert_array_equal(prepared.pulsar.residuals, 0.0)
     for name in ("toas", "freqs", "toaerrs", "Mmat"):
@@ -87,22 +385,43 @@ def test_j0740_study_loads_geometry_and_declares_all_nuisance(monkeypatch, tmp_p
     np.testing.assert_array_equal(prepared.state_time_s, source.state_time_s)
     np.testing.assert_array_equal(prepared.pulsar.flags["f"], source.pulsar.flags["f"])
     result = study_module.run_study(
-        J0740_MANIFEST, output_directory=tmp_path / "new-study", dry_run=True
+        manifest,
+        output_directory=tmp_path / "new-study",
+        dry_run=True,
+        allow_reduced_precision=allow_reduced_precision,
     )
-    assert calls[-1][2] is False
+    if input_kind == "partim":
+        assert calls[-1].allow_reduced_precision is allow_reduced_precision
+        assert result["dataset"]["allow_reduced_precision"] is allow_reduced_precision
+    assert result["dataset"]["kind"] == input_kind
+    assert result["input_sha256"] == expected_hashes
+    assert json.loads(json.dumps(result)) == result
     assert [len(case["sampled_names"]) for case in result["cases"]] == [4, 10, 12]
     assert result["timing_design_labels"] == list(labels)
     assert len(result["injection"]["flat_coefficients"]) == 20
     assert not (tmp_path / "new-study").exists()
 
 
+@pytest.mark.parametrize("input_kind", ["partim", "feather"])
+def test_study_rejects_an_unapplied_input_time_cut(tmp_path, input_kind):
+    declaration = tomllib.loads(J0740_MANIFEST.read_text())
+    if input_kind == "feather":
+        declaration["dataset"] = {"kind": "feather", "path": "source.feather"}
+    declaration["dataset"]["ignore_first_days"] = 1.0
+    manifest = tmp_path / "study.toml"
+    manifest.write_text(tomlkit.dumps(declaration))
+
+    with pytest.raises(ValueError, match="dataset.ignore_first_days must be 0"):
+        study_module.load_study(manifest)
+
+
 @pytest.fixture(params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
 def marginalized_injection(request):
     study = study_module.load_study(FULL_IN_MEMORY_MANIFEST)
     spin = study_module._synthetic_pulsar(study["dataset"])
-    spin.pulsar.Mmat = np.sin(
-        2.0 * np.pi * spin.state_time_s / spin.state_time_s[-1]
-    )[:, None]
+    spin.pulsar.Mmat = np.sin(2.0 * np.pi * spin.state_time_s / spin.state_time_s[-1])[
+        :, None
+    ]
     spin.pulsar.fitpars = ("PX",)
     spin.timing_design_units = ("s / mas",)
     config = study_module.load_run_config(study["injection"]["config"])
@@ -118,7 +437,9 @@ def marginalized_injection(request):
                     "state_coordinates": request.param,
                 }
             ),
-            "parameters": {k: v for k, v in config.parameters.items() if k not in omitted},
+            "parameters": {
+                k: v for k, v in config.parameters.items() if k not in omitted
+            },
         }
     )
     truth = {k: v for k, v in study["injection"]["truth"].items() if k not in omitted}
@@ -174,12 +495,22 @@ def test_marginalized_recovery_omits_integrated_quantities(marginalized_injectio
         },
     )
     summary = study_module.summarize_recovery(
-        idata, runtime, truth, hdi_probability=0.94,
-        correlation_pairs=[["ratio", "p_xic"]],
+        idata,
+        runtime,
+        truth,
+        hdi_probability=0.94,
+        correlation_pairs=[["ratio", "Q_c"]],
     )
     assert set(summary["truth_and_recovery"]) == {
-        "tau", "ratio", "Q_xitot", "p_xic", "kappa1", "kappa2"
+        "tau",
+        "ratio",
+        "Q_xitot",
+        "Q_c",
+        "kappa1",
+        "kappa2",
     }
+    assert summary["truth_and_recovery"]["Q_xitot"]["prior_width_contraction"] is not None
+    assert summary["truth_and_recovery"]["Q_c"]["prior_width_contraction"] is not None
 
 
 def test_marginalized_injection_saves_declared_flat_coefficients(
@@ -187,8 +518,13 @@ def test_marginalized_injection_saves_declared_flat_coefficients(
 ):
     runtime, truth, flat, simulation = marginalized_injection
     saved = study_module._save_injection_artifacts(
-        tmp_path, runtime, truth, simulation, simulation_seed=314,
-        flat_coefficients=flat, dense_validation_blocks=16,
+        tmp_path,
+        runtime,
+        truth,
+        simulation,
+        simulation_seed=314,
+        flat_coefficients=flat,
+        dense_validation_blocks=16,
     )
     summary = json.loads((tmp_path / saved["injection_summary"]).read_text())
     assert summary["flat_coefficients"] == flat
@@ -327,11 +663,11 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
             1.0e-30,
             1.0e-25,
         )
-        partition = fit_config.parameters["p_xic"]
-        assert (partition.kind, partition.low, partition.high) == (
-            "uniform",
-            0.0,
-            1.0,
+        crust_diffusion = fit_config.parameters["Q_c"]
+        assert (crust_diffusion.kind, crust_diffusion.low, crust_diffusion.high) == (
+            "log_uniform",
+            1.0e-30,
+            1.0e-25,
         )
         assert fit_config.sampler.num_warmup == 1000
         assert fit_config.sampler.num_samples_per_chain == 2000
@@ -340,7 +676,15 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     truth_runtime = study_module._fixed_truth_runtime(injection_runtime, truth)
     assert truth_runtime.registry.sampled_names == ()
     assert truth_runtime.registry.fixed_values == truth
-    assert truth["Q_xitot"] == pytest.approx(1.0e-28)
+    assert truth["Q_xitot"] == pytest.approx(1.0e-27, rel=1.0e-14, abs=0.0)
+    # Preserve the injected torque split while changing its public coordinates.
+    crust_torque = truth["Q_c"] / (1.0 + truth["ratio"]) ** 2
+    np.testing.assert_allclose(
+        [crust_torque, truth["Q_xitot"] - crust_torque],
+        [2.0e-28, 8.0e-28],
+        rtol=1.0e-14,
+        atol=0.0,
+    )
     kf_inputs, _ = injection_runtime.hybrid_model.prepare(truth)
     assert np.max(np.abs(np.asarray(kf_inputs.Q))) > 0.0
     blocks = injection_runtime.hybrid_model.measurement_model.row_indices_by_block
@@ -353,11 +697,11 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     assert np.linalg.matrix_rank(dm_design) == 60
     np.testing.assert_allclose(
         np.asarray(kf_inputs.R)[:, 0, 1],
-        10.0 ** (2.0 * truth["J1234+5678_A_log10_ecorr"]),
+        10.0 ** (2.0 * truth["J1234+5678_be_A_log10_ecorr"]),
     )
 
     sampled = {case["name"]: set(case["sampled_names"]) for case in result["cases"]}
-    physical_covariance_names = {"ratio", "Q_xitot", "p_xic"}
+    physical_covariance_names = {"ratio", "Q_xitot", "Q_c"}
     assert all(
         physical_covariance_names <= sampled_names for sampled_names in sampled.values()
     )
@@ -369,7 +713,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     assert sampled["measurement_free"] - sampled["physical_fixed_nuisance"] == {
         "J1234+5678_A_efac",
         "J1234+5678_A_log10_t2equad",
-        "J1234+5678_A_log10_ecorr",
+        "J1234+5678_be_A_log10_ecorr",
     }
     assert sampled["measurement_dm_free"] - sampled["measurement_free"] == {
         "J1234+5678_dmGP_gamma",
@@ -380,7 +724,7 @@ def test_full_in_memory_study_has_the_declared_pta_geometry_and_ladder(
     core_correlations = {
         ("ratio", "delta_lag_0"),
         ("tau", "Q_xitot"),
-        ("ratio", "p_xic"),
+        ("ratio", "Q_c"),
         ("Q_xitot", "kappa1"),
         ("Q_xitot", "kappa2"),
     }
@@ -414,15 +758,15 @@ def injection_artifact_case(tmp_path, request):
                     update={"state_coordinates": request.param}
                 ),
                 "parameters": {
-                    name: spec for name, spec in config.parameters.items() if name != "lag"
+                    name: spec
+                    for name, spec in config.parameters.items()
+                    if name != "lag"
                 },
             }
         )
         truth = {name: value for name, value in truth.items() if name != "lag"}
         truth_runtime = study_module.assemble_runtime(config, spin_pulsar)
-    simulation = truth_runtime.hybrid_model.simulate_hybrid_residuals(
-        truth, seed=314
-    )
+    simulation = truth_runtime.hybrid_model.simulate_hybrid_residuals(truth, seed=314)
     injected_pulsar = copy(spin_pulsar.pulsar)
     injected_pulsar.residuals = simulation.residual_s
     injected_runtime = study_module.assemble_runtime(

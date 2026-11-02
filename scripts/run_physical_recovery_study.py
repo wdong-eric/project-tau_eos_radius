@@ -16,20 +16,33 @@ import matplotlib
 matplotlib.use("Agg")
 
 import arviz as az
+import jax
 import numpy as np
+from pydantic import TypeAdapter
 from scipy.stats import spearmanr
 
-from psrspin.config import PintInputConfig, load_run_config
+from psrspin.config import (
+    FeatherConfig,
+    InputConfig,
+    PartimInputConfig,
+    load_run_config,
+)
 from psrspin.inference import summarize_nuts_diagnostics
 from psrspin.inference.plots import PHYSICAL_LATEX_LABELS, make_cornerplot
 from psrspin.io import atomic_destination
-from psrspin.observations import SpinPulsar, load_spin_pulsar_from_pint
+from psrspin.observations import SpinPulsar
 from psrspin.parameters import FixedParameterSpec
 from psrspin.reference import (
     dense_hybrid_loglike,
     make_two_component_fqb_van_loan,
 )
-from psrspin.runtime import RuntimeComponents, assemble_runtime, run_configured_runtime
+from psrspin.runtime import (
+    RuntimeComponents,
+    assemble_runtime,
+    load_spin_pulsar,
+    run_configured_runtime,
+)
+from psrspin.statespace import TwoComponentTimingModel
 
 _MAX_STUDY_SEED = 2**63 - 2
 _INJECTION_ARTIFACT_SCHEMA_VERSION = 2
@@ -233,15 +246,29 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
         "cases": cases,
     }
     dataset = resolved["dataset"]
-    if dataset.get("kind", "synthetic") == "pint":
-        source_config = PintInputConfig.model_validate(
-            {name: value for name, value in dataset.items() if name != "kind"}
-        )
-        dataset.update(source_config.model_dump(mode="json"))
-        for name in ("parfile", "timfile"):
-            dataset[name] = str(_resolved(dataset[name], base))
-    elif dataset.get("kind", "synthetic") != "synthetic":
-        raise ValueError("dataset.kind must be synthetic or pint")
+    if dataset.get("kind", "synthetic") != "synthetic":
+        source_config = TypeAdapter(InputConfig).validate_python(dataset)
+        if source_config.ignore_first_days != 0.0:
+            raise ValueError(
+                "recovery studies use the full observing geometry; "
+                "dataset.ignore_first_days must be 0"
+            )
+        match source_config:
+            case PartimInputConfig():
+                source_config = source_config.model_copy(
+                    update={
+                        "parfile": _resolved(source_config.parfile, base),
+                        "timfile": _resolved(source_config.timfile, base),
+                        "feather_path": _resolved(source_config.feather_path, base),
+                    }
+                )
+            case FeatherConfig():
+                source_config = source_config.model_copy(
+                    update={"path": _resolved(source_config.path, base)}
+                )
+            case _:
+                assert_never(source_config)
+        resolved["dataset"] = source_config
     dense_validation_blocks = study.get("dense_validation_blocks")
     if dense_validation_blocks is not None:
         if type(dense_validation_blocks) is not int or dense_validation_blocks < 2:
@@ -264,15 +291,15 @@ def load_study(path: str | Path, *, output_directory=None) -> dict:
     return resolved
 
 
-def _load_study_pulsar(dataset: dict) -> SpinPulsar:
-    if dataset.get("kind", "synthetic") == "synthetic":
-        return _synthetic_pulsar(dataset)
-    spin_pulsar = load_spin_pulsar_from_pint(
-        dataset["parfile"],
-        dataset["timfile"],
-        allow_reduced_precision=dataset["allow_reduced_precision"],
-    )
-    # PINT supplies geometry and derivatives only. The real residuals are not
+def _load_study_pulsar(dataset: dict | InputConfig) -> SpinPulsar:
+    match dataset:
+        case dict():
+            return _synthetic_pulsar(dataset)
+        case PartimInputConfig() | FeatherConfig():
+            spin_pulsar = load_spin_pulsar(dataset)
+        case _:
+            assert_never(dataset)
+    # The source supplies geometry and derivatives only. Real residuals are not
     # part of the injection, and the declared injection gauge needs no centering.
     pulsar = copy(spin_pulsar.pulsar)
     pulsar.residuals = np.zeros(spin_pulsar.n_rows)
@@ -298,13 +325,22 @@ def _validate_truth(runtime, truth: dict, *, owner: str) -> None:
                 f"{owner} truth for fixed parameter "
                 f"{entry.name!r} must equal {specification.value}"
             )
-        if specification.low < value < specification.high:
+        low = specification.low
+        if low < value < specification.high:
             continue
         raise ValueError(
             f"{owner} injected truth for sampled parameter "
             f"{entry.name!r} must lie strictly inside "
-            f"({specification.low}, {specification.high})"
+            f"({low}, {specification.high})"
         )
+
+    if runtime.config.physical.kind == "two_component":
+        physical_model = runtime.hybrid_model.physical_model
+        if not physical_model.torque_covariance_is_valid(truth):
+            raise ValueError(
+                f"{owner} injected truth must give a finite, "
+                "positive-semidefinite torque covariance"
+            )
 
 
 def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
@@ -322,7 +358,11 @@ def _prepare_fit_case(case: dict, spin_pulsar: SpinPulsar, truth: dict):
     fit_runtime = assemble_runtime(fit_config, spin_pulsar)
     _validate_truth(fit_runtime, truth, owner=f"case {case['name']!r}")
     available_correlations = set(fit_runtime.registry.sampled_names).union(
-        _derived_parameters(truth, float(spin_pulsar.state_time_s[-1]))
+        _derived_parameters(
+            fit_runtime.hybrid_model.physical_model,
+            truth,
+            float(spin_pulsar.state_time_s[-1]),
+        )
     )
     for pair in case["correlation_pairs"]:
         if (
@@ -480,6 +520,10 @@ def _injection_preflight(
             reference_lag = 0.0
         else:
             assert_never(coordinates)
+        physical_model = validation_model.physical_model
+        C_xi = physical_model.eval_torque_cov(
+            *(truth[name] for name in physical_model.torque_noise_param_names)
+        )
         reference_F, reference_Q, reference_B = make_two_component_fqb_van_loan(
             np.diff(
                 np.asarray(
@@ -495,8 +539,7 @@ def _injection_preflight(
                 else truth["delta_omgc_dot"]
             ),
             ratio=truth["ratio"],
-            Q_xitot=truth["Q_xitot"],
-            p_xic=truth["p_xic"],
+            C_xi=C_xi,
         )
         if coordinates == "phic_omgc_xsdlag":
             x_s = truth["ratio"] / (1.0 + truth["ratio"])
@@ -793,7 +836,9 @@ def _merge_study_summary(previous: dict, current: dict) -> dict:
     return merged
 
 
-def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.ndarray]:
+def _draws_with_derived(
+    idata, physical_model: TwoComponentTimingModel, truth: dict, baseline_s: float
+) -> dict[str, np.ndarray]:
     draws = {
         name: np.asarray(values, dtype=np.float64).reshape(-1)
         for name, values in idata.posterior.data_vars.items()
@@ -804,18 +849,42 @@ def _draws_with_derived(idata, truth: dict, baseline_s: float) -> dict[str, np.n
         name: draws[name] if name in draws else np.full(n_draws, value)
         for name, value in truth.items()
     }
-    draws.update(_derived_parameters(values, baseline_s))
+    draws.update(_derived_parameters(physical_model, values, baseline_s))
     return draws
 
 
-def _derived_parameters(truth: dict, baseline_s: float) -> dict:
-    """Evaluate covariance combinations and any explicit mean amplitudes."""
+def _derived_parameters(
+    physical_model: TwoComponentTimingModel, truth: dict, baseline_s: float
+) -> dict:
+    """Evaluate phase-response diagnostics from the configured torque covariance.
+
+    With s = xi_c + xi_s and b = ratio * xi_c - xi_s, the phase impulse is
+    s*t + b*tau*(1-exp(-t/tau)). Thus kappa1 = Cov(s,b)/Var(s) and
+    kappa2 = Var(b)/Var(s), including correlated torques. Omit these normalized
+    quantities when total-torque variance is zero, including pure exchange
+    noise. ``truth`` holds either scalar values or aligned posterior vectors.
+    """
+
+    def covariance(parameters):
+        return physical_model.eval_torque_cov(
+            *(parameters[name] for name in physical_model.torque_noise_param_names)
+        )
+
     ratio = truth["ratio"]
-    p_xic = truth["p_xic"]
-    derived = {
-        "kappa1": p_xic * (1.0 + ratio) - 1.0,
-        "kappa2": p_xic * ratio**2 + (1.0 - p_xic),
-    }
+    if np.ndim(ratio):
+        axes = {name: 0 if np.ndim(value) else None for name, value in truth.items()}
+        C_xi = np.asarray(jax.vmap(covariance, in_axes=(axes,))(truth))
+    else:
+        C_xi = np.asarray(covariance(truth))
+    crust, cross, superfluid = C_xi[..., 0, 0], C_xi[..., 0, 1], C_xi[..., 1, 1]
+    total = crust + 2.0 * cross + superfluid
+    derived = {}
+
+    if np.all(total > 0.0):
+        derived.update(
+            kappa1=(ratio * crust + (ratio - 1.0) * cross - superfluid) / total,
+            kappa2=(ratio**2 * crust - 2.0 * ratio * cross + superfluid) / total,
+        )
     if "delta_lag_0" in truth:
         derived["A_lag"] = ratio / (1.0 + ratio) * truth["delta_lag_0"]
     if "delta_omgc_dot" in truth:
@@ -831,9 +900,14 @@ def summarize_recovery(
     hdi_probability: float,
     correlation_pairs,
 ) -> dict:
+    """Summarize recovery; width contraction uses the declared base-prior interval.
+
+    Covariance conditioning can change the marginal prior within that interval.
+    """
     baseline_s = float(runtime.spin_pulsar.state_time_s[-1])
-    draws = _draws_with_derived(idata, truth, baseline_s)
-    derived_truth = _derived_parameters(truth, baseline_s)
+    physical_model = runtime.hybrid_model.physical_model
+    draws = _draws_with_derived(idata, physical_model, truth, baseline_s)
+    derived_truth = _derived_parameters(physical_model, truth, baseline_s)
     truth_values = {**truth, **derived_truth}
     specifications = {
         entry.name: entry.specification for entry in runtime.registry.entries
@@ -935,11 +1009,16 @@ def run_study(
     if dry_run and simulate_only:
         raise ValueError("dry_run and simulate_only are mutually exclusive")
     study = load_study(manifest, output_directory=output_directory)
+    dataset: dict | InputConfig = study["dataset"]
     if allow_reduced_precision:
-        if study["dataset"].get("kind") != "pint":
-            raise ValueError("allow_reduced_precision applies only to PINT datasets")
-        study["dataset"]["allow_reduced_precision"] = True
-    spin_pulsar = _load_study_pulsar(study["dataset"])
+        if isinstance(dataset, PartimInputConfig) and dataset.timing_engine == "pint":
+            dataset = dataset.model_copy(update={"allow_reduced_precision": True})
+        else:
+            raise ValueError(
+                "allow_reduced_precision applies only to partim datasets "
+                "with timing_engine='pint'"
+            )
+    spin_pulsar = _load_study_pulsar(dataset)
     selected = set(selected_cases)
     case_names = {case["name"] for case in study["cases"]}
     unknown = selected - case_names
@@ -954,15 +1033,25 @@ def run_study(
         "source": str(study["source"]),
         "output_directory": str(study["output_directory"]),
         "hdi_probability": study["hdi_probability"],
-        "dataset": study["dataset"],
+        "dataset": (
+            dataset if isinstance(dataset, dict) else dataset.model_dump(mode="json")
+        ),
         "n_rows": spin_pulsar.n_rows,
         "baseline_s": float(spin_pulsar.state_time_s[-1]),
         "cases": [],
     }
-    if study["dataset"].get("kind") == "pint":
+    match dataset:
+        case dict():
+            input_paths = {}
+        case PartimInputConfig():
+            input_paths = {"parfile": dataset.parfile, "timfile": dataset.timfile}
+        case FeatherConfig():
+            input_paths = {"path": dataset.path}
+        case _:
+            assert_never(dataset)
+    if input_paths:
         resolved["input_sha256"] = {
-            name: _sha256_file(Path(study["dataset"][name]))
-            for name in ("parfile", "timfile")
+            name: _sha256_file(path) for name, path in input_paths.items()
         }
         resolved["timing_design_labels"] = list(spin_pulsar.pulsar.fitpars)
         resolved["timing_design_units"] = list(spin_pulsar.timing_design_units)
@@ -1190,7 +1279,11 @@ def main() -> None:
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--no-progress", action="store_true")
     execution = parser.add_mutually_exclusive_group()
-    execution.add_argument("--dry-run", action="store_true")
+    execution.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Prepare and validate without sampling; partim inputs still export Feather.",
+    )
     execution.add_argument("--simulate-only", action="store_true")
     parser.add_argument(
         "--allow-reduced-precision",

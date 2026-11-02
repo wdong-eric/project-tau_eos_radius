@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from psrspin.config import MeasurementConfig
+from psrspin.observations.data import SpinPulsar
 from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementAdapter,
     DiscoveryMeasurementEvaluation,
@@ -27,40 +28,11 @@ PADDED_VARIANCE_S2 = 1.0
 
 
 def _union_rows(parent: np.ndarray, rows: np.ndarray) -> None:
-    r"""Merge the selected rows into one union-find component.
+    """Merge the selected row components in ``parent`` in place.
 
-    Notes
-    -----
-    This helper contributes to physical blocks formed from the connected
-    components of two potentially overlapping relations:
-
-    - global Discovery epochs, constructed using all backends; and
-    - backend-specific ECORR supports.
-
-    For example, consider
-
-    .. code-block:: text
-
-        translated TOAs:  [2.0, 2.2, 3.1] s
-        backends:         [B, A, A]
-
-        global epochs:    G = {0, 1}, {2}
-        ECORR supports:   E = {0}, {1, 2}
-
-        physical blocks:  connected components of G union E = {0, 1, 2}
-
-    The resulting block later permits ``TimingMeasurementBlockLayout.evaluate``
-    to assemble
-
-    .. code-block:: text
-
-        R_i = [[n_0 + J_B^2, 0,           0             ],
-               [0,           n_1 + J_A^2, J_A^2         ],
-               [0,           J_A^2,       n_2 + J_A^2   ]]
-
-    Here ``n_j`` is row ``j``'s diagonal measurement variance and ``J_A`` or
-    ``J_B`` is its backend's ECORR amplitude. The covariance is downstream
-    context: ``_union_rows`` itself only mutates the union-find parent array.
+    See :func:`build_timing_measurement_block_layout` for measurement-block
+    semantics and :meth:`TimingMeasurementBlockLayout.evaluate` for covariance
+    assembly.
 
     Examples
     --------
@@ -148,10 +120,10 @@ class TimingMeasurementBlockLayout:
     _padded_phase_response_s_rad: np.ndarray = field(
         init=False, repr=False, compare=False
     )
-    _padded_ecorr_coefficient_index: np.ndarray = field(
+    _ecorr_covariance_flat_index: np.ndarray = field(
         init=False, repr=False, compare=False
     )
-    _padded_ecorr_support_mask: np.ndarray = field(
+    _ecorr_covariance_coefficient_index: np.ndarray = field(
         init=False, repr=False, compare=False
     )
     _obs_dim_by_epoch: np.ndarray = field(init=False, repr=False, compare=False)
@@ -175,20 +147,20 @@ class TimingMeasurementBlockLayout:
         The repeated position 0 is only a safe gather index. The cached
         residual and phase-response arrays remain zero in padded slots because
         only their realized prefixes are filled. The false mask later zeros
-        arbitrary gathered response columns, excludes padded ECORR pairs, and
-        lets ``evaluate`` assign ``PADDED_VARIANCE_S2`` to padded covariance
-        diagonals. The corresponding packed physical quantities are
+        arbitrary gathered response columns and lets ``evaluate`` assign
+        ``PADDED_VARIANCE_S2`` to padded covariance diagonals. See
+        :meth:`evaluate` for the resulting physical arrays.
 
-        .. code-block:: text
+        For each ECORR support, cache the flattened covariance destinations
+        and the coefficient index supplying their variance. These destinations
+        contain only realized row pairs, so padding receives no ECORR updates.
+        Repeated destinations accumulate contributions from overlapping
+        supports during ``evaluate``.
 
-            residual       = [[r_0,                 r_2],
-                              [r_1,                   0]]
-            phase response = [[-1 / omega_ref, -1 / omega_ref],
-                              [-1 / omega_ref,              0]]
-
-        Equal ECORR coefficient indices identify realized row pairs receiving
-        the same ECORR covariance contribution; padded pairs are excluded by
-        the mask.
+        For example, at width two, support ``[0, 1]`` in block 0 contributes to
+        flattened destinations ``[0, 1, 2, 3]``. Another support ``[1]`` in that
+        block contributes again to destination 3, so ``R[0, 1, 1]`` receives
+        both variances in addition to its diagonal measurement variance.
         """
         obs_dim = np.asarray(
             [rows.size for rows in self.row_indices_by_block], dtype=np.int32
@@ -200,7 +172,8 @@ class TimingMeasurementBlockLayout:
         padded_mask = np.zeros_like(padded_index, dtype=bool)
         padded_residual = np.zeros_like(padded_index, dtype=np.float64)
         padded_phase_response = np.zeros_like(padded_index, dtype=np.float64)
-        padded_coefficient_index = np.zeros_like(padded_index, dtype=np.int64)
+        covariance_flat_indices: list[int] = []
+        covariance_coeff_indices: list[int] = []
         # fill entries
         for block, rows in enumerate(self.row_indices_by_block):
             padded_index[block, : rows.size] = rows
@@ -211,20 +184,26 @@ class TimingMeasurementBlockLayout:
                 self.ecorr_local_supports_by_block[block],
                 self.ecorr_coefficient_indices_by_block[block],
             ):
-                padded_coefficient_index[block, support] = coefficient
-        same_support = (
-            padded_coefficient_index[:, :, None] == padded_coefficient_index[:, None, :]
-        )
-        same_support &= padded_mask[:, :, None] & padded_mask[:, None, :]
+                flat_indices = (
+                    block * max_rows + support[:, None]
+                ) * max_rows + support[None, :]
+                covariance_flat_indices.extend(flat_indices.ravel())
+                covariance_coeff_indices.extend([int(coefficient)] * support.size**2)
 
         object.__setattr__(self, "_padded_row_index", padded_index)
         object.__setattr__(self, "_padded_row_mask", padded_mask)
         object.__setattr__(self, "_padded_residual_s", padded_residual)
         object.__setattr__(self, "_padded_phase_response_s_rad", padded_phase_response)
         object.__setattr__(
-            self, "_padded_ecorr_coefficient_index", padded_coefficient_index
+            self,
+            "_ecorr_covariance_flat_index",
+            np.asarray(covariance_flat_indices, dtype=np.int64),
         )
-        object.__setattr__(self, "_padded_ecorr_support_mask", same_support)
+        object.__setattr__(
+            self,
+            "_ecorr_covariance_coefficient_index",
+            np.asarray(covariance_coeff_indices, dtype=np.int64),
+        )
         object.__setattr__(self, "_obs_dim_by_epoch", obs_dim)
 
     def pad_row_responses(self, flat_responses: Any):
@@ -319,15 +298,20 @@ class TimingMeasurementBlockLayout:
         padded_index = jnp.asarray(self._padded_row_index)
         padded_mask = jnp.asarray(self._padded_row_mask)
         block_diagonal = diagonal[padded_index]
-        coefficient_by_row = coefficient_variance[
-            jnp.asarray(self._padded_ecorr_coefficient_index)
-        ]
-        R = coefficient_by_row[:, :, None] * jnp.asarray(
-            self._padded_ecorr_support_mask
-        )
         padded_diagonal = jnp.where(padded_mask, block_diagonal, PADDED_VARIANCE_S2)
-        R = R + padded_diagonal[:, :, None] * jnp.eye(
+
+        R = padded_diagonal[:, :, None] * jnp.eye(
             padded_diagonal.shape[-1], dtype=padded_diagonal.dtype
+        )
+        R = (
+            R.ravel()
+            .at[jnp.asarray(self._ecorr_covariance_flat_index)]
+            .add(
+                coefficient_variance[
+                    jnp.asarray(self._ecorr_covariance_coefficient_index)
+                ]
+            )
+            .reshape(R.shape)
         )
 
         y = jnp.asarray(self._padded_residual_s)
@@ -339,97 +323,6 @@ class TimingMeasurementBlockLayout:
             R_padded=R,
             obs_dim_by_epoch=self._obs_dim_by_epoch,
         )
-
-    def validate_evaluation(
-        self,
-        measurement_blocks: TimingMeasurementBlocks,
-        measurement_evaluation: DiscoveryMeasurementEvaluation,
-    ) -> None:
-        """Eagerly validate block/oracle equality and inert padding.
-
-        This diagnostic reconstructs each realized covariance from Discovery's
-        diagonal variances and compact ECORR supports. It checks the complete
-        padded covariance against the realized leading block plus an identity
-        padding block, and checks that padded residuals and response rows
-        vanish. The NumPy conversion makes this an eager acceptance tool, not
-        part of JIT-traced likelihood evaluation.
-
-        Examples
-        --------
-        For a block with realized dimension one inside a width-three tensor,
-        the consistent representation is
-
-        .. code-block:: text
-
-            realized covariance = [[R_00]]
-            p = PADDED_VARIANCE_S2
-            padded R             = [[R_00, 0, 0],
-                                    [   0, p, 0],
-                                    [   0, 0, p]]
-            padded y             = [y_0, 0, 0]
-            padded H             = [[h_0, ...],
-                                    [  0, ...],
-                                    [  0, ...]]
-
-        A nonzero covariance between either realized and padded channels or
-        two padded channels, a nonzero padded ``y`` or ``H`` entry, or
-        disagreement with the diagonal-plus-ECORR oracle raises ``ValueError``.
-        """
-        expected_obs_dim = self._obs_dim_by_epoch
-        actual_obs_dim = np.asarray(measurement_blocks.obs_dim_by_epoch)
-        if not np.array_equal(actual_obs_dim, expected_obs_dim):
-            raise ValueError("Measurement block dimensions differ from the layout")
-
-        n_blocks, max_rows = self._padded_row_index.shape
-        padded_R = np.asarray(measurement_blocks.R_padded, dtype=np.float64)
-        padded_y = np.asarray(measurement_blocks.y_padded, dtype=np.float64)
-        padded_H = np.asarray(measurement_blocks.H_padded, dtype=np.float64)
-        if (
-            padded_R.shape != (n_blocks, max_rows, max_rows)
-            or padded_y.shape != (n_blocks, max_rows)
-            or padded_H.ndim != 3
-            or padded_H.shape[:2] != (n_blocks, max_rows)
-        ):
-            raise ValueError("Padded measurement tensor shapes differ from the layout")
-
-        diagonal = np.asarray(
-            measurement_evaluation.diagonal_variance_s2, dtype=np.float64
-        )
-        coefficient_variance = np.asarray(
-            measurement_evaluation.ecorr_coefficient_variance_s2,
-            dtype=np.float64,
-        )
-        for block, (rows, local_supports, coefficient_indices) in enumerate(
-            zip(
-                self.row_indices_by_block,
-                self.ecorr_local_supports_by_block,
-                self.ecorr_coefficient_indices_by_block,
-            )
-        ):
-            size = int(expected_obs_dim[block])
-            covariance = padded_R[block, :size, :size]
-            expected = np.diag(diagonal[rows])
-            for local_support, coefficient_index in zip(
-                local_supports, coefficient_indices
-            ):
-                expected[np.ix_(local_support, local_support)] += coefficient_variance[
-                    coefficient_index
-                ]
-            if not np.array_equal(covariance, expected):
-                raise ValueError(
-                    "A measurement block differs from its compact ECORR oracle"
-                )
-            expected_padded = PADDED_VARIANCE_S2 * np.eye(max_rows, dtype=np.float64)
-            expected_padded[:size, :size] = expected
-            if not np.array_equal(padded_R[block], expected_padded):
-                raise ValueError(
-                    "Padded R does not preserve its realized covariance and inert "
-                    "padding"
-                )
-            if np.any(padded_y[block, size:] != 0) or np.any(
-                padded_H[block, size:] != 0
-            ):
-                raise ValueError("Padded residual and response channels are not inert")
 
 
 @dataclass(frozen=True, eq=False)
@@ -447,7 +340,7 @@ class TimingObservationModel:
 
     @property
     def parameter_names(self) -> tuple[str, ...]:
-        """Return the exact Discovery-owned measurement parameter names."""
+        """Return the exact EFAC/EQUAD and selection-specific ECORR names."""
         return self._measurement_adapter.parameter_names
 
     @property
@@ -543,7 +436,7 @@ def build_timing_measurement_block_layout(
 
     .. code-block:: text
 
-        translated Discovery TOAs: [2.0, 2.2, 3.1] s
+        relative SSB TOAs:           [2.0, 2.2, 3.1] s
         state times:                [0.0, 0.2, 1.1] s
         nominal uncertainties:      [1.0, 2.0, 1.0] us
         backends:                   [B, A, A]
@@ -659,38 +552,15 @@ def build_timing_measurement_block_layout(
 
 
 def build_timing_observation_model(
-    timing_observation_view: SimpleNamespace,
-    measurement_psr_view: SimpleNamespace,
-    *,
-    config: MeasurementConfig,
+    spin_pulsar: SpinPulsar, *, config: MeasurementConfig
 ) -> TimingObservationModel:
-    """Build the canonical Discovery measurement and timing-block composition.
-
-    Parameters
-    ----------
-    timing_observation_view : SimpleNamespace
-        Row-aligned timing-observation view from
-        :meth:`~psrspin.observations.SpinPulsar.to_timing_observation_view`.
-    measurement_psr_view : SimpleNamespace
-        Row-aligned Discovery measurement view from
-        :meth:`~psrspin.observations.SpinPulsar.to_discovery_measurement_view`.
-    config : MeasurementConfig
-        Validated measurement configuration. The view already supplies the
-        selected row groups; the adapter uses the declared EQUAD convention.
-
-    Returns
-    -------
-    TimingObservationModel
-        One observation collaborator owning measurement parameters, grouping,
-        covariance assembly, and response padding.
-    """
+    """Build measurement noise and timing blocks from one canonical pulsar."""
     measurement_adapter = build_discovery_measurement_adapter(
-        measurement_psr_view, config=config
+        spin_pulsar, config=config
     )
     block_layout = build_timing_measurement_block_layout(
-        timing_observation_view, measurement_adapter
+        spin_pulsar.to_timing_observation_view(), measurement_adapter
     )
     return TimingObservationModel(
-        _measurement_adapter=measurement_adapter,
-        _block_layout=block_layout,
+        _measurement_adapter=measurement_adapter, _block_layout=block_layout
     )

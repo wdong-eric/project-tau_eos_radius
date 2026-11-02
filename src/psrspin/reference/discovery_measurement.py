@@ -35,20 +35,15 @@ def materialize_flat_covariance_oracle(
     evaluation assembles the same diagonal and ECORR terms directly in compact
     measurement blocks.
 
-    Examples
-    --------
-    >>> adapter = DiscoveryMeasurementAdapter(
-    ...     parameter_names=(),
-    ...     discovery_quantization_toa_s=np.array([2.0, 2.2]),
-    ...     ecorr_support_rows=(np.array([0, 1]),),
-    ...     _measurement_noise=None,
-    ...     _ecorr_prior=None,
-    ... )
-    >>> evaluation = DiscoveryMeasurementEvaluation(
-    ...     np.array([1.0, 4.0]), np.array([0.25])
-    ... )
-    >>> np.asarray(materialize_flat_covariance_oracle(adapter, evaluation)).tolist()
-    [[1.25, 0.25], [0.25, 4.25]]
+    Schematic example
+    -----------------
+    Diagonal variances ``[1.0, 4.0]`` and one shared ECORR support with variance
+    ``0.25``, all in seconds squared, produce
+
+    .. code-block:: text
+
+        [[1.25, 0.25],
+         [0.25, 4.25]]
     """
     covariance = jnp.diag(evaluation.diagonal_variance_s2)
     for coefficient, rows in enumerate(adapter.ecorr_support_rows):

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, assert_never
 
 import numpy as np
+import sympy
 import tomlkit
 from pydantic import (
     BaseModel,
@@ -20,10 +22,13 @@ from pydantic import (
     model_validator,
 )
 
-from psrspin.parameters import ParameterSpec, match_parameter_pattern
-
-# Use nonnegative signed-64-bit seeds; nested resampling also uses ``seed + 1``.
-_MAX_SEED = 2**63 - 2
+from psrspin.parameters import (
+    ParameterSpec,
+    match_parameter_pattern,
+    LogUniformParameterSpec,
+    UniformParameterSpec,
+)
+from psrspin.statespace._shapes import Array, Scalar
 
 
 class _StrictModel(BaseModel):
@@ -32,15 +37,77 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
-class PintInputConfig(_StrictModel):
+class PartimInputConfig(_StrictModel):
+    kind: Literal["partim"]
     parfile: Path
     timfile: Path
+    timing_engine: Literal["tempo2", "pint"]
+    feather_path: Path
     allow_reduced_precision: StrictBool = False
     ignore_first_days: StrictFloat = Field(
         default=0.0,
         ge=0.0,
         description="ignore TOAs within this many days of the first TOA",
     )
+
+
+class FeatherConfig(_StrictModel):
+    kind: Literal["feather"]
+    path: Path
+    ignore_first_days: StrictFloat = Field(
+        default=0.0,
+        ge=0.0,
+        description="ignore TOAs within this many days of the first TOA",
+    )
+
+
+InputConfig = Annotated[PartimInputConfig | FeatherConfig, Field(discriminator="kind")]
+
+
+class TorqueNoiseConfig(_StrictModel):
+    """Declare expressions for the continuous-time torque-noise intensity.
+
+    Rows and columns follow ``(xi_c, xi_s)``, the stochastic torques divided
+    by the total moment of inertia. Each expression represents a covariance
+    intensity in ``rad^2 s^-3``, multiplying the Dirac delta in the two-time
+    noise covariance.
+
+    Construction validates the 2-by-2 string structure. parse_covariance parses
+    and simplifies the expressions and verifies symbolic symmetry. Numerical
+    validity and positive semidefiniteness are checked separately.
+    """
+
+    covariance: tuple[
+        tuple[StrictStr, StrictStr],
+        tuple[StrictStr, StrictStr],
+    ]
+
+    def parse_covariance(self, symbols: Mapping[str, sympy.Expr]) -> sympy.Matrix:
+        """Parse scalar covariance expressions and verify symbolic symmetry."""
+        cov = sympy.Matrix(
+            [
+                [
+                    sympy.simplify(sympy.sympify(entry, locals=dict(symbols)))
+                    for entry in row
+                ]
+                for row in self.covariance
+            ]
+        )
+        if not cov.is_symmetric():
+            raise ValueError(
+                f"torque-noise covariance must be symmetric: {self.covariance}"
+            )
+        return cov
+
+    def compile_covariance(
+        self, symbols: Mapping[str, sympy.Expr]
+    ) -> tuple[tuple[str, ...], Callable[..., Array]]:
+        cov = self.parse_covariance(symbols)
+        arg_symbols = tuple(sorted(cov.free_symbols, key=lambda symbol: symbol.name))
+
+        evaluate_cov = sympy.lambdify(arg_symbols, cov, modules="jax")
+        param_names = tuple(symbol.name for symbol in arg_symbols)
+        return param_names, evaluate_cov
 
 
 class TwoComponentPhysicalConfig(_StrictModel):
@@ -52,15 +119,6 @@ class TwoComponentPhysicalConfig(_StrictModel):
     ``lag`` from the required parameters while keeping ``delta_lag_0`` in its
     physical, unscaled units whenever that initial departure is explicit.
     Coordinate choice does not change the meaning of either prior setting.
-
-    >>> TwoComponentPhysicalConfig(kind="two_component").state_coordinates
-    'phic_omgc_omgs'
-    >>> config = TwoComponentPhysicalConfig(
-    ...     kind="two_component", state_coordinates="phic_omgc_xsdlag",
-    ...     initial_delta_lag="stationary_marginalized",
-    ... )
-    >>> config.marginalize_initial_delta_lag
-    True
     """
 
     kind: Literal["two_component"]
@@ -73,6 +131,7 @@ class TwoComponentPhysicalConfig(_StrictModel):
         "improper_flat_marginalized", "explicit_parameters"
     ] = "explicit_parameters"
     state_coordinates: Literal["phic_omgc_omgs", "phic_omgc_xsdlag"] = "phic_omgc_omgs"
+    torque_noise: TorqueNoiseConfig
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:
@@ -147,11 +206,46 @@ class LinearComponentsConfig(_StrictModel):
     timing: TimingPriorConfig = Field(default_factory=FlatTimingConfig)
 
 
+class EcorrValueSelectionConfig(_StrictModel):
+    """Select rows matching one exact flag-value pair."""
+
+    kind: Literal["value"]
+    flag: StrictStr
+    value: StrictStr
+
+    @model_validator(mode="after")
+    def validate_flag_value(self):
+        if not self.flag.strip() or not self.value.strip():
+            raise ValueError(
+                "flag and value for EcorrValueSelectionConfig must be nonblank"
+            )
+        return self
+
+
+class EcorrAllValuesSelectionConfig(_StrictModel):
+    """Declare a separate ECORR component for each observed flag value."""
+
+    kind: Literal["all_values"]
+    flag: StrictStr
+
+    @model_validator(mode="after")
+    def validate_flag_value(self):
+        if not self.flag.strip():
+            raise ValueError("flag for EcorrAllValuesSelectionConfig must be nonblank")
+        return self
+
+
+EcorrSelectionConfig = Annotated[
+    EcorrValueSelectionConfig | EcorrAllValuesSelectionConfig,
+    Field(discriminator="kind"),
+]
+
+
 class MeasurementConfig(_StrictModel):
     """Configure measurement groups and the EQUAD variance convention.
 
     ``selection_flag`` names the exact row-aligned flag used for mutually
-    exclusive EFAC/EQUAD/ECORR groups. Within each group, EFAC is dimensionless,
+    exclusive EFAC/EQUAD groups. Within each group, EFAC is dimensionless,
     while the nominal TOA uncertainty ``sigma_TOA`` and EQUAD are in seconds.
     The diagonal variance, in seconds squared, follows ``equad_convention``:
 
@@ -163,26 +257,27 @@ class MeasurementConfig(_StrictModel):
         TOA uncertainty. Discovery uses the ``_log10_tnequad`` suffix.
 
     Both logarithmic parameters represent ``log10(EQUAD / 1 second)``.
-    ECORR remains a separate correlated term with singleton epochs retained;
-    it is not included in either diagonal formula. This configuration validates
-    the declarations; Discovery constructs the covariance terms downstream.
+    ``ecorr_selection`` independently declares ECORR components. A ``value``
+    entry selects one exact flag-value pair; an ``all_values`` entry requests
+    one independent component per observed value of its flag. Flag names and
+    values are preserved verbatim. The field is required; an empty sequence
+    explicitly declares no ECORR. Distinct selections may overlap in rows,
+    with their covariance contributions added. ECORR retains singleton epochs
+    and is not included in either diagonal formula above.
+
+    Parsing validates declaration structure. Checking flags against the data,
+    expanding ``all_values``, and rejecting duplicate concrete pairs belong
+    to the measurement adapter built during runtime assembly.
 
     ``parameters`` maps case-sensitive, whole-name glob patterns to validated
     prior or fixed-value declarations. Keys are preserved verbatim in resolved
     TOML. Matching occurs downstream against constructed measurement names.
-
-    Examples
-    --------
-    >>> measurement = MeasurementConfig(
-    ...     selection_flag="group", equad_convention="tnequad"
-    ... )
-    >>> measurement.equad_convention
-    'tnequad'
     """
 
     equad_convention: Literal["t2equad", "tnequad"]
     selection_flag: StrictStr
     parameters: dict[StrictStr, ParameterSpec] = Field(default_factory=dict)
+    ecorr_selection: tuple[EcorrSelectionConfig, ...]
 
     @model_validator(mode="after")
     def validate_settings(self):
@@ -203,6 +298,7 @@ class MeasurementConfig(_StrictModel):
         --------
         >>> measurement = MeasurementConfig(
         ...     selection_flag="be", equad_convention="t2equad",
+        ...     ecorr_selection=(),
         ...     parameters={"*_efac": {"kind": "fixed", "value": 1.0}},
         ... )
         >>> specifications = measurement.parameter_specifications(
@@ -225,31 +321,94 @@ class MeasurementConfig(_StrictModel):
         }
 
 
+class SamplingBoundsConfig(_StrictModel):
+    """Declare a NUTS sampling interval for one uniform or log-uniform parameter.
+
+    Expressions use other declared parameters and the selected parameter's
+    native units. Omitted endpoints use its base-prior bounds. The NumPyro
+    factory intersects the evaluated interval with the base support and adds
+    the log of its retained prior mass to preserve the joint-conditioned target.
+
+    The user must supply expressions defined on the relevant parent support
+    whose intervals cover every covariance-valid value in the base prior.
+    This coverage is not inferred or checked.
+    """
+
+    parameter: StrictStr
+    lower: StrictStr | None = None
+    upper: StrictStr | None = None
+
+    @model_validator(mode="after")
+    def validate_bounds_exist(self):
+        if self.lower is not None or self.upper is not None:
+            return self
+        raise ValueError("sampling bounds require at least one of lower or upper")
+
+    def compile_bounds(
+        self,
+        symbols: Mapping[str, sympy.Expr],
+        prior: UniformParameterSpec | LogUniformParameterSpec,
+    ) -> tuple[tuple[str, ...], Callable[..., tuple[Scalar, Scalar]]]:
+        """Return sorted dependency names and a JAX evaluator of both endpoints.
+
+        Omitted endpoints use ``prior``; intersection with its support happens
+        in the NumPyro model. Undeclared and self-dependent symbols raise
+        ``ValueError`` after symbolic simplification.
+        """
+        lower = sympy.simplify(
+            sympy.sympify(
+                prior.low if self.lower is None else self.lower, locals=dict(symbols)
+            )
+        )
+        upper = sympy.simplify(
+            sympy.sympify(
+                prior.high if self.upper is None else self.upper, locals=dict(symbols)
+            )
+        )
+        arg_symbols = tuple(
+            sorted((lower.free_symbols | upper.free_symbols), key=lambda s: s.name)
+        )
+        parameter_names = tuple(symbol.name for symbol in arg_symbols)
+        if unknown := set(parameter_names) - set(symbols):
+            raise ValueError(
+                f"sampling bounds reference undeclared parameters: {sorted(unknown)}"
+            )
+        if self.parameter in parameter_names:
+            raise ValueError(
+                f"sampling bounds for {self.parameter!r} cannot depend on itself"
+            )
+
+        evaluate_bounds = sympy.lambdify(arg_symbols, (lower, upper), modules="jax")
+        return parameter_names, evaluate_bounds
+
+
 class NUTSSamplerConfig(_StrictModel):
     backend: Literal["nuts"]
-    seed: StrictInt = Field(ge=0, le=_MAX_SEED)
+    seed: StrictInt = Field(ge=0)
     num_warmup: StrictInt = Field(ge=0)
     num_samples_per_chain: StrictInt = Field(gt=0)
     num_chains: StrictInt = Field(gt=0)
     chain_method: Literal["parallel", "sequential", "vectorized"]
     target_accept: StrictFloat = Field(gt=0.0, lt=1.0)
     checkpoint_every: StrictInt = Field(gt=0)
+    reparameterization: SamplingBoundsConfig | None = None
 
 
 class JaxnsSamplerConfig(_StrictModel):
     backend: Literal["jaxns"]
-    seed: StrictInt = Field(ge=0, le=_MAX_SEED)
+    seed: StrictInt = Field(ge=0)
     posterior_samples: StrictInt = Field(gt=0)
-    num_live_points: StrictInt = Field(gt=0)
-    max_samples: StrictInt = Field(gt=0)
-    dlogz: StrictFloat = Field(gt=0.0)
-    checkpoint_every: StrictInt = Field(gt=0)
-
-    @model_validator(mode="after")
-    def validate_nested_budget(self):
-        if self.max_samples < self.num_live_points:
-            raise ValueError("max_samples must be at least num_live_points")
-        return self
+    root_alloc_degree_per_dim: StrictInt = Field(gt=0)
+    # remaining-evidence fraction used to finish each depth pass
+    dlogz: StrictFloat = Field(gt=0.0, lt=1.0)
+    # target estimated standard deviation of log evidence
+    logz_uncertainty: StrictFloat = Field(default=0.05, gt=0.0)
+    checkpoint_every_s: StrictFloat = Field(default=1800.0, gt=0.0)
+    allocation_target: Literal[
+        "uniform", "evidence_improving", "posterior_improving"
+    ] = "posterior_improving"
+    # independent base-prior draws for estimating the probability P(C_xi is PSD)
+    prior_mass_est_draws: StrictInt = Field(default=100_000, gt=0)
 
 
 SamplerConfig = Annotated[
@@ -262,8 +421,8 @@ class OutputConfig(_StrictModel):
 
 
 class RunConfig(_StrictModel):
-    schema_version: Literal[2]
-    input: PintInputConfig | None = None
+    schema_version: Literal[3]
+    input: InputConfig | None = None
     measurement: MeasurementConfig
     physical: PhysicalConfig
     linear_components: LinearComponentsConfig
@@ -275,7 +434,7 @@ class RunConfig(_StrictModel):
     @classmethod
     def validate_schema_version_type(cls, value):
         if type(value) is not int:
-            raise ValueError("schema_version must be the integer 2")
+            raise ValueError("schema_version must be the integer 3")
         return value
 
     @field_validator("parameters")
@@ -315,6 +474,14 @@ class RunConfig(_StrictModel):
                     "initial_delta_lag='scaled_stationary_marginalized'"
                 )
 
+            noise = self.physical.torque_noise
+            symbols: dict[str, sympy.Symbol] = {
+                name: sympy.Symbol(name, real=True) for name in declared
+            }
+            covariance = noise.parse_covariance(symbols)
+            noise_parameter_names = {symbol.name for symbol in covariance.free_symbols}
+            required.update(noise_parameter_names)
+
         missing_explicit = required - declared
         declared_marginalized = marginalized & declared
         if missing_explicit or declared_marginalized:
@@ -337,18 +504,28 @@ def load_run_config(path: str | Path) -> RunConfig:
     with source.open("rb") as stream:
         config = RunConfig.model_validate(tomllib.load(stream))
     base = source.parent
-    if config.input is not None:
-        input_config = config.input.model_copy(
-            update={
-                "parfile": _resolved(config.input.parfile, base),
-                "timfile": _resolved(config.input.timfile, base),
-            }
-        )
-    else:
-        input_config = None
+
+    input_config: InputConfig | None
+    match config.input:
+        case PartimInputConfig() as ptcfg:
+            input_config = ptcfg.model_copy(
+                update={
+                    "parfile": _resolved(ptcfg.parfile, base),
+                    "timfile": _resolved(ptcfg.timfile, base),
+                    "feather_path": _resolved(ptcfg.feather_path, base),
+                }
+            )
+        case FeatherConfig() as fcfg:
+            input_config = fcfg.model_copy(update={"path": _resolved(fcfg.path, base)})
+        case None:
+            input_config = None
+        case _:
+            assert_never(config.input)
+
     output = config.output.model_copy(
         update={"directory": _resolved(config.output.directory, base)}
     )
+
     return config.model_copy(update={"input": input_config, "output": output})
 
 
@@ -358,16 +535,20 @@ def resolved_config_toml(config: RunConfig) -> str:
 
 
 __all__ = [
+    "FeatherConfig",
+    "InputConfig",
     "JaxnsSamplerConfig",
     "LinearComponentsConfig",
     "MeasurementConfig",
     "NUTSSamplerConfig",
     "OneComponentPhysicalConfig",
     "OutputConfig",
+    "PartimInputConfig",
     "PhysicalConfig",
-    "PintInputConfig",
     "RunConfig",
+    "SamplingBoundsConfig",
     "TimingPriorConfig",
+    "TorqueNoiseConfig",
     "TwoComponentPhysicalConfig",
     "load_run_config",
     "resolved_config_toml",

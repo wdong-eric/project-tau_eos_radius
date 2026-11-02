@@ -47,18 +47,6 @@ class DiscoveryLinearModel:
     The object does not itself evaluate a likelihood: downstream code first
     applies the physical Kalman whitening operator to the residual and design
     matrix, then passes those whitened arrays to Discovery's Woodbury algebra.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        linear_model = build_discovery_linear_model(
-            timing_design_view,
-            fourier_psr_view,
-            ...,
-        )
-        design_matrix = linear_model.evaluate_design_matrix(parameters)  # (N, K)
-        Phi = linear_model.evaluate_coefficient_covariance(parameters)  # (K, K)
     """
 
     parameter_names: tuple[str, ...]
@@ -95,16 +83,6 @@ class DiscoveryLinearModel:
         factories, not their sine/cosine column counts.  Consequently the total
         proper latent dimension is twice their sum plus
         ``n_timing_coefficients``, which counts Gaussian timing columns.
-
-        Schematic example
-        -----------------
-        .. code-block:: python
-
-            model.component_counts
-            # {'n_dm_fourier_modes': 2,
-            #  'n_chromatic_fourier_modes': 1,
-            #  'n_achromatic_robustness_fourier_modes': 0,
-            #  'n_timing_coefficients': 3}
         """
         return {
             "n_dm_fourier_modes": self.n_dm_fourier_modes,
@@ -124,18 +102,6 @@ class DiscoveryLinearModel:
         returned directly.  The adapter converts the result to JAX ``float64``
         and checks its row and latent-column dimensions; it does not apply
         Kalman whitening.
-
-        Schematic example
-        -----------------
-        .. code-block:: python
-
-            design_matrix = model.evaluate_design_matrix(
-                {"J1234+5678_chromaticGP_alpha": 4.0, ...}
-            )
-            assert design_matrix.shape == (
-                model.n_rows,
-                model.n_design_coeffs,
-            )
         """
         design_matrix = (
             self._design_matrix(parameters)
@@ -155,16 +121,6 @@ class DiscoveryLinearModel:
         promoted to a diagonal matrix, while the configured correlated timing
         prior remains dense.  With no latent coefficients, the immediate result
         is an empty ``(0, 0)`` JAX array and ``parameters`` is unused.
-
-        Schematic example
-        -----------------
-        .. code-block:: python
-
-            Phi = model.evaluate_coefficient_covariance(parameters)
-            assert Phi.shape == (
-                model.n_design_coeffs,
-                model.n_design_coeffs,
-            )
         """
         if self.n_design_coeffs == 0:
             return jnp.empty((0, 0), dtype=jnp.float64)
@@ -180,16 +136,17 @@ class DiscoveryLinearModel:
         return covariance
 
     def make_whitened_kernel_product(
-        self, *, residual_key: str, design_matrix_key: str, n_padded: int
+        self, *, residual_key: str, design_matrix_key: str
     ):
         """Build a Discovery Woodbury log-kernel for KF-whitened arrays.
 
-        The returned callable reads the flattened innovation vector and
-        whitened design matrix from ``residual_key`` and ``design_matrix_key``
-        in its parameter mapping.  ``n_padded`` fixes the flattened row count;
-        the identity noise passed to Discovery is appropriate because the
-        physical covariance has already been whitened.  Zero-valued padded rows
-        are therefore inert.
+        The returned callable reads the whitened residual vector and proper
+        design matrix from ``residual_key`` and ``design_matrix_key`` in its
+        parameter mapping. Their shapes must be ``(self.n_rows,)`` and
+        ``(self.n_rows, self.n_design_coeffs)``. Both arrays contain only realized
+        rows, ordered by measurement block and then within each block, with
+        padding removed after whitening. The identity noise passed to Discovery
+        is appropriate because the physical covariance has already been whitened.
 
         This method returns ``None`` when ``K == 0``.  Otherwise it returns only
         Discovery's coefficient-marginalized Woodbury contribution.  The
@@ -198,12 +155,15 @@ class DiscoveryLinearModel:
 
         Schematic example
         -----------------
+        Here ``z`` and ``whitened_design_matrix`` have already been whitened,
+        compacted to realized rows, and projected against any improper-flat
+        columns by :class:`~psrspin.hybrid.HybridModel`.
+
         .. code-block:: python
 
             kernel = model.make_whitened_kernel_product(
                 residual_key="z",
                 design_matrix_key="whitened_design_matrix",
-                n_padded=z.size,
             )
             contribution = kernel(
                 {
@@ -231,7 +191,7 @@ class DiscoveryLinearModel:
 
         whitened_design_matrix.params = [design_matrix_key]  # type: ignore[attr-defined]
         kernel = WoodburyKernel_varFP(
-            NoiseMatrix1D_novar(np.ones(n_padded, dtype=np.float64)),
+            NoiseMatrix1D_novar(np.ones(self.n_rows, dtype=np.float64)),
             whitened_design_matrix,
             self.coefficient_prior,
         )
@@ -279,21 +239,6 @@ def build_discovery_linear_model(
 
     Physical phase, spin, and spin-down columns are excluded by preprocessing;
     their responses are owned by the physical model.
-
-    Schematic example
-    -----------------
-    .. code-block:: python
-
-        model = build_discovery_linear_model(
-            timing_design_view,
-            fourier_psr_view,
-            n_dm_fourier_modes=30,
-            n_chromatic_fourier_modes=0,
-            n_achromatic_robustness_fourier_modes=0,
-            timing=config.linear_components.timing,
-        )
-        # Proper T and Phi are separate from model.improper_flat_design_matrix.
-        # The builder has not evaluated a likelihood.
     """
     from discovery import matrix, signals
 

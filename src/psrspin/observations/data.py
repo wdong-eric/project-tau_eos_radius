@@ -12,8 +12,9 @@ stored in the prepared data.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Self, assert_never
 
 import numpy as np
 
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from discovery.pulsar import Pulsar
     from jaxtyping import Float64
 
+SECONDS_PER_DAY = 86400.0
 _OWNED_TIMING_LABELS = frozenset({"Offset", "F0", "F1"})
 
 
@@ -39,6 +41,116 @@ class SpinPulsar:
     state_time_s: Float64[np.ndarray, "n_rows"]  # noqa
     omega_ref_rad_s: float
     timing_design_units: tuple[str, ...] | None = None
+
+    @classmethod
+    def from_feather(cls, path: str | Path) -> Self:
+        from discovery import signals
+        from discovery.pulsar import Pulsar
+        from pyarrow import feather
+
+        from .feather import FeatherMetadata
+
+        path = Path(path)
+        table = feather.read_table(path)
+        metadata = FeatherMetadata.model_validate_json(
+            table.schema.metadata[b"psrspin"]
+        )
+        discovery_psr = Pulsar.read_feather(path)
+        state_time_s = table["state_time_s"].to_numpy()
+        for name in discovery_psr.flags:
+            # Discovery stringifies null flags;
+            # Arrow preserves None separately from the literal string "None".
+            discovery_psr.flags[name] = np.asarray(
+                table[f"flags_{name}"].to_pylist(), dtype=object
+            )
+        # convert python list from json to np.array
+        discovery_psr.pos = np.asarray(discovery_psr.pos)
+
+        # barycentric toas relative to origin
+        absolute_ssb_toa_s = np.asarray(discovery_psr.toas, dtype=np.longdouble)
+        origin_s = np.longdouble(metadata.time_origin_mjd) * np.longdouble(
+            SECONDS_PER_DAY
+        )
+        ssb_toa_s = np.asarray(absolute_ssb_toa_s - origin_s, dtype=np.float64)
+        if not np.array_equal(
+            signals.quantize(discovery_psr.toas), signals.quantize(ssb_toa_s)
+        ):
+            raise ValueError("Feather clock rebasing changed global epoch membership")
+
+        # Keep every row array and flag aligned in stable emission-time order.
+        order = np.argsort(state_time_s, kind="stable")
+        state_time_s = state_time_s[order]
+        discovery_psr.toas = ssb_toa_s
+        row_fields = Pulsar.columns + Pulsar.vector_columns + Pulsar.tensor_columns
+        for name in row_fields:
+            if hasattr(discovery_psr, name):
+                setattr(discovery_psr, name, getattr(discovery_psr, name)[order])
+        for name in discovery_psr.flags:
+            discovery_psr.flags[name] = discovery_psr.flags[name][order]
+        discovery_psr.mintoa = np.min(discovery_psr.toas)
+        discovery_psr.maxtoa = np.max(discovery_psr.toas)
+
+        # Remove Offset, F0, and F1, which belong to the physical model,
+        # using one mask for the design matrix, labels, and available units.
+        labels = discovery_psr.fitpars
+        units = metadata.timing_design_units
+        keep = np.asarray(
+            [label not in _OWNED_TIMING_LABELS for label in labels], dtype=bool
+        )
+        retained_units = (
+            None
+            if units is None
+            else tuple(unit for unit, retain in zip(units, keep, strict=True) if retain)
+        )
+        discovery_psr.Mmat = discovery_psr.Mmat[:, keep]
+        discovery_psr.fitpars = tuple(
+            label for label, retain in zip(labels, keep, strict=True) if retain
+        )
+
+        return cls(
+            pulsar=discovery_psr,
+            state_time_s=state_time_s,
+            omega_ref_rad_s=metadata.omega_ref_rad_s,
+            timing_design_units=retained_units,
+        )
+
+    @classmethod
+    def from_partim(
+        cls,
+        parfile: str | Path,
+        timfile: str | Path,
+        *,
+        timing_engine: Literal["tempo2", "pint"],
+        feather_path: str | Path,
+        allow_reduced_precision: bool = False,
+    ) -> Self:
+        """Export par/tim inputs and load the resulting Feather file.
+
+        Repeated Tempo2 loads can crash; use a fresh Python process for each Tempo2 export.
+        """
+        from psrspin.observations.enterprise import (
+            export_pint_feather,
+            export_tempo2_feather,
+        )
+
+        if timing_engine == "tempo2":
+            export_tempo2_feather(
+                parfile,
+                timfile,
+                feather_path,
+                allow_reduced_precision=allow_reduced_precision,
+            )
+        elif timing_engine == "pint":
+            export_pint_feather(
+                parfile,
+                timfile,
+                feather_path,
+                allow_reduced_precision=allow_reduced_precision,
+            )
+        else:
+            assert_never(timing_engine)
+
+        return cls.from_feather(feather_path)
 
     @property
     def n_rows(self) -> int:
@@ -168,9 +280,9 @@ class SpinPulsar:
         :return: A simple namespace with the following attributes:
             - name: The name of the pulsar.
             - toas: The barycentric arrival times (SSB) of the pulses in seconds.
-                The ``toas`` uses the SSB-relative clock (`ssb_toa_s`) measured from
-                the shared internal preprocessing origin, without the
-                measurement-view positive shift.  The origin itself is not stored.
+                These use the same relative barycentric clock as the measurement
+                view, measured from the shared internal preprocessing origin.
+                The origin itself is not stored.
             - freqs: The observing frequencies in MHz.
             - pos: The sky position of the pulsar in ICRS coordinates.
         :rtype: SimpleNamespace
@@ -185,9 +297,6 @@ class SpinPulsar:
     def to_discovery_det_timing_design_view(self) -> SimpleNamespace:
         """Return a view used to construct the deterministic timing design matrix.
 
-        This view supplies the fields required by the
-        :class:`~psrspin.observations.design.DiscoveryLinearModel` build.
-
         :return: A simple namespace with the following attributes:
             - matrix: The timing design matrix.
             - labels: The labels for the timing design matrix columns.
@@ -201,15 +310,18 @@ class SpinPulsar:
         )
 
     def to_discovery_measurement_view(self, *, selection_flag: str) -> SimpleNamespace:
-        """
-        The pulsar's relative SSB clock is translated to a small positive clock
-        before calling Discovery, preserving float64 sub-second differences and
-        keeping selected rows distinct from backend rows that Discovery masks to
-        zero.  Both global and per-backend epoch memberships are checked before the view is returned.
-        """
-        from discovery import signals
+        """Return relative barycentric TOAs and complete EFAC/EQUAD groups.
 
-        # resolve and validate the selected flag before quantization
+        ``toas`` is the pulsar's existing relative barycentric clock in seconds,
+        shared with the Fourier view. No additional clock shift is applied.
+        ``toaerrs`` contains the nominal uncertainties in seconds.
+
+        ``selection_flag`` supplies one nonblank backend label per TOA, defining
+        mutually exclusive EFAC/EQUAD groups in ``backend_flags``. Labels and
+        row order are preserved. The measurement adapter resolves ECORR
+        selections separately from the pulsar's flags.
+        """
+        # EFAC/EQUAD require a group label on every TOA.
         if selection_flag not in self.pulsar.flags:
             raise ValueError(
                 f"Measurement flag {selection_flag!r} not found in pulsar.flags"
@@ -220,36 +332,9 @@ class SpinPulsar:
                 f"Measurement flag {selection_flag!r} must be nonblank on every TOA"
             )
 
-        minimum = float(np.min(self.pulsar.toas))
-        # The smallest selected TOA must also sit more than Discovery's one-second
-        # quantization width above the masked zero rows of other backends.
-        # The minimum input time is mapped to exactly two seconds.
-        translation = 2.0 - minimum
-        translated_toa_s = self.pulsar.toas + translation
-        if not np.all(np.isfinite(translated_toa_s)) or np.any(translated_toa_s <= 1.0):
-            raise ValueError(
-                "Discovery quantization TOAs must be finite and more than one second "
-                "above masked zero rows"
-            )
-        if not np.array_equal(
-            signals.quantize(self.pulsar.toas), signals.quantize(translated_toa_s)
-        ):
-            raise ValueError(
-                "Positive Discovery clock translation changed global epoch membership"
-            )
-        for backend in np.unique(backend_flags):
-            selected = backend_flags == backend
-            if not np.array_equal(
-                signals.quantize(self.pulsar.toas[selected]),
-                signals.quantize(translated_toa_s[selected]),
-            ):
-                raise ValueError(
-                    "Positive Discovery clock translation changed a backend's ECORR "
-                    "epoch membership"
-                )
         return SimpleNamespace(
             name=self.pulsar.name,
-            toas=translated_toa_s,
+            toas=self.pulsar.toas,
             toaerrs=self.pulsar.toaerrs,
             backend_flags=backend_flags,
             pos=self.pulsar.pos,

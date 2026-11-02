@@ -1,16 +1,18 @@
 """Physical timing dynamics used by the hybrid likelihood."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import ClassVar, Literal, NamedTuple, assert_never
 
 import jax.numpy as jnp
 import numpy as np
+from jaxtyping import Bool
 from typing_extensions import override
 
 from psrspin.parameters import ParameterDomain
 
 from .._shapes import (
+    Array,
     MatrixSxDByEpoch,
     MatrixSxS,
     MatrixSxSByTransition,
@@ -144,6 +146,7 @@ class TwoComponentTimingModel(_TimingModelBase):
     >>> model = TwoComponentTimingModel(
     ...     np.array([10.0, 12.0]), state_coordinates="phic_omgc_xsdlag",
     ...     marginalize_phase_spin_spindown=True,
+    ...     torque_noise_covariance=((), lambda: jnp.zeros((2, 2))),
     ... )
     >>> model.flat_state_responses[1].tolist()
     [[1.0, 2.0, 2.0], [0.0, 1.0, 2.0], [0.0, 0.0, 0.0]]
@@ -154,8 +157,6 @@ class TwoComponentTimingModel(_TimingModelBase):
         {
             "tau",
             "ratio",
-            "Q_xitot",
-            "p_xic",
             "delta_phic_0",
             "delta_omgc_0",
             "delta_omgc_dot",
@@ -167,8 +168,6 @@ class TwoComponentTimingModel(_TimingModelBase):
     PARAMETER_DOMAINS: ClassVar[Mapping[str, ParameterDomain]] = {
         "tau": ParameterDomain(low=0.0, low_inclusive=False),
         "ratio": ParameterDomain(low=0.0, low_inclusive=False),
-        "Q_xitot": ParameterDomain(low=0.0),
-        "p_xic": ParameterDomain(low=0.0, high=1.0),
         "initial_lag_variance_multiplier": ParameterDomain(low=0.0),
     }
 
@@ -185,6 +184,7 @@ class TwoComponentTimingModel(_TimingModelBase):
         state_coordinates: Literal[
             "phic_omgc_xsdlag", "phic_omgc_omgs"
         ] = "phic_omgc_omgs",
+        torque_noise_covariance: tuple[tuple[str, ...], Callable[..., Array]],
     ):
         super().__init__(
             state_times_s,
@@ -192,6 +192,7 @@ class TwoComponentTimingModel(_TimingModelBase):
         )
         self.initial_delta_lag = initial_delta_lag
         self.state_coordinates = state_coordinates
+        (self.torque_noise_param_names, self.eval_torque_cov) = torque_noise_covariance
 
     @property
     def marginalize_initial_delta_lag(self) -> bool:
@@ -212,7 +213,7 @@ class TwoComponentTimingModel(_TimingModelBase):
             keys = keys - {"delta_lag_0"}
         if self.initial_delta_lag != "scaled_stationary_marginalized":
             keys = keys - {"initial_lag_variance_multiplier"}
-        return keys
+        return keys | frozenset(self.torque_noise_param_names)
 
     @property
     @override
@@ -255,10 +256,20 @@ class TwoComponentTimingModel(_TimingModelBase):
             [self.phase_rows, self.frequency_rows, third_state_rows], axis=1
         )
 
+    def torque_covariance_is_valid(
+        self, params: Mapping[str, Scalar]
+    ) -> Bool[Array, ""]:
+        """Check the configured torque covariance without constructing dynamics."""
+        C_xi = self.eval_torque_cov(
+            *(params[name] for name in self.torque_noise_param_names)
+        )
+        return two_component.torque_covariance_is_valid(C_xi)
+
     @override
     def _make_dynamics_and_initial_state(
-        self, params: Mapping[str, Scalar]
+        self, params: Mapping[str, Scalar | Array]
     ) -> DynamicsElements:
+        """Construct dynamics from the configured torque covariance."""
         if self.marginalize_phase_spin_spindown:
             delta_phic_0: Scalar = 0.0
             delta_omgc_0: Scalar = 0.0
@@ -268,9 +279,10 @@ class TwoComponentTimingModel(_TimingModelBase):
             delta_omgc_0 = params["delta_omgc_0"]
             delta_omgc_dot = params["delta_omgc_dot"]
 
-        _rqp = two_component.TwoComponentParamSet(
-            params["ratio"], params["Q_xitot"], params["p_xic"]
+        C_xi = self.eval_torque_cov(
+            *(params[name] for name in self.torque_noise_param_names)
         )
+        _pset = two_component.TwoComponentParamSet(params["tau"], params["ratio"], C_xi)
         if (
             self.initial_delta_lag == "stationary_marginalized"
             or self.initial_delta_lag == "scaled_stationary_marginalized"
@@ -283,22 +295,14 @@ class TwoComponentTimingModel(_TimingModelBase):
 
         if self.state_coordinates == "phic_omgc_omgs":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_omgs(
-                dts=self.dts,
-                tau=params["tau"],
-                ratio=params["ratio"],
-                Q_xitot=params["Q_xitot"],
-                p_xic=params["p_xic"],
-                omgc_dot=delta_omgc_dot,
-                lag=params["lag"],
+                dts=self.dts, params=_pset, omgc_dot=delta_omgc_dot, lag=params["lag"]
             )
             lag_variance: Scalar = 0.0
             if self.initial_delta_lag in (
                 "stationary_marginalized",
                 "scaled_stationary_marginalized",
             ):
-                lag_variance = two_component.stationary_lag_variance(
-                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], _rqp.x_c, _rqp.x_s
-                )
+                lag_variance = two_component.stationary_lag_variance(_pset)
                 if self.initial_delta_lag == "scaled_stationary_marginalized":
                     lag_variance *= params["initial_lag_variance_multiplier"]
 
@@ -311,28 +315,21 @@ class TwoComponentTimingModel(_TimingModelBase):
             )
         elif self.state_coordinates == "phic_omgc_xsdlag":
             F, Q, B = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
-                dts=self.dts,
-                tau=params["tau"],
-                ratio=params["ratio"],
-                Q_xitot=params["Q_xitot"],
-                p_xic=params["p_xic"],
-                omgc_dot=delta_omgc_dot,
+                dts=self.dts, params=_pset, omgc_dot=delta_omgc_dot
             )
             xsdlag_variance: Scalar = 0.0
             if self.initial_delta_lag in (
                 "stationary_marginalized",
                 "scaled_stationary_marginalized",
             ):
-                xsdlag_variance = two_component.stationary_xsdlag_variance(
-                    _rqp.Q_xic, _rqp.Q_xis, params["tau"], params["ratio"]
-                )
+                xsdlag_variance = two_component.stationary_xsdlag_variance(_pset)
                 if self.initial_delta_lag == "scaled_stationary_marginalized":
                     xsdlag_variance *= params["initial_lag_variance_multiplier"]
             x0, P0 = two_component.make_initial_state_phic_omgc_xsdlag(
                 delta_phic_0,
                 delta_omgc_0,
                 delta_lag_0,
-                x_s=_rqp.x_s,
+                x_s=_pset.x_s,
                 xsdlag_variance=xsdlag_variance,
             )
         else:

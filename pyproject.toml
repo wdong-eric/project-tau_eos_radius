@@ -1,7 +1,7 @@
 [project]
 name = "psrspin"
 version = "0.0.0-dev"
-description = "State-space Pulsar INference (SPIN) with PINT and Discovery"
+description = "State-space Pulsar INference (SPIN) with Enterprise, PINT/Tempo2, and Discovery"
 authors = [
     {name = "Wenhao Dong",email = "wddong@student.unimelb.edu.au"}
 ]
@@ -9,10 +9,12 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "arviz>=0.16.0",
+    "cloudpickle>=3",
     "corner>=2.2.3",
     "discovery",
+    "enterprise-pulsar>=3.5.0",
     "jax>=0.9.0.1",
-    "jaxns>=2.6.9",
+    "jaxns>=3.0.0",
     "jaxtyping>=0.3.11",
     "marimo>=0.20.2",
     "matplotlib>=3.10.8",
@@ -22,6 +24,7 @@ dependencies = [
     "pydantic>=2.7.0",
     "scienceplots>=2.2.1",
     "scipy>=1.13.0",
+    "sympy>=1.14.0",
     "tomlkit>=0.14.0",
     "tqdm>=4.67.3",
     "xarray>=2024.1.0",
@@ -31,11 +34,16 @@ dependencies = [
 psrspin = "psrspin.cli:main"
 
 [project.optional-dependencies]
+# Experimental initializer; production NUTS does not import BlackJAX.
+pathfinder = ["blackjax==1.6.2"]
 # Optional extras are project features that are installed only when requested.
 # Use `uv sync --extra cuda` on Linux HPC machines to pull the CUDA-enabled JAX stack.
 cuda = [
     # Guard this extra to Linux because JAX CUDA wheels are not published for macOS.
     "jax[cuda12]>=0.9.0.1; sys_platform == 'linux'",
+]
+tempo = [
+    "libstempo>=2.5.1",
 ]
 
 [tool.uv]

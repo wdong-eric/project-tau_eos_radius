@@ -6,7 +6,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, GaussianTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    GaussianTimingConfig,
+    MeasurementConfig,
+)
 from psrspin.observations import SpinPulsar
 from psrspin.observations.design import (
     build_discovery_linear_model,
@@ -323,8 +328,14 @@ def test_gaussian_mode_requires_matching_retained_columns_and_units(missing):
 def test_coeval_rows_keep_distinct_unaveraged_frequency_responses():
     spin_pulsar = _spin_pulsar(retain_timing=False)
     measurement = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), measurement

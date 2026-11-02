@@ -6,9 +6,10 @@ state-space formulation.
 ## Data and likelihood flow
 
 1. `load_run_config` validates one versioned TOML file and resolves its paths.
-2. Observational runs use PINT to evaluate `.par/.tim` once. Synthetic work
+2. Observational runs read prepared Feather input, or use Enterprise with PINT
+   or Tempo2 to evaluate `.par/.tim` once, export Feather, and read it. Synthetic work
    constructs `SpinPulsar` and passes it directly to `assemble_runtime`.
-   Sampling never calls PINT.
+   Sampling never calls either timing engine.
 3. `TimingObservationModel` combines Discovery EFAC/EQUAD and
    singleton-inclusive ECORR with the parameter-independent timing-block
    geometry. Discovery also supplies Fourier responses, power-law coefficient
@@ -16,14 +17,17 @@ state-space formulation.
 4. `TwoComponentTimingModel` or `OneComponentTimingModel` supplies only the
    physical state dynamics used by `HybridModel`.
 5. One Kalman scan produces the whitened residual and combined whitened design
-   matrix; the normalized likelihood includes every retained TOA.
+   matrix; the likelihood includes every retained TOA, including the first
+   measurement block. Zero padding adds no realized observations.
 6. `ParameterRegistry` assigns every public likelihood parameter one owner and
-   one proper prior or fixed value. It creates the same NumPyro model for NUTS
-   and local jaxns.
+   one proper prior or fixed value. Its NumPyro builder serves NUTS and its
+   native JAXNS builder serves local nested sampling. Both preserve the declared
+   joint base-prior density and the same covariance-support rejection in the likelihood.
 
 ```text
-PINT .par/.tim ---------> SpinPulsar
-synthetic construction -> SpinPulsar
+.par/.tim -> Enterprise (PINT or Tempo2) -> Feather -> SpinPulsar
+prepared Feather ---------------------------------> SpinPulsar
+synthetic construction ---------------------------> SpinPulsar
 CONFIG.toml + SpinPulsar
   -> TimingObservationModel + marginalized linear components
   -> physical 2C or 1C dynamics
@@ -38,9 +42,9 @@ CONFIG.toml + SpinPulsar
   pulse-emission clock, reference spin frequency, and optional timing-column
   units. Construction validates their shared row order and scientific contract.
   `pulsar.toas` holds the relative SSB clock; `state_time_s` holds the relative
-  pulse-emission clock. `pulsar.flags` preserves PINT's resolved flags in this
+  pulse-emission clock. `pulsar.flags` preserves the timing engine's flags in this
   same row order, with `None` for missing values. The measurement view checks
-  coverage of the selected flag. No live PINT objects are retained.
+  coverage of the selected flag. No live timing-engine objects are retained.
 - `psrspin.parameters.ParameterRegistry`: exact likelihood-coordinate names;
   no aliases, derived defaults, or hidden prior transforms.
 - `psrspin.observations.TimingObservationModel`: the one public owner of
@@ -51,20 +55,31 @@ CONFIG.toml + SpinPulsar
   `improper_flat_marginalized`; the explicit `gaussian_marginalized` alternative
   requires matching labels, units, and a proper covariance.
 - `psrspin.hybrid.HybridModel`: one assembled physical, measurement, and linear
-  design model with a JAX-float64 normalized likelihood.
-- `psrspin.runtime.RuntimeComponents`: the five top-level runtime products:
-  `config`, `spin_pulsar`, `hybrid_model`, `registry`, and `numpyro_model`.
+  design model with a JAX-float64 marginal log likelihood. Gaussian normalization
+  is included when all marginalized priors are proper. Improper-flat terms are
+  integrated relative to their declared coefficient measure, leaving an
+  arbitrary absolute normalization. Priors on explicit parameters are applied
+  by the registry-built inference model.
+- `psrspin.runtime.RuntimeComponents`: the four top-level runtime products:
+  `config`, `spin_pulsar`, `hybrid_model`, and `registry`. Execution uses the
+  registry to construct only the selected backend's model.
   Scientific collaborators are reached through `hybrid_model`, not duplicated
   here.
-- `psrspin.config.RunConfig`: strict schema v2 with unknown fields rejected;
-  schema-v1 run configurations are unsupported.
+- `psrspin.config.RunConfig`: strict schema v3 with unknown fields rejected;
+  older run configurations require explicit migration.
   `measurement.selection_flag` selects the exact flag key used to group
-  measurement noise. `measurement.equad_convention` declares `t2equad`
+  EFAC/EQUAD noise. `measurement.equad_convention` declares `t2equad`
   (`EFAC^2 * (sigma_TOA^2 + EQUAD^2)`) or `tnequad`
   (`EFAC^2 * sigma_TOA^2 + EQUAD^2`). The runtime forwards this validated
-  configuration to Discovery's measurement factory. ECORR stays separate
-  with `enterprise=False` singleton supports. PINT environment settings come
-  from the `.par` file or pinned-PINT defaults.
+  configuration to Discovery's measurement factory with ECORR disabled.
+  Required `measurement.ecorr_selection` declarations select exact flag/value
+  pairs or all observed values of a flag, with a separate amplitude per pair.
+  An empty list disables ECORR. Enterprise builds epochs independently within
+  each selection using relative barycentric TOAs, a strict one-second window
+  anchored on the epoch's first TOA, and `nmin=1` to retain singletons.
+  Overlapping supports add covariance, and ECORR parameter names include both
+  flag and value: `{pulsar}_{flag}_{value}_log10_ecorr`. Timing settings come from the
+  `.par` file and the selected engine's loading behavior through Enterprise.
   Measurement priors and fixed values live under `[measurement.parameters]` as
   case-sensitive full-name glob patterns. Runtime assembly requires exactly one
   match for each measurement name and at least one use of each pattern. It
@@ -74,6 +89,49 @@ CONFIG.toml + SpinPulsar
 - `psrspin.hybrid.HybridModel.simulate_hybrid_residuals`: one fixed-linearization
   residual simulator using the assembled physical dynamics, Discovery
   measurement terms, and marginalized linear components in dataset array order.
+
+## Torque covariance and priors
+
+Two-component configurations require `physical.torque_noise.covariance`, a
+symmetric 2-by-2 matrix of expression strings. Its coordinates are `(xi_c, xi_s)`,
+the stochastic torques divided by total inertia; entries are continuous-time
+intensities in `rad^2 s^-3`. Noise parameter names are chosen by the configuration
+and declared under `[parameters]`, alongside `tau`, `ratio`, and other physical
+parameters. For example, the former independent-noise parametrization is:
+
+```toml
+[physical.torque_noise]
+covariance = [
+    ["Q_c / (1 + ratio)**2", "0"],
+    ["0", "Q_xitot - Q_c / (1 + ratio)**2"],
+]
+```
+
+SymPy simplifies expressions and checks symbolic symmetry at setup. Runtime
+assembly compiles a JAX evaluator once; sampling evaluates it numerically.
+The physical builders receive `TwoComponentParamSet(tau, ratio, C_xi)` and use
+the full covariance, including its off-diagonal entry, in both coordinate systems.
+
+All parameter declarations define the joint base prior `p0(z)`. The physical
+prior is `p_phys(z) = p0(z) * indicator[C_xi(z) is PSD] / alpha`, where `alpha`
+is the covariance-valid probability under `p0`. Conditioning can change the
+noise and ratio marginals; no parameter receives an automatic conditional bound.
+`HybridModel.log_likelihood` checks finite numerical PSD support before physical
+likelihood evaluation, using `jax.lax.cond` to return `-inf` for invalid proposals.
+Singular and zero covariances are allowed, with the roundoff convention documented
+in `_factor_torque_covariance`. Prior-mass estimation uses this same criterion.
+
+NUTS optionally accepts `[sampler.reparameterization]` with one sampled `parameter`
+and expression-valued `lower` and/or `upper` bounds. The registry compiles these
+once, draws the selected uniform or log-uniform parameter last, and intersects
+the evaluated bounds with its numeric base-prior interval. A `log(w)` factor,
+where `w` is the retained base-prior mass, preserves the joint-conditioned target.
+Users must ensure their bounds cover every covariance-valid value at each parent
+setting; coverage is not inferred. Empty intervals receive `-inf`, and the
+covariance guard still applies. JAXNS and `alpha` estimation use the base priors.
+
+The hard support boundary can cause NUTS divergences; correct rejection does not
+establish adequate mixing. Check sampler diagnostics for each configuration.
 
 ## Two-component state coordinates
 
@@ -101,8 +159,7 @@ Simulated state columns follow this setting; the third column is not always a
 superfluid frequency. Equal random seeds need not produce identical realizations
 across coordinate choices because covariance factorizations can differ.
 
-The common explicit physical parameters are `tau`, `ratio`, `Q_xitot`, and
-`p_xic`. The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
+The `phase_spin_spindown` mode either retains `delta_phic_0`, `delta_omgc_0`, and
 `delta_omgc_dot` as explicit parameters or integrates their physical response
 columns under an improper flat prior after KF whitening. The two-component-only
 `initial_delta_lag` mode selects one of three priors independently of the state
@@ -117,16 +174,69 @@ coordinates:
 An explicit `delta_lag_0` always retains its physical rad/s units and prior.
 With marginalization, the conditional `P0` has only its third diagonal entry
 nonzero. In scaled coordinates its stationary value is
-`tau * (ratio**2 * Q_xic + Q_xis) / 2`, evaluated directly to avoid division by
-`x_s**2`. The multiplier, when selected, is applied once to this variance.
+`tau * (ratio**2 * C11 - 2 * ratio * C12 + C22) / 2`, where `Cij` are entries of
+`C_xi`. The implementation evaluates this through nonnegative factorized torque
+contributions to reduce cancellation. The original-coordinate variance divides
+this value by `x_s**2`. The multiplier, when selected, is applied once.
 Phase and common-spin uncertainty handled by sampling or external marginalization
 is not counted again in `P0`. Stationarity here refers to the relaxing departure,
 not the full phase/frequency process.
 
 Discovery parameter names are retained exactly as produced by its pinned
-factories. In the deterministic `Q_xitot=0` limit,
+factories. In the deterministic `C_xi=0` limit,
 `ratio` must also be fixed when recovering an explicit `delta_lag_0`, because
 the crust mean identifies only their product `x_s * delta_lag_0`.
+
+## Input configuration and migration
+
+Direct input evaluates the chosen timing engine and writes the full prepared
+dataset to `feather_path` on every load:
+
+```toml
+schema_version = 3
+
+[input]
+kind = "partim"
+timing_engine = "pint" # or "tempo2"
+parfile = "data/source.par"
+timfile = "data/source.tim"
+feather_path = "prepared/source.feather"
+allow_reduced_precision = false
+ignore_first_days = 0.0
+```
+
+For production on OzSTAR, preprocess once and replace the input section with:
+
+```toml
+[input]
+kind = "feather"
+path = "prepared/source.feather"
+ignore_first_days = 0.0
+```
+
+All paths are relative to the TOML file unless absolute. Feather input requires
+the psrspin metadata written by `export_pint_feather` or `export_tempo2_feather`;
+an ordinary Enterprise Feather file is insufficient. Precision is established
+during preprocessing, so `allow_reduced_precision` belongs only to partim input.
+Repeated Tempo2 loads can crash in the current OzSTAR image; use a fresh Python
+process for each Tempo2 export. Feather reads do not construct a native pulsar.
+
+Both inputs apply `ignore_first_days` after loading the full prepared dataset.
+The cut retains complete measurement blocks and rebases both clocks. Exported
+files remain uncut so saved runs apply the same cut exactly once.
+
+To migrate a schema-v2 run config, set `schema_version = 3`, retain its existing
+par/tim fields, and add `kind = "partim"`, `timing_engine = "pint"`, and an explicit
+`feather_path`. Alternatively, prepare Feather and replace the entire input
+section as above. Two-component configs, including in-memory configurations,
+also require the explicit torque covariance shown above. Keeping the old noise
+expressions preserves the likelihood parametrization, but joint prior conditioning
+changes the prior from the former conditional-bound convention.
+There is no automatic migration, including for completed-run configs used by
+`corner`. Migrating a config does not certify numerical equivalence to an old
+timing evaluation. Preserve historical results and configs before migrating;
+do not treat newly generated Feather as the original run's input snapshot.
+Study-manifest and checkpoint schema versions are independent of this run schema.
 
 ## Command and artifacts
 
@@ -135,15 +245,15 @@ psrspin run CONFIG.toml
 psrspin corner RUN_DIRECTORY [--save-to PATH] [--parameters NAME [NAME ...]]
 ```
 
-The `run` command executes an observational configuration and requires PINT
-`.par/.tim` input. Synthetic workflows instead call
-`assemble_runtime(config, spin_pulsar)`. Only output location and progress display
-can be overridden for `run`; scientific and sampler settings remain in TOML.
+The `run` command executes an observational configuration with partim or Feather
+input. Synthetic workflows instead call `assemble_runtime(config, spin_pulsar)`.
+Output location, progress display, and `ignore_first_days` can be overridden for
+`run`; other scientific and sampler settings remain in TOML.
 
-The `corner` command post-processes completed schema-v2 run directories containing
+The `corner` command post-processes completed schema-v3 run directories containing
 `resolved_config.toml` and `samples.nc`. It resolves each plotted name from the
 exact physical/linear declarations or the measurement pattern matcher, without
-rerunning PINT or requiring unused patterns to appear in the selected samples.
+loading timing inputs or requiring unused patterns to appear in the selected samples.
 It displays the figure interactively unless `--save-to` is supplied, and
 `--parameters` optionally selects a subset.
 
@@ -153,25 +263,52 @@ Each run records:
 - `samples.nc`
 - `sampler_diagnostics.json`
 - for NUTS, `nuts_checkpoint.pkl`
-- for jaxns, `ns_results.json`, `nested_checkpoint.json`, and `evidence.json`
+- for JAXNS, `ns_results.pkl`, a `nested_checkpoint/` directory, and `evidence.json`
 
-Observational runs additionally copy the configured top-level `.par` and `.tim`
-files as exact bytes under `inputs/`. The current workflow does not use nested
-timing-file `INCLUDE` trees, so the runtime does not implement speculative tree
-discovery or path rewriting. In the persisted `resolved_config.toml`, the PINT
-input paths name those copies relative to the output directory and
-`output.directory = "."`, making it an output-local replay recipe. Synthetic
-runs assembled from in-memory `SpinPulsar` do not create `inputs/`.
+Observational runs copy the full prepared Feather file as exact bytes under
+`inputs/`. Direct partim runs also retain the top-level `.par` and `.tim` files
+for provenance, without discovering or rewriting nested `INCLUDE` trees. The
+persisted `resolved_config.toml` uses Feather input with a path relative to the
+output directory, preserves `ignore_first_days`, and sets `output.directory =
+"."`. Replay therefore reads the saved timing products without invoking a timing
+engine. Synthetic runs assembled from in-memory `SpinPulsar` do not create
+`inputs/`.
 
 An output directory is a trusted single-run workspace: the user must not point
 unrelated runs or concurrent writers at the same directory. The runtime does
 not add a lock, dataset fingerprint, or second resume-identity protocol around
 that convention. It enforces the pinned Discovery revision and logs that
 revision together with the main dataset and block dimensions. Final artifacts
-are published atomically. Jaxns retains its native checkpoint/results files and
-their schema-v3 sampler-compatibility checks; the checkpoint metadata contains
-no separate run identity. Nested evidence is marked complete only when jaxns
-reports the requested `dlogZ` termination criterion.
+are published atomically. JAXNS owns native checkpoint publication, schema and
+checksum checks, and continuation. The caller is responsible for compatible
+model and sampler settings. Existing weighted results are loaded without
+rerunning the sampler or rewriting `ns_results.pkl`.
+
+`root_alloc_degree_per_dim` times the sampled dimension sets the initial root
+population. `allocation_target` selects where additional sampling is allocated.
+`dlogz` is the remaining-evidence fraction used to bound each depth pass;
+`logz_uncertainty` is the outer classic log-evidence uncertainty target.
+`unlimited_samples=True` lets native buffers grow without a finite sample cap.
+`checkpoint_every_s` controls the minimum time between periodic checkpoints at
+completed depth boundaries. `posterior_samples` controls the final equal-weight
+resample count, not the nested exploration effort or independent-sample count.
+
+Nested output is marked converged when JAXNS returns no hard-stop reason and
+the classic estimated log-evidence uncertainty meets the configured target.
+That precision estimate does not certify that all likelihood modes were found.
+Diagnostic artifacts are written before an unmet goal raises an error.
+
+JAXNS retains covariance-invalid draws with zero likelihood, so its raw evidence
+is `Z_base`. `evidence.json` preserves `log_z_mean` and `log_z_uncert` and adds
+`log_z_phys = log_z_mean - log(alpha)`. For two-component runs, independent base-prior
+draws estimate `alpha` using covariance evaluations only; `prior_mass` records
+the estimate, accepted count, draw count, and seed (`sampler.seed + 2`).
+`prior_mass_est_draws` defaults to 100,000. One-component runs use analytic
+`alpha = 1`. Zero accepted draws leave `log_z_phys` null and emit a warning;
+they do not establish that the true probability is zero. The correction is a
+point estimate: alpha uncertainty is not currently estimated or propagated,
+and `log_z_uncert` remains the raw JAXNS uncertainty. Posterior samples and
+normalized weights need no correction; NetCDF evidence attributes remain raw.
 
 Jaxns runs with active improper-flat components emit a warning and still save
 their computed evidence. Absolute evidence depends on arbitrary improper-prior
@@ -187,12 +324,13 @@ this.
   whitening.
 - `psrspin.statespace`: the stable facade for the complete state-space
   formulation, including its physical models and filtering operations.
-- `psrspin.observations`: canonical timing data, one-shot PINT preprocessing,
+- `psrspin.observations`: canonical timing data, Enterprise PINT/Tempo2 preprocessing
+  and Feather persistence,
   pinned-Discovery measurement noise and marginalized design construction, and
   timing-block observation geometry.
-- `psrspin.inference`: NUTS and nested-sampling execution plus posterior
-  plotting; priors come from the registry.
-- `psrspin.hybrid`: the assembled model, normalized likelihood, and
+- `psrspin.inference`: NUTS and native JAXNS execution, weighted-result loading,
+  posterior resampling, and NUTS diagnostics; priors come from the registry.
+- `psrspin.hybrid`: the assembled model, marginal log likelihood, and
   residual-space injection; it is not a native-TOA writer.
 - `psrspin.reference`: independent NumPy/SciPy three-/four-state Van Loan and
   dense-covariance checks, never a selectable production backend.

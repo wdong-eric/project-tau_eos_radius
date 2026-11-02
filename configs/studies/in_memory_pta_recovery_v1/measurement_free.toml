@@ -1,0 +1,104 @@
+# Gate 2 for the in-memory PTA-style recovery study. It uses the same model and
+# injected realization as gate 1, but now samples all backend-A noise terms.
+schema_version = 3
+
+[measurement]
+selection_flag = "be"
+ecorr_selection = [{ kind = "all_values", flag = "be" }]
+equad_convention = "t2equad"
+
+[physical]
+kind = "two_component"
+
+# Thirty positive DM frequencies create 60 sine/cosine columns, spanning
+# periods from 1092 days to 36.4 days. No chromatic or achromatic robustness GP
+# is present, and no PINT timing columns are retained before the native stage.
+
+[physical.torque_noise]
+covariance = [["Q_c / (1 + ratio)**2", "0"], ["0", "Q_xitot - Q_c / (1 + ratio)**2"]]
+[linear_components]
+n_dm_fourier_modes = 30
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 0
+
+[parameters.tau]
+kind = "log_uniform"
+low = 1296000.0
+high = 20736000.0
+
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_dot]
+kind = "uniform"
+low = -4.0e-18
+high = 4.0e-18
+
+# These bounds condition the injection study; they are not a population prior.
+[parameters.ratio]
+kind = "log_uniform"
+low = 0.01
+high = 2.0
+
+# The joint base prior is conditioned on positive-semidefinite torque covariance.
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.delta_phic_0]
+kind = "uniform"
+low = -0.02
+high = 0.03
+
+[parameters.delta_omgc_0]
+kind = "uniform"
+low = -3.0e-9
+high = 1.0e-9
+
+[parameters.delta_lag_0]
+kind = "uniform"
+low = -4.0e-9
+high = 1.6e-8
+
+[measurement.parameters."*_efac"]
+kind = "log_uniform"
+low = 0.5
+high = 2.0
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "uniform"
+low = -8.5
+high = -5.5
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "uniform"
+low = -8.5
+high = -5.5
+
+[parameters."J1234+5678_dmGP_gamma"]
+kind = "fixed"
+value = 2.5
+
+[parameters."J1234+5678_dmGP_log10_A"]
+kind = "fixed"
+value = -13.3
+
+[sampler]
+backend = "nuts"
+seed = 947
+num_warmup = 1000
+num_samples_per_chain = 2000
+checkpoint_every = 250
+num_chains = 4
+chain_method = "sequential"
+target_accept = 0.95
+
+[output]
+directory = "generated_by_study"

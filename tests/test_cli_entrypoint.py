@@ -34,7 +34,7 @@ def test_cli_exposes_only_operational_run_overrides(capsys):
     assert "--output-directory" in help_text
     assert "--no-progress" in help_text
     assert "--ignore-first-days" in help_text
-    assert "PINT-backed" in help_text
+    assert "par/tim or Feather input" in help_text
     assert "--prior" not in help_text
     assert "--model" not in help_text
 
@@ -66,12 +66,16 @@ def test_cli_dispatches_the_resolved_config(monkeypatch, tmp_path):
     assert captured["progress_bar"] is False
 
 
-@pytest.fixture
-def time_cut_config_path(tmp_path):
+@pytest.fixture(params=["partim", "feather"])
+def time_cut_config_path(tmp_path, request):
     source = config_module.load_run_config(
         Path(__file__).parents[1] / "configs" / "psrspin.example.toml"
     )
     payload = source.model_dump()
+    if request.param == "feather":
+        payload["input"] = {"kind": "feather", "path": tmp_path / "source.feather"}
+    else:
+        payload["input"]["feather_path"] = tmp_path / "source.feather"
     payload["input"]["ignore_first_days"] = 12.5
     payload["output"]["directory"] = tmp_path / "original"
     config = config_module.RunConfig.model_validate(payload)
@@ -103,10 +107,11 @@ def test_cli_time_cut_override_preserves_or_replaces_saved_value(
 
     dispatched = captured["config"]
     assert isinstance(dispatched, config_module.RunConfig)
-    assert isinstance(dispatched.input, config_module.PintInputConfig)
+    assert type(dispatched.input) is type(original.input)
     assert dispatched.input.ignore_first_days == expected_days
-    assert dispatched.input.parfile == original.input.parfile
-    assert dispatched.input.timfile == original.input.timfile
+    assert dispatched.input.model_dump(exclude={"ignore_first_days"}) == (
+        original.input.model_dump(exclude={"ignore_first_days"})
+    )
     assert dispatched.output.directory == output.resolve()
     assert config_module.load_run_config(time_cut_config_path) == original
 
@@ -126,7 +131,7 @@ def test_cli_time_cut_rejects_invalid_days_before_execution(
         )
 
 
-def test_cli_time_cut_requires_pint_input(time_cut_config_path, monkeypatch):
+def test_cli_time_cut_requires_configured_input(time_cut_config_path, monkeypatch):
     source = config_module.load_run_config(time_cut_config_path)
     payload = source.model_dump()
     payload["input"] = None
@@ -134,10 +139,10 @@ def test_cli_time_cut_requires_pint_input(time_cut_config_path, monkeypatch):
     time_cut_config_path.write_text(config_module.resolved_config_toml(config))
     monkeypatch.setattr(
         cli, "_execute",
-        lambda *args, **kwargs: pytest.fail("Missing PINT input reached runtime execution"),
+        lambda *args, **kwargs: pytest.fail("Missing input reached runtime execution"),
     )
 
-    with pytest.raises(ValueError, match="input|PINT"):
+    with pytest.raises(ValueError, match="requires a configured input"):
         cli.main(["run", str(time_cut_config_path), "--ignore-first-days", "0"])
 
 
@@ -185,6 +190,9 @@ def corner_run(tmp_path):
     declarations["*_log10_ecorr"] = FixedParameterSpec(value=-7.0)
     config = source.model_copy(
         update={
+            "input": config_module.FeatherConfig(
+                kind="feather", path=tmp_path / "inputs/source.feather"
+            ),
             "measurement": source.measurement.model_copy(
                 update={"parameters": declarations}
             )
@@ -210,13 +218,13 @@ def corner_run(tmp_path):
     "selection",
     [None, ["J1234+5678_A_efac"], ["J1234+5678_A_log10_t2equad", "tau"]],
 )
-def test_corner_resolves_saved_exact_and_patterned_priors_without_pint(
+def test_corner_resolves_saved_exact_and_patterned_priors_without_timing_input(
     corner_run, monkeypatch, selection
 ):
     import arviz as az
 
     from psrspin.inference import plots
-    from psrspin.observations import pint
+    from psrspin.observations import SpinPulsar
 
     source = config_module.load_run_config(corner_run / "resolved_config.toml")
     original = source.model_dump()
@@ -225,9 +233,10 @@ def test_corner_resolves_saved_exact_and_patterned_priors_without_pint(
     monkeypatch.setattr(plots, "make_cornerplot", lambda **kwargs: captured.update(kwargs))
 
     def unexpected_preprocessing(*args, **kwargs):
-        pytest.fail("corner must resolve saved priors without running PINT")
+        pytest.fail("corner must resolve saved priors without loading timing input")
 
-    monkeypatch.setattr(pint, "load_spin_pulsar_from_pint", unexpected_preprocessing)
+    monkeypatch.setattr(SpinPulsar, "from_partim", unexpected_preprocessing)
+    monkeypatch.setattr(SpinPulsar, "from_feather", unexpected_preprocessing)
     cli._plot_corner(
         corner_run,
         save_to=corner_run / "corner.png",

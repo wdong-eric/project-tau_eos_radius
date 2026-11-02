@@ -1,0 +1,82 @@
+# One synthetic realization on J0740 geometry, shared across three fits.
+# All flat coefficients are conditional injection values in native coordinates.
+# Initial lag is drawn from its proper stationary distribution.
+schema_version = 2
+output_directory = "../../../results-physical-recovery/j0740-residual-recovery-v1"
+hdi_probability = 0.94
+dense_validation_blocks = 32
+
+[dataset]
+kind = "partim"
+timing_engine = "pint"
+feather_path = "prepared/J0740+6620.feather"
+parfile = "../../../data/nanograv/narrowband/J0740+6620/J0740+6620-PINT_20220302-noDMX-noWNfit.par"
+timfile = "../../../data/nanograv/narrowband/J0740+6620/J0740+6620_PINT_20220302.nb.tim"
+allow_reduced_precision = false
+
+[injection]
+config = "physical_fixed_nuisance.toml"
+
+[injection.truth]
+tau = 5184000.0
+lag = 0.0
+ratio = 0.1
+Q_xitot = 1e-27
+Q_c = 2.42e-28
+"J0740+6620_Rcvr1_2_GUPPI_efac" = 1.05
+"J0740+6620_Rcvr1_2_GUPPI_log10_t2equad" = -6.5
+"J0740+6620_f_Rcvr1_2_GUPPI_log10_ecorr" = -6.5
+"J0740+6620_Rcvr_800_GUPPI_efac" = 1.05
+"J0740+6620_Rcvr_800_GUPPI_log10_t2equad" = -6.5
+"J0740+6620_f_Rcvr_800_GUPPI_log10_ecorr" = -6.5
+"J0740+6620_dmGP_gamma" = 2.5
+"J0740+6620_dmGP_log10_A" = -13.3
+
+[injection.flat_coefficients]
+delta_phic_0 = 0.0
+delta_omgc_0 = 0.0
+delta_omgc_dot = 0.0
+PX = 0.0
+ELONG = 0.0
+ELAT = 0.0
+PMELONG = 0.0
+PMELAT = 0.0
+PB = 0.0
+PBDOT = 0.0
+A1 = 0.0
+M2 = 0.0
+SINI = 0.0
+TASC = 0.0
+EPS1 = 0.0
+EPS2 = 0.0
+FD1 = 0.0
+FD2 = 0.0
+FD3 = 0.0
+JUMP1 = 0.0
+
+[[cases]]
+name = "physical_fixed_nuisance"
+fit_config = "physical_fixed_nuisance.toml"
+correlation_pairs = [["tau", "Q_xitot"], ["ratio", "Q_c"], ["Q_xitot", "kappa1"], ["Q_xitot", "kappa2"]]
+
+[[cases.realizations]]
+simulation_seed = 20260906
+sampler_seed = 731
+
+[[cases]]
+name = "measurement_free"
+fit_config = "measurement_free.toml"
+correlation_pairs = [["tau", "Q_xitot"], ["ratio", "Q_c"], ["Q_xitot", "kappa1"], ["Q_xitot", "kappa2"], ["Q_xitot", "J0740+6620_Rcvr1_2_GUPPI_log10_t2equad"], ["Q_xitot", "J0740+6620_Rcvr_800_GUPPI_log10_t2equad"]]
+
+[[cases.realizations]]
+simulation_seed = 20260906
+sampler_seed = 947
+
+[[cases]]
+name = "measurement_dm_free"
+fit_config = "measurement_dm_free.toml"
+correlation_pairs = [["tau", "Q_xitot"], ["ratio", "Q_c"], ["Q_xitot", "kappa1"], ["Q_xitot", "kappa2"], ["Q_xitot", "J0740+6620_Rcvr1_2_GUPPI_log10_t2equad"], ["Q_xitot", "J0740+6620_Rcvr_800_GUPPI_log10_t2equad"], ["tau", "J0740+6620_dmGP_log10_A"], ["Q_xitot", "J0740+6620_dmGP_log10_A"]]
+
+[[cases.realizations]]
+simulation_seed = 20260906
+sampler_seed = 1151

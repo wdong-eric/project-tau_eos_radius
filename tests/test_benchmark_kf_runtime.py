@@ -31,13 +31,26 @@ def test_coordinate_comparison_adds_only_a_baseline_counterpart():
 
 
 @pytest.mark.parametrize("compare", [False, True])
-def test_cli_passes_coordinate_comparison_to_custom_baseline(tmp_path, monkeypatch, compare):
+def test_cli_passes_coordinate_comparison_to_custom_baseline(
+    tmp_path, monkeypatch, compare
+):
     output = tmp_path / "comparison.json"
     argv = [
-        str(SCRIPT), "--output", str(output),
-        "--base-n-toas", "24", "--n-toas", "24",
-        "--base-block-size", "3", "--block-sizes", "3",
-        "--base-fourier-coefficients", "0", "--fourier-coefficients", "0",
+        str(SCRIPT),
+        "--output",
+        str(output),
+        "--base-n-toas",
+        "24",
+        "--n-toas",
+        "24",
+        "--base-block-size",
+        "3",
+        "--block-sizes",
+        "3",
+        "--base-fourier-coefficients",
+        "0",
+        "--fourier-coefficients",
+        "0",
     ]
     if compare:
         argv.append("--compare-state-coordinates")
@@ -52,7 +65,11 @@ def test_cli_passes_coordinate_comparison_to_custom_baseline(tmp_path, monkeypat
     if compare:
         assert cases[1]["state_coordinates"] == "phic_omgc_xsdlag"
     for case in cases:
-        assert (case["n_toas"], case["block_size"], case["n_design_coeffs"]) == (24, 3, 0)
+        assert (case["n_toas"], case["block_size"], case["n_design_coeffs"]) == (
+            24,
+            3,
+            0,
+        )
 
 
 @pytest.fixture(scope="module", params=["phic_omgc_omgs", "phic_omgc_xsdlag"])
@@ -97,7 +114,7 @@ def test_fixture_has_exact_simultaneous_blocks_without_padding(canonical_case):
     assert spin_pulsar.omega_ref_rad_s == pytest.approx(2.0 * np.pi * 100.0)
 
 
-def test_fixture_uses_exact_discovery_parameters_and_dm_mode_count(
+def test_fixture_uses_exact_measurement_parameters_and_dm_mode_count(
     canonical_case,
 ):
     _, spin_pulsar, runtime = canonical_case
@@ -109,7 +126,7 @@ def test_fixture_uses_exact_discovery_parameters_and_dm_mode_count(
     assert hybrid_model.measurement_model.parameter_names == (
         "J1234+5678_A_efac",
         "J1234+5678_A_log10_t2equad",
-        "J1234+5678_A_log10_ecorr",
+        "J1234+5678_be_A_log10_ecorr",
     )
     assert hybrid_model.linear_design_model.parameter_names == (
         "J1234+5678_dmGP_gamma",
@@ -144,9 +161,17 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
         "shapes": ["(18, 4)"],
         "dtypes": ["float64"],
     }
-    assert inventory["groups"]["layout.padded_ecorr_support_mask"]["shapes"] == [
-        "(6, 3, 3)"
+    for name in (
+        "layout.ecorr_covariance_flat_index",
+        "layout.ecorr_covariance_coefficient_index",
+    ):
+        assert inventory["groups"][name]["shapes"] == ["(54,)"]
+        assert inventory["groups"][name]["logical_nbytes"] == 54 * 8
+    selection_indices = inventory["groups"][
+        "measurement.ecorr_selection_index_by_support"
     ]
+    assert selection_indices["shapes"] == ["(6,)"]
+    assert selection_indices["logical_nbytes"] == 6 * 8
     assert "layout.residual_s_by_block" not in inventory["groups"]
     assert "layout.omega_ref_rad_s_by_block" not in inventory["groups"]
     assert {
@@ -154,8 +179,35 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
     } == {
         "measurement.discovery_quantization_toa_s",
         "measurement.ecorr_support_rows",
+        "measurement.ecorr_selection_index_by_support",
     }
     assert np.isfinite(np.asarray(jax.jit(value)(theta)))
+
+
+@pytest.mark.parametrize("block_size", [1, 3])
+def test_preprocessing_reports_enterprise_basis_and_compact_support_bytes(block_size):
+    case = benchmark._case(
+        "preprocessing",
+        varied_axis="block_size",
+        n_toas=18,
+        block_size=block_size,
+        fourier_coefficients=4,
+    )
+    report = benchmark._worker_preprocessing(case)
+    n_epochs = 18 // block_size
+
+    assert report["actual_dimensions"]["n_ecorr_supports"] == n_epochs
+    assert report["actual_dimensions"]["ecorr_support_sizes"] == [block_size]
+    assert report["transient_enterprise_ecorr_support_matrix"] == {
+        "shape": [18, n_epochs],
+        "dtype": "float64",
+        "nbytes": 18 * n_epochs * 8,
+    }
+    assert report["compact_retained_ecorr_supports"] == {
+        "support_row_index_bytes": 18 * 8,
+        "selection_index_by_support_bytes": n_epochs * 8,
+        "total_logical_bytes": (18 + n_epochs) * 8,
+    }
 
 
 @pytest.mark.parametrize("coordinates", ["phic_omgc_omgs", "phic_omgc_xsdlag"])
@@ -186,7 +238,7 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
     benchmark._write_new_json(output, report)
     saved = json.loads(output.read_text())
 
-    assert saved["schema_version"] == 4
+    assert saved["schema_version"] == 5
     assert saved["artifact_type"] == "psrspin.canonical_runtime_benchmark"
     assert saved["case_specifications"] == cases
     assert saved["settings"]["worker_compilation_cache_policy"] == (
@@ -211,14 +263,23 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
 
 
 @pytest.mark.parametrize("fourier_coefficients", [0, 4])
-def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(fourier_coefficients):
+def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(
+    fourier_coefficients,
+):
     old_case = benchmark._case(
-        "original", varied_axis="none", n_toas=18, block_size=3,
+        "original",
+        varied_axis="none",
+        n_toas=18,
+        block_size=3,
         fourier_coefficients=fourier_coefficients,
     )
     new_case = benchmark._case(
-        "departure", varied_axis="state_coordinates", n_toas=18, block_size=3,
-        fourier_coefficients=fourier_coefficients, state_coordinates="phic_omgc_xsdlag",
+        "departure",
+        varied_axis="state_coordinates",
+        n_toas=18,
+        block_size=3,
+        fourier_coefficients=fourier_coefficients,
+        state_coordinates="phic_omgc_xsdlag",
     )
     assert old_case["state_coordinates"] == "phic_omgc_omgs"
     old_config = benchmark._runtime_config(old_case)
@@ -234,11 +295,27 @@ def test_coordinate_fixtures_preserve_priors_likelihood_and_gradient(fourier_coe
     spin = benchmark._synthetic_pulsar(old_case)
     old_runtime = benchmark.assemble_runtime(old_config, spin)
     new_runtime = benchmark.assemble_runtime(new_config, spin)
-    assert new_runtime.hybrid_model.physical_model.state_coordinates == "phic_omgc_xsdlag"
+    assert (
+        new_runtime.hybrid_model.physical_model.state_coordinates == "phic_omgc_xsdlag"
+    )
     assert old_runtime.registry.sampled_names == new_runtime.registry.sampled_names
-    old_value, old_theta, _ = benchmark._value_function(old_runtime)
+    old_value, old_theta, point = benchmark._value_function(old_runtime)
     new_value, new_theta, _ = benchmark._value_function(new_runtime)
     np.testing.assert_array_equal(new_theta, old_theta)
+    # Preserve the physical benchmark point across the noise-coordinate migration.
+    np.testing.assert_allclose(
+        [point["ratio"], point["Q_xitot"], point["Q_c"]],
+        [0.2, 1.0e-24, 5.76e-25],
+        rtol=1.0e-14,
+        atol=0.0,
+    )
+    crust_torque = point["Q_c"] / (1.0 + point["ratio"]) ** 2
+    np.testing.assert_allclose(
+        [crust_torque, point["Q_xitot"] - crust_torque],
+        [4.0e-25, 6.0e-25],
+        rtol=1.0e-14,
+        atol=0.0,
+    )
 
     old_result, old_gradient = jax.jit(jax.value_and_grad(old_value))(old_theta)
     new_result, new_gradient = jax.jit(jax.value_and_grad(new_value))(new_theta)

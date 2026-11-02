@@ -12,13 +12,13 @@ from psrspin.statespace.models import two_component
 def test_scaled_departure_transition_matches_drift_exponential(u, ratio):
     """The amplitude-state transition is inertia independent and retains the OU tail."""
     tau = 73.0
-    F, _, _ = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
-        dts=np.array([tau * u]),
+    params = two_component.TwoComponentParamSet(
         tau=tau,
-        omgc_dot=-8.0e-9,
         ratio=ratio,
-        Q_xitot=4.0e-24,
-        p_xic=0.61,
+        C_xi=np.diag([2.44e-24, 1.56e-24]),
+    )
+    F, _, _ = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
+        dts=np.array([tau * u]), params=params, omgc_dot=-8.0e-9
     )
 
     # In dimensionless time, use state (delta_phi_c / tau, delta_omega_c, a).
@@ -43,15 +43,20 @@ def test_scaled_departure_covariance_matches_noise_integral(ratio, u):
 
     def noise_response_outer_products(fraction):
         responses = expm(u * fraction * drift) @ torque_directions
+        crust, superfluid = responses.T
         return np.stack(
-            [np.outer(responses[:, i], responses[:, i]) for i in range(2)]
+            [
+                np.outer(crust, crust),
+                np.outer(superfluid, superfluid),
+                np.outer(crust, superfluid) + np.outer(superfluid, crust),
+            ]
         )
 
     integrated, _ = quad_vec(
         noise_response_outer_products, 0.0, 1.0, epsabs=0.0, epsrel=1.0e-12
     )
     scale = np.diag([tau, 1.0, 1.0])
-    crust, superfluid = Q_xitot * tau * u * (scale @ integrated @ scale)
+    crust, superfluid, cross = Q_xitot * tau * u * (scale @ integrated @ scale)
     noise_fractions = [0.0, 0.61, 1.0]
     if u > 0.0:
         # Independently locate each cross-covariance zero from the two responses.
@@ -60,17 +65,20 @@ def test_scaled_departure_covariance_matches_noise_integral(ratio, u):
                 superfluid[row, 2] / (superfluid[row, 2] - crust[row, 2])
             )
 
-    for p_xic in noise_fractions:
+    noise_cases = [(fraction, 0.0) for fraction in noise_fractions]
+    noise_cases.extend((0.61, correlation) for correlation in (-1.0, -0.5, 0.5, 1.0))
+    for crust_fraction, torque_correlation in noise_cases:
+        Q_xic = Q_xitot * crust_fraction
+        Q_xis = Q_xitot * (1.0 - crust_fraction)
+        C12 = torque_correlation * np.sqrt(Q_xic * Q_xis)
+        params = two_component.TwoComponentParamSet(
+            tau=tau, ratio=ratio, C_xi=np.array([[Q_xic, C12], [C12, Q_xis]])
+        )
         _, Q, _ = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
-            dts=np.array([tau * u]),
-            tau=tau,
-            omgc_dot=-8.0e-9,
-            ratio=ratio,
-            Q_xitot=Q_xitot,
-            p_xic=p_xic,
+            dts=np.array([tau * u]), params=params, omgc_dot=-8.0e-9
         )
         actual = np.asarray(Q)[0]
-        expected = p_xic * crust + (1.0 - p_xic) * superfluid
+        expected = (Q_xic * crust + Q_xis * superfluid + C12 * cross) / Q_xitot
         np.testing.assert_array_equal(actual, actual.T)
         if u == 0.0:
             np.testing.assert_array_equal(actual, np.zeros((3, 3)))
@@ -78,7 +86,9 @@ def test_scaled_departure_covariance_matches_noise_integral(ratio, u):
 
         # Scale by the contributing terms, so an actual zero is not judged by
         # relative error against its nearly cancelling residual.
-        contribution_scale = p_xic * np.abs(crust) + (1.0 - p_xic) * np.abs(superfluid)
+        contribution_scale = (
+            Q_xic * np.abs(crust) + Q_xis * np.abs(superfluid) + np.abs(C12 * cross)
+        ) / Q_xitot
         np.testing.assert_allclose(
             (actual - expected) / contribution_scale, 0.0, rtol=0.0, atol=1.0e-8
         )
@@ -112,19 +122,43 @@ def test_initial_condition_uses_delta_lag_and_zero_covariance():
 
 
 @pytest.mark.parametrize("ratio", [1.0e-12, 0.37, 100.0])
-@pytest.mark.parametrize("p_xic", [0.0, 0.61, 1.0])
+@pytest.mark.parametrize(
+    "crust_fraction, torque_correlation",
+    [
+        (0.0, 0.0),
+        (0.61, 0.0),
+        (1.0, 0.0),
+        (0.61, -1.0),
+        (0.61, 1.0),
+    ],
+)
 @pytest.mark.parametrize(
     "delta_lag_0, multiplier", [(-7.0e-6, 0.0), (0.0, 0.0), (0.0, 1.0), (0.0, 100.0)]
 )
-def test_scaled_initial_state_preserves_physical_prior(ratio, p_xic, delta_lag_0, multiplier):
+def test_scaled_initial_state_preserves_physical_prior(
+    ratio, crust_fraction, torque_correlation, delta_lag_0, multiplier
+):
     tau = 73.0
     lag = 1.2e-4
-    params = two_component.TwoComponentParamSet(ratio, 4.0e-24, p_xic)
-    lag_variance = two_component.stationary_lag_variance(
-        params.Q_xic, params.Q_xis, tau, params.x_c, params.x_s
+    Q_xic = 4.0e-24 * crust_fraction
+    Q_xis = 4.0e-24 * (1.0 - crust_fraction)
+    C12 = torque_correlation * np.sqrt(Q_xic * Q_xis)
+    params = two_component.TwoComponentParamSet(
+        tau=tau,
+        ratio=ratio,
+        C_xi=np.array([[Q_xic, C12], [C12, Q_xis]]),
     )
-    amplitude_variance = two_component.stationary_xsdlag_variance(
-        params.Q_xic, params.Q_xis, tau, ratio
+    lag_variance = two_component.stationary_lag_variance(params)
+    amplitude_variance = two_component.stationary_xsdlag_variance(params)
+    # The scaled lag is driven by xi_s - ratio * xi_c.
+    expected_amplitude_variance = 0.5 * tau * (
+        ratio**2 * Q_xic - 2.0 * ratio * C12 + Q_xis
+    )
+    np.testing.assert_allclose(
+        amplitude_variance,
+        expected_amplitude_variance,
+        rtol=2.0e-12,
+        atol=0.0,
     )
     x_old, P_old = map(
         np.asarray,
@@ -135,7 +169,9 @@ def test_scaled_initial_state_preserves_physical_prior(ratio, p_xic, delta_lag_0
     x, P = map(
         np.asarray,
         two_component.make_initial_state_phic_omgc_xsdlag(
-            -0.25, 3.5e-5, delta_lag_0,
+            -0.25,
+            3.5e-5,
+            delta_lag_0,
             x_s=params.x_s,
             xsdlag_variance=multiplier * amplitude_variance,
         ),
@@ -147,15 +183,20 @@ def test_scaled_initial_state_preserves_physical_prior(ratio, p_xic, delta_lag_0
     )
     np.testing.assert_allclose(P, T @ P_old @ T.T, rtol=2.0e-12, atol=0.0)
     np.testing.assert_array_equal(x, [-0.25, 3.5e-5, params.x_s * delta_lag_0])
-    np.testing.assert_array_equal(P, np.diag([0.0, 0.0, multiplier * amplitude_variance]))
+    np.testing.assert_array_equal(
+        P, np.diag([0.0, 0.0, multiplier * amplitude_variance])
+    )
 
     if multiplier == 1.0:
         # The relaxing coordinate retains its stationary variance after propagation.
         F, Q, _ = two_component.make_KFmats_FQB_phic_omgc_xsdlag(
             dts=tau * np.array([1.0e-8, 0.8, 40.0]),
-            tau=tau, ratio=ratio, Q_xitot=params.Q_xitot, p_xic=p_xic, omgc_dot=0.0,
+            params=params,
+            omgc_dot=0.0,
         )
-        propagated_variance = np.asarray(F)[:, 2, 2] ** 2 * P[2, 2] + np.asarray(Q)[:, 2, 2]
+        propagated_variance = (
+            np.asarray(F)[:, 2, 2] ** 2 * P[2, 2] + np.asarray(Q)[:, 2, 2]
+        )
         np.testing.assert_allclose(propagated_variance, P[2, 2], rtol=2.0e-12, atol=0.0)
 
 
@@ -165,25 +206,33 @@ def test_scaled_initial_state_requires_inertia_fraction():
         two_component.make_initial_state_phic_omgc_xsdlag(-0.25, 3.5e-5, -7.0e-6)
 
 
-def test_scaled_departure_builders_preserve_affine_dynamics():
+@pytest.mark.parametrize("C12", [0.0, -5.0e-25, 5.0e-25, -1.0e-24, 1.0e-24])
+def test_scaled_departure_builders_preserve_affine_dynamics(C12):
     """Both builders describe the same process under s = T x + offset."""
     tau = 73.0
     lag = 1.7e-3
     omgc_dot = -8.0e-9
     params = two_component.TwoComponentParamSet(
-        ratio=0.37, Q_xitot=4.0e-24, p_xic=0.61
+        tau=tau,
+        ratio=0.37,
+        C_xi=np.array(
+            [
+                [1.0e-24, C12],
+                [C12, 1.0e-24],
+            ]
+        ),
     )
     dts = tau * np.array([0.0, 0.03, 0.8, 4.0])
     F_old, Q_old, B_old = map(
         np.asarray,
         two_component.make_KFmats_FQB_phic_omgc_omgs(
-            dts=dts, tau=tau, lag=lag, omgc_dot=omgc_dot, **params._asdict()
+            dts=dts, params=params, lag=lag, omgc_dot=omgc_dot
         ),
     )
     F, Q, B = map(
         np.asarray,
         two_component.make_KFmats_FQB_phic_omgc_xsdlag(
-            dts=dts, tau=tau, omgc_dot=omgc_dot, **params._asdict()
+            dts=dts, params=params, omgc_dot=omgc_dot
         ),
     )
     T = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -params.x_s, params.x_s]])
@@ -212,14 +261,14 @@ def test_reduced_state_mean_matches_analytic_transient(delta_lag_0):
     delta_omgc_dot = -8.0e-9
     dts = tau * np.array([1.0e-6, 0.07, 0.8, 4.0])
 
+    params = two_component.TwoComponentParamSet(
+        tau=tau, ratio=ratio, C_xi=np.zeros((2, 2))
+    )
     F, _, B = two_component.make_KFmats_FQB_phic_omgc_omgs(
         dts=dts,
-        tau=tau,
+        params=params,
         lag=lag,
         omgc_dot=delta_omgc_dot,
-        ratio=ratio,
-        Q_xitot=0.0,
-        p_xic=0.4,
     )
     state, _ = two_component.make_initial_state_phic_omgc_omgs(
         delta_phic_0, delta_omgc_0, lag, delta_lag_0
@@ -251,13 +300,16 @@ def test_reduced_state_mean_matches_analytic_transient(delta_lag_0):
         np.testing.assert_allclose(state, expected, rtol=2.0e-12, atol=2.0e-14)
 
 
-def test_canonical_parameter_map_contains_only_inertia_noise_fields():
-    params = two_component.TwoComponentParamSet(ratio=0.25, Q_xitot=1.4e-24, p_xic=0.75)
-    assert params._fields == ("ratio", "Q_xitot", "p_xic")
+def test_canonical_parameters_preserve_torque_covariance():
+    C_xi = np.array([[1.05e-24, -0.4e-24], [-0.4e-24, 0.35e-24]])
+    params = two_component.TwoComponentParamSet(
+        tau=73.0, ratio=0.25, C_xi=C_xi
+    )
+    np.testing.assert_array_equal(params.C_xi, C_xi)
     assert params.x_c == pytest.approx(0.8)
     assert params.x_s == pytest.approx(0.2)
-    assert params.Q_xic == pytest.approx(1.05e-24)
-    assert params.Q_xis == pytest.approx(0.35e-24)
+    assert params.Q_xic == pytest.approx(1.05e-24, rel=1.0e-14, abs=0.0)
+    assert params.Q_xis == pytest.approx(0.35e-24, rel=1.0e-14, abs=0.0)
 
 
 @pytest.mark.parametrize(
@@ -271,15 +323,12 @@ def test_reduced_dynamics_are_jittable_and_differentiable(builder, lag_kwargs):
     dts = np.array([1.0e-4, 10.0, 1.0e5])
 
     def total(theta):
-        F, Q, B = builder(
-            dts=dts,
+        params = two_component.TwoComponentParamSet(
             tau=jax.numpy.exp(theta),
-            **lag_kwargs,
-            omgc_dot=-7.0e-12,
             ratio=0.25,
-            Q_xitot=1.0e-24,
-            p_xic=0.4,
+            C_xi=np.array([[0.4e-24, -0.2e-24], [-0.2e-24, 0.6e-24]]),
         )
+        F, Q, B = builder(dts=dts, params=params, omgc_dot=-7.0e-12, **lag_kwargs)
         return jax.numpy.sum(F) + jax.numpy.sum(Q) + jax.numpy.sum(B)
 
     value, gradient = jax.jit(jax.value_and_grad(total))(jax.numpy.log(73.0))

@@ -33,7 +33,7 @@ from psrspin.runtime import assemble_runtime
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_PREFIX = "__PSRSPIN_BENCHMARK_RESULT__="
 ARTIFACT_TYPE = "psrspin.canonical_runtime_benchmark"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 BENCHMARK_TARGETS = ("preprocessing", "likelihood", "value_and_grad")
 
 DEFAULT_N_TOAS = (512, 2048, 8192)
@@ -212,7 +212,7 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
         "delta_omgc_dot": _parameter("uniform", low=-2.0e-12, high=0.0),
         "ratio": _parameter("log_uniform", low=0.1, high=0.4),
         "Q_xitot": _parameter("log_uniform", low=1.0e-26, high=1.0e-22),
-        "p_xic": _parameter("uniform", low=0.2, high=0.6),
+        "Q_c": _parameter("log_uniform", low=5.76e-27, high=5.76e-23),
         "delta_phic_0": _parameter("uniform", low=-0.02, high=0.04),
         "delta_omgc_0": _parameter("uniform", low=-2.0e-7, high=4.0e-7),
         "delta_lag_0": _parameter("uniform", low=-4.0e-7, high=2.0e-7),
@@ -230,10 +230,11 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
         )
     return RunConfig.model_validate(
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "measurement": {
                 "selection_flag": "be",
                 "equad_convention": "t2equad",
+                "ecorr_selection": [{"kind": "all_values", "flag": "be"}],
                 "parameters": {
                     "*_efac": _parameter("log_uniform", low=0.5, high=2.0),
                     "*_log10_t2equad": _parameter("uniform", low=-8.0, high=-6.0),
@@ -243,6 +244,12 @@ def _runtime_config(case: dict[str, Any]) -> RunConfig:
             "physical": {
                 "kind": "two_component",
                 "state_coordinates": case["state_coordinates"],
+                "torque_noise": {
+                    "covariance": [
+                        ["Q_c / (1 + ratio)**2", "0"],
+                        ["0", "Q_xitot - Q_c / (1 + ratio)**2"],
+                    ],
+                },
             },
             "linear_components": {
                 "n_dm_fourier_modes": case["n_dm_fourier_modes"],
@@ -329,6 +336,13 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
     top_level_scan_count = sum(
         equation.primitive.name == "scan" for equation in closed.jaxpr.eqns
     )
+    conditional_branch_scan_count = sum(
+        child.primitive.name == "scan"
+        for equation in closed.jaxpr.eqns
+        if equation.primitive.name == "cond"
+        for branch in equation.params["branches"]
+        for child in branch.jaxpr.eqns
+    )
     equation_count = 0
     recursive_scan_count = 0
     shapes = set()
@@ -350,6 +364,7 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
     )
     return {
         "top_level_scan_count": top_level_scan_count,
+        "conditional_branch_scan_count": conditional_branch_scan_count,
         "recursive_scan_count": recursive_scan_count,
         "jaxpr_equation_count_recursive": equation_count,
         "aval_shape_count": len(shapes),
@@ -360,7 +375,10 @@ def _jaxpr_inventory(function: Any, theta: Any, *, n_toas: int) -> dict[str, Any
 
 def _primal_structure(value: Any, theta: Any, *, n_toas: int) -> dict[str, Any]:
     inventory = _jaxpr_inventory(value, theta, n_toas=n_toas)
-    scan_count = inventory["top_level_scan_count"]
+    # Include the covariance-support branch, excluding nested polynomial scans.
+    scan_count = (
+        inventory["top_level_scan_count"] + inventory["conditional_branch_scan_count"]
+    )
     forbidden = inventory["forbidden_n_toa_squared_aval_shapes"]
     report = {
         "primal_scan_count": scan_count,
@@ -440,8 +458,11 @@ def _retained_array_inventory(
         ("layout.padded_row_mask", "_padded_row_mask"),
         ("layout.padded_residual_s", "_padded_residual_s"),
         ("layout.padded_phase_response_s_rad", "_padded_phase_response_s_rad"),
-        ("layout.padded_ecorr_coefficient_index", "_padded_ecorr_coefficient_index"),
-        ("layout.padded_ecorr_support_mask", "_padded_ecorr_support_mask"),
+        ("layout.ecorr_covariance_flat_index", "_ecorr_covariance_flat_index"),
+        (
+            "layout.ecorr_covariance_coefficient_index",
+            "_ecorr_covariance_coefficient_index",
+        ),
         ("layout.obs_dim_by_epoch", "_obs_dim_by_epoch"),
     )
     array_sources = [
@@ -459,6 +480,10 @@ def _retained_array_inventory(
             measurement.discovery_quantization_toa_s,
         ),
         ("measurement.ecorr_support_rows", measurement.ecorr_support_rows),
+        (
+            "measurement.ecorr_selection_index_by_support",
+            measurement.ecorr_selection_index_by_support,
+        ),
         ("layout.ecorr_local_supports_by_block", flattened_ecorr_supports),
         *((key, getattr(layout, attribute)) for key, attribute in layout_arrays),
         (
@@ -572,14 +597,14 @@ def _worker_preprocessing(
 ) -> dict[str, Any]:
     spin_pulsar = _synthetic_pulsar(case)
     measurement_config = _runtime_config(case).measurement
-    from discovery import signals
+    from enterprise.signals import utils
 
-    original_makegp_ecorr = signals.makegp_ecorr
+    original_quantization = utils.create_quantization_matrix
     transient_support_matrix: dict[str, Any] = {}
 
-    def capture_makegp_ecorr(*args: Any, **kwargs: Any):
-        result = original_makegp_ecorr(*args, **kwargs)
-        support_matrix = np.asarray(result.F)
+    def capture_quantization(*args: Any, **kwargs: Any):
+        result = original_quantization(*args, **kwargs)
+        support_matrix, _ = result
         transient_support_matrix.update(
             {
                 "shape": list(support_matrix.shape),
@@ -590,24 +615,22 @@ def _worker_preprocessing(
         return result
 
     _wait_for_controller(ready_file, go_file)
-    signals.makegp_ecorr = capture_makegp_ecorr
+    utils.create_quantization_matrix = capture_quantization
     try:
         start = time.perf_counter_ns()
         measurement = build_discovery_measurement_adapter(
-            spin_pulsar.to_discovery_measurement_view(
-                selection_flag=measurement_config.selection_flag
-            ),
+            spin_pulsar,
             config=measurement_config,
         )
         measurement_ms = (time.perf_counter_ns() - start) / 1.0e6
     finally:
-        signals.makegp_ecorr = original_makegp_ecorr
+        utils.create_quantization_matrix = original_quantization
     gc.collect()
 
     expected_blocks = case["n_toas"] // case["block_size"]
     if transient_support_matrix.get("shape") != [case["n_toas"], expected_blocks]:
         raise RuntimeError(
-            "captured Discovery ECORR support matrix has an unexpected shape"
+            "captured Enterprise ECORR support matrix has an unexpected shape"
         )
     support_sizes = {rows.size for rows in measurement.ecorr_support_rows}
     if len(measurement.ecorr_support_rows) != expected_blocks or support_sizes != {
@@ -616,6 +639,7 @@ def _worker_preprocessing(
         raise RuntimeError("preprocessing did not preserve equal ECORR supports")
 
     support_bytes = int(sum(rows.nbytes for rows in measurement.ecorr_support_rows))
+    selection_bytes = int(measurement.ecorr_selection_index_by_support.nbytes)
     return {
         "target": "preprocessing",
         "actual_dimensions": {
@@ -625,14 +649,12 @@ def _worker_preprocessing(
             "n_design_coeffs": case["n_design_coeffs"],
         },
         "timings_ms": {"build_discovery_measurement_adapter": measurement_ms},
-        "transient_discovery_ecorr_support_matrix": transient_support_matrix,
+        "transient_enterprise_ecorr_support_matrix": transient_support_matrix,
         "compact_retained_ecorr_supports": {
             "support_row_index_bytes": support_bytes,
-            "total_logical_bytes": support_bytes,
+            "selection_index_by_support_bytes": selection_bytes,
+            "total_logical_bytes": support_bytes + selection_bytes,
         },
-        "dense_ecorr_support_matrix_retained_by_adapter": hasattr(
-            measurement, "ecorr_support_matrix"
-        ),
     }
 
 
@@ -958,6 +980,7 @@ def _run_worker_subprocess(
 def _software_manifest() -> dict[str, str | None]:
     packages = (
         "discovery",
+        "enterprise-pulsar",
         "jax",
         "jaxlib",
         "numpy",
@@ -1082,8 +1105,9 @@ def run_benchmark(
         },
         "measurement_contract": {
             "preprocessing": (
-                "parent-polled process RSS while pinned Discovery makegp_ecorr "
-                "creates its transient dense F and the adapter compacts supports"
+                "parent-polled process RSS while the measurement adapter builds "
+                "EFAC/EQUAD and compacts Enterprise's transient dense ECORR "
+                "quantization matrix for the selected TOAs"
             ),
             "inference": (
                 "parent-polled post-assembly process RSS plus executable "

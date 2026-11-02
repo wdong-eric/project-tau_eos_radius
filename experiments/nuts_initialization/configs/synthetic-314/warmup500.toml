@@ -1,0 +1,99 @@
+# Gate 1 for the in-memory PTA-style recovery study. It samples every physical
+# coordinate except the phase-invariant equilibrium lag; "fixed nuisance"
+# refers to the measurement-noise and DM-GP hyperparameters.
+schema_version = 2
+
+[measurement]
+selection_flag = "be"
+equad_convention = "t2equad"
+
+[physical]
+kind = "two_component"
+
+# Thirty positive DM frequencies create 60 sine/cosine columns. Over the
+# 1092-day dataset they span periods from 1092 days to 36.4 days. Chromatic and
+# achromatic robustness GPs are intentionally absent from this first study.
+# No PINT timing columns are retained until the later native .par/.tim stage.
+[linear_components]
+n_dm_fourier_modes = 30
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 0
+
+[parameters.tau]
+kind = "log_uniform"
+low = 1296000.0
+high = 20736000.0
+
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+[parameters.delta_omgc_dot]
+kind = "uniform"
+low = -4.0e-18
+high = 4.0e-18
+
+# These bounds condition the injection study; they are not a population prior.
+[parameters.ratio]
+kind = "log_uniform"
+low = 0.01
+high = 2.0
+
+# The conditional lower bound ensures non-negative superfluid noise.
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.delta_phic_0]
+kind = "uniform"
+low = -0.02
+high = 0.03
+
+[parameters.delta_omgc_0]
+kind = "uniform"
+low = -3.0e-9
+high = 1.0e-9
+
+[parameters.delta_lag_0]
+kind = "uniform"
+low = -4.0e-9
+high = 1.6e-8
+
+[measurement.parameters."*_efac"]
+kind = "fixed"
+value = 1.05
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "fixed"
+value = -6.5
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "fixed"
+value = -6.5
+
+[parameters."J1234+5678_dmGP_gamma"]
+kind = "fixed"
+value = 2.5
+
+[parameters."J1234+5678_dmGP_log10_A"]
+kind = "fixed"
+value = -13.3
+
+[sampler]
+backend = "nuts"
+seed = 731
+num_warmup = 500
+num_samples_per_chain = 200
+checkpoint_every = 50
+num_chains = 2
+chain_method = "sequential"
+target_accept = 0.95
+
+[output]
+directory = "../../../../results-pathfinder/synthetic-314"

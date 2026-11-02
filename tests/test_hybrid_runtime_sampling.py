@@ -1,20 +1,22 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from psrspin.config import FlatTimingConfig, MeasurementConfig
+from psrspin.config import (
+    EcorrAllValuesSelectionConfig,
+    FlatTimingConfig,
+    MeasurementConfig,
+    NUTSSamplerConfig,
+)
 from psrspin.hybrid import HybridModel
 from psrspin.inference import (
     load_nested_results,
-    run_numpyro_model_nested,
+    run_jaxns_model,
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
-from psrspin.inference.nested import load_nested_checkpoint
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
@@ -74,11 +76,28 @@ def _spin_pulsar(residual_s=None) -> SpinPulsar:
     )
 
 
-def _hybrid_model(spin_pulsar):
+def _independent_torque_covariance(Q_c, Q_xitot, ratio):
+    crust_power = Q_c / (1.0 + ratio) ** 2
+    return jnp.diag(jnp.array([crust_power, Q_xitot - crust_power]))
+
+
+def _hybrid_model(
+    spin_pulsar,
+    *,
+    torque_noise_covariance=(
+        ("Q_c", "Q_xitot", "ratio"),
+        _independent_torque_covariance,
+    ),
+):
     measurement_model = build_timing_observation_model(
-        spin_pulsar.to_timing_observation_view(),
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     linear_design_model = build_discovery_linear_model(
         spin_pulsar.to_discovery_det_timing_design_view(),
@@ -89,7 +108,10 @@ def _hybrid_model(spin_pulsar):
         timing=FlatTimingConfig(),
     )
     hybrid_model = HybridModel(
-        TwoComponentTimingModel(measurement_model.state_time_s),
+        TwoComponentTimingModel(
+            measurement_model.state_time_s,
+            torque_noise_covariance=torque_noise_covariance,
+        ),
         measurement_model,
         linear_design_model,
     )
@@ -105,7 +127,7 @@ def sampler_case():
         "delta_omgc_dot": 0.0,
         "ratio": 0.25,
         "Q_xitot": 0.0,
-        "p_xic": 0.4,
+        "Q_c": 0.0,
         "delta_phic_0": PHASE_TRUTH_RAD,
         "delta_omgc_0": 0.0,
         "delta_lag_0": 2.0e-6,
@@ -115,8 +137,8 @@ def sampler_case():
             truth[name] = 1.0
         elif name.endswith(("_log10_t2equad", "_log10_ecorr")):
             truth[name] = -8.0
-        else:  # pragma: no cover - pinned Discovery factory contract
-            raise AssertionError(f"unexpected Discovery measurement parameter {name!r}")
+        else:  # pragma: no cover - declared measurement parameter contract
+            raise AssertionError(f"unexpected measurement parameter {name!r}")
     simulated = truth_hybrid_model.simulate_hybrid_residuals(truth, seed=20260815)
     hybrid_model, measurement_model = _hybrid_model(_spin_pulsar(simulated.residual_s))
 
@@ -142,6 +164,80 @@ def _assert_phase_recovery(samples):
     assert abs(float(np.mean(values)) - PHASE_TRUTH_RAD) < (
         PHASE_RECOVERY_TOLERANCE_RAD
     )
+
+
+@pytest.mark.parametrize("backend", ["nuts", "jaxns"])
+def test_joint_covariance_support_sampler_and_exact_evidence(
+    backend, monkeypatch, tmp_path
+):
+    """rho ~ U(-2, 2), |rho| <= 1 and L=(rho+2)/3 give Z_base=1/3."""
+    hybrid, _ = _hybrid_model(
+        _spin_pulsar(),
+        torque_noise_covariance=(
+            ("torque_correlation",),
+            lambda rho: 1.0e-24 * jnp.array([[1.0, rho], [rho, 1.0]]),
+        ),
+    )
+    # Keep the real covariance guard around this analytically integrable likelihood.
+    monkeypatch.setattr(
+        hybrid,
+        "_log_likelihood_on_support",
+        lambda p: jnp.log((p["torque_correlation"] + 2.0) / 3.0),
+    )
+    specifications = {
+        name: FixedParameterSpec(value=0.0) for name in hybrid.parameter_names
+    }
+    for name in hybrid.measurement_parameter_names:
+        specifications[name] = FixedParameterSpec(
+            value=1.0 if name.endswith("_efac") else -8.0
+        )
+    specifications.update(
+        tau=FixedParameterSpec(value=1.0),
+        ratio=FixedParameterSpec(value=1.0),
+        torque_correlation=UniformParameterSpec(low=-2.0, high=2.0),
+    )
+    registry = ParameterRegistry.from_hybrid_model(hybrid, specifications)
+    model = registry.make_numpyro_model(hybrid)
+    if backend == "nuts":
+        idata = run_numpyro_model_nuts(
+            model,
+            num_warmup=400,
+            num_samples_per_chain=800,
+            num_chains=2,
+            chain_method="sequential",
+            seed=918,
+            acceptance_prob=0.9,
+            progress_bar=False,
+        )
+        diagnostics = summarize_nuts_diagnostics(idata)
+        # Hard support boundaries can cause divergences. This checks the target
+        # distribution and continued sampling, not production NUTS convergence.
+        assert diagnostics["r_hat_max"] < 1.03
+    else:
+        idata = run_jaxns_model(
+            registry.make_jaxns_model(hybrid),
+            2000,
+            seed=918,
+            root_alloc_degree_per_dim=128,
+            allocation_target="uniform",
+            dlogz=0.001,
+            logz_uncertainty=0.03,
+            output_dir=tmp_path,
+            checkpoint_every_s=60.0,
+            progress_bar=False,
+        )
+        exact_log_z = -np.log(3.0)
+        assert idata.attrs["converged"] == 1
+        assert abs(idata.attrs["log_z_mean"] - exact_log_z) < max(
+            0.08, 4.0 * idata.attrs["log_z_uncert"]
+        )
+    assert set(idata.posterior.data_vars) == set(registry.sampled_names)
+    correlation = np.asarray(idata.posterior["torque_correlation"]).ravel()
+    assert np.isfinite(correlation).all()
+    assert np.all(np.abs(correlation) <= 1.0)
+    # The normalized posterior is (rho + 2) / 4 on [-1, 1].
+    assert abs(np.mean(correlation) - 1.0 / 6.0) < 0.08
+    assert abs(np.var(correlation) - 11.0 / 36.0) < 0.06
 
 
 def _likelihood_at_posterior_mean(hybrid_model, registry, posterior):
@@ -193,7 +289,8 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
         hybrid_model,
         {"scale": LogUniformParameterSpec(low=1.0e3, high=1.0e7)},
     )
-    sampler = SimpleNamespace(
+    sampler = NUTSSamplerConfig(
+        backend="nuts",
         seed=419,
         num_warmup=80,
         num_samples_per_chain=80,
@@ -202,15 +299,9 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
         target_accept=0.85,
         checkpoint_every=80,
     )
-    runtime = SimpleNamespace(
-        config=SimpleNamespace(
-            sampler=sampler, output=SimpleNamespace(directory=tmp_path)
-        ),
-        registry=registry,
-        numpyro_model=registry.make_numpyro_model(hybrid_model),
+    idata = _run_nuts(
+        registry.make_numpyro_model(hybrid_model), sampler, tmp_path, progress_bar=False
     )
-
-    idata = _run_nuts(runtime, progress_bar=False)
 
     scale = np.asarray(idata.posterior["scale"], dtype=np.float64)
     assert scale.shape == (2, sampler.num_samples_per_chain)
@@ -222,23 +313,21 @@ def test_runtime_two_chain_log_uniform_initialization_is_in_model_space(tmp_path
 
 
 def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_path):
-    hybrid_model, registry, model = sampler_case
-    results_path = tmp_path / "hybrid_nested_results.json"
-    checkpoint_path = tmp_path / "hybrid_nested_checkpoint.json"
+    hybrid_model, registry, _ = sampler_case
+    model = registry.make_jaxns_model(hybrid_model)
+    results_path = tmp_path / "ns_results.pkl"
+    checkpoint_path = tmp_path / "nested_checkpoint" / "CHECKPOINT"
     sampler_options = {
-        "num_samples": 120,
         "seed": 947,
-        "constructor_kwargs": {
-            "num_live_points": 32,
-            "max_samples": 1000,
-            "verbose": False,
-        },
-        "termination_kwargs": {"dlogZ": 0.3},
-        "results_path": str(results_path),
-        "checkpoint_path": str(checkpoint_path),
-        "checkpoint_every": 20,
+        "root_alloc_degree_per_dim": 16,
+        "allocation_target": "posterior_improving",
+        "dlogz": 0.001,
+        "logz_uncertainty": 0.15,
+        "output_dir": tmp_path,
+        "checkpoint_every_s": 60.0,
+        "progress_bar": False,
     }
-    idata = run_numpyro_model_nested(model, **sampler_options)
+    idata = run_jaxns_model(model, 120, **sampler_options)
 
     assert set(idata.posterior.data_vars) == set(registry.sampled_names)
     phase = np.asarray(idata.posterior["delta_phic_0"])
@@ -255,16 +344,17 @@ def test_same_registry_model_recovers_phase_with_local_jaxns(sampler_case, tmp_p
     assert checkpoint_path.exists()
 
     raw = load_nested_results(str(results_path))
-    n_raw = int(raw.total_num_samples)
-    assert np.isfinite(np.asarray(raw.log_L_samples)[:n_raw]).all()
-    assert np.isfinite(np.asarray(raw.log_dp_mean)[:n_raw]).all()
-    assert set(raw.samples) == set(registry.sampled_names)
-    checkpoint = load_nested_checkpoint(str(checkpoint_path))
-    assert checkpoint.metadata.phase == "complete"
-    assert checkpoint.metadata.param_names == list(registry.sampled_names)
+    assert np.isfinite(np.asarray(raw.log_L)).all()
+    assert np.isfinite(np.asarray(raw.log_dp)).all()
+    assert set(raw.X_samples.to_dict()) == set(registry.sampled_names)
+    assert idata.attrs["converged"] == 1
 
-    replay = run_numpyro_model_nested(model, **sampler_options)
-    assert replay.attrs["nested_resumed_from_checkpoint"] == 1
+    original_results = results_path.read_bytes(), results_path.stat().st_mtime_ns
+    replay = run_jaxns_model(model, 120, **sampler_options)
+    assert (
+        results_path.read_bytes(),
+        results_path.stat().st_mtime_ns,
+    ) == original_results
     assert replay.attrs["log_z_mean"] == idata.attrs["log_z_mean"]
     for name in registry.sampled_names:
         np.testing.assert_array_equal(replay.posterior[name], idata.posterior[name])

@@ -465,11 +465,11 @@ VECLIB_MAXIMUM_THREADS=1 .venv/bin/python scripts/benchmark_whitening_gradients.
 [`scripts/benchmark_kf_runtime.py`](../scripts/benchmark_kf_runtime.py) measures
 the same synthetic
 `SpinPulsar -> assemble_runtime -> HybridModel` path used by
-inference. It writes one schema-v4 JSON artifact; `--output` is required and an
+inference. It writes one schema-v5 JSON artifact; `--output` is required and an
 existing artifact is not overwritten.
 
 The assembled runtime retains only `config`, `spin_pulsar`, `hybrid_model`,
-`registry`, and `numpyro_model`. Benchmark calculations therefore reach the
+and `registry`. Benchmark calculations therefore reach the
 physical, linear-design, and public measurement collaborators through the
 hybrid model. The low-level Discovery adapter and timing-block storage are
 accessed privately only to support benchmark instrumentation and preprocessing
@@ -542,15 +542,17 @@ spin frequency, alternating 800/1400 MHz rows, no retained timing columns, and
 deterministic nonzero residuals. Every observing epoch contains exactly the
 requested number of simultaneous rows, and the full baseline is exactly
 `10 tau`. Consequently, changing block size also changes the number of physical
-epochs and Discovery ECORR supports (`N_TOA / block size`); it is not merely a
+epochs and ECORR supports (`N_TOA / block size`); it is not merely a
 padding benchmark. The artifact records the realized TOA, block, support,
 padded-row, and coefficient counts so this meaning is auditable.
 
 For each case, the controller starts three fresh subprocesses:
 
 - `preprocessing` times `build_discovery_measurement_adapter`. A wrapper around
-  pinned Discovery's `makegp_ecorr` records the transient dense `F` shape,
-  dtype, and bytes; only compact support/index bytes are reported as retained.
+  Enterprise's `create_quantization_matrix` records the transient dense basis
+  shape, dtype, and bytes for the fixture's single ECORR selection. The adapter
+  retains compact row supports and an epoch-to-selection index array; their
+  bytes are reported separately and summed. Singleton epochs are retained.
 - `likelihood` separately times JAX lowering, executable compilation, first
   execution, untimed warmups, and synchronized raw warm executions.
 - `value_and_grad` measures the same stages for differentiation with respect to
@@ -561,7 +563,8 @@ For each case, the controller starts three fresh subprocesses:
 Both inference workers assemble the canonical runtime before their measured
 phase. They report executable `memory_analysis()` fields, device metadata, and
 host RSS before/after assembly, compilation, and first execution. The explicit
-logical-byte inventory includes the fixed pulsar/layout arrays and evaluated
+logical-byte inventory includes the fixed pulsar/layout arrays, both flattened
+ECORR covariance-index arrays, the epoch-to-selection index array, and evaluated
 `N_TOA`-by-`K` combined design matrix. Structural checks
 require one primal KF scan and reject JAXPR avals shaped `(N_TOA, N_TOA)` or
 `(N_TOA**2,)` in both the primal likelihood and the evaluated likelihood or
@@ -589,7 +592,9 @@ state, local-GP, and libstempo benchmark code is under
 `benchmark/results/`.
 
 Schema-v1 artifacts use an older row-identity and model terminology, while
-schema-v2 artifacts use the former `timkf` software identity. Schema-v1,
-schema-v2, and schema-v3 artifacts remain historical measurements and are not
-rewritten as schema v4; this includes the archived `tooarrana2` schema-v1
-result in `benchmark/results/`.
+schema-v2 artifacts use the former `timkf` software identity. Schema v5 replaces
+the Discovery ECORR matrix report with the Enterprise quantization matrix and
+accounts for the new retained index arrays. The benchmark report version is
+separate from the inference configuration's schema version 3. Earlier artifacts
+remain historical measurements and are not rewritten; this includes the
+archived `tooarrana2` schema-v1 result in `benchmark/results/`.

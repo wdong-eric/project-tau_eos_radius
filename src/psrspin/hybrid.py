@@ -1,7 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypeAlias
+from typing import TypeAlias, assert_never
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Float
@@ -16,9 +17,9 @@ from psrspin.statespace import (
 )
 from psrspin.statespace._shapes import Array, Scalar, VectorD, VectorSByEpoch
 
-WhitenedResiduals: TypeAlias = Float[Array, "n_padded"]  # noqa: F821
-WhitenedProperDesign: TypeAlias = Float[Array, "n_padded n_proper_design_coeffs"]
-WhitenedFlatDesign: TypeAlias = Float[Array, "n_padded n_flat_design_coeffs"]
+WhitenedResiduals: TypeAlias = Float[Array, "n_realized"]  # noqa: F821
+WhitenedProperDesign: TypeAlias = Float[Array, "n_realized n_proper_design_coeffs"]
+WhitenedFlatDesign: TypeAlias = Float[Array, "n_realized n_flat_design_coeffs"]
 
 
 @dataclass
@@ -61,6 +62,25 @@ class SimulationResult:
 
 
 class HybridModel:
+    """Combine physical dynamics, measurement blocks, and linear nuisance terms.
+
+    ``physical_model`` supplies dynamics on ``measurement_model``'s block
+    epochs. ``linear_design_model`` supplies responses for coefficients with
+    proper Gaussian or improper-flat priors in the same original observation
+    row order as the measurement model. Construction checks row counts,
+    matching state epochs, and disjoint parameter names; callers must preserve
+    the shared row alignment.
+
+    ``parameter_names`` lists the physical and measurement parameters and
+    linear-model hyperparameters evaluated explicitly. Parameter mappings must
+    contain exactly these names, including fixed values, in native likelihood
+    coordinates; marginalized coefficients are excluded. Evaluation rejects
+    missing or additional keys with ``ValueError``. Values must satisfy the
+    component models' physical and numerical support. The
+    :class:`~psrspin.parameters.ParameterRegistry` owns prior declarations and
+    fixed-value constraints.
+    """
+
     _Z_KEY = "__psrspin_private_innovation"
     _WHITENED_DESIGN_MATRIX_KEY = "__psrspin_private_whitened_design_matrix"
 
@@ -116,8 +136,16 @@ class HybridModel:
         ):
             raise ValueError("physical-model epochs do not match measurement blocks")
 
-        n_padded = len(measurement_model.row_indices_by_block) * max(
-            rows.size for rows in measurement_model.row_indices_by_block
+        row_indices_by_block = measurement_model.row_indices_by_block
+        max_obs_dim = max(rows.size for rows in row_indices_by_block)
+        # flattened position for each block
+        self._realized_flat_indices = jnp.asarray(
+            np.concatenate(
+                [
+                    block * max_obs_dim + np.arange(rows.size, dtype=np.int32)
+                    for block, rows in enumerate(row_indices_by_block)
+                ]
+            )
         )
         # _flat_design_mat is parameter-independent
         physical_flat_design = measurement_model.map_state_responses_to_design(
@@ -136,14 +164,15 @@ class HybridModel:
         self._kernel_product = linear_design_model.make_whitened_kernel_product(
             residual_key=self._Z_KEY,
             design_matrix_key=self._WHITENED_DESIGN_MATRIX_KEY,
-            n_padded=n_padded,
         )
 
     @property
     def n_improper_flat_coeffs(self) -> int:
+        """Return the combined physical and timing flat-prior dimension."""
         return self._flat_design_mat.shape[-1]
 
-    def log_likelihood(self, parameters: Mapping[str, Scalar]):
+    def _log_likelihood_on_support(self, parameters: Mapping[str, Scalar]):
+        """Evaluate the timing likelihood assuming valid physical covariance."""
         kf_inputs, proper_design = self.prepare(parameters)
         combined_design = jnp.concatenate(
             [proper_design, self._flat_design_mat], axis=-1
@@ -155,6 +184,8 @@ class HybridModel:
         whitened_design_mat = whitened_design_mat.reshape(
             (z.shape[0], whitened_design_mat.shape[-1])
         )  # flatten to 2D for kernel product
+        z = z[self._realized_flat_indices]
+        whitened_design_mat = whitened_design_mat[self._realized_flat_indices]
 
         # separate whitened design matrix into proper prior and flat prior components
         n_proper = self.linear_design_model.n_design_coeffs
@@ -181,7 +212,70 @@ class HybridModel:
         }
         return self._kernel_product(woodbury_inputs) - 0.5 * normalization
 
+    def log_likelihood(self, parameters: Mapping[str, Scalar]):
+        """Evaluate the marginal log likelihood at one explicit parameter point.
+
+        ``parameters`` follows the mapping contract in :class:`HybridModel`.
+
+        The calculation integrates Gaussian physical-state uncertainty and
+        linear coefficients with proper Gaussian priors, together with any
+        declared improper-flat physical or retained-timing coefficients.
+        The combined flat response columns must be linearly independent on
+        the realized observations.
+
+        Returns
+        -------
+        scalar JAX array
+            Float64 log likelihood including every realized observation,
+            starting at the first epoch. Priors on the explicit parameters are
+            applied separately by the inference model. Returns negative infinity
+            when the two-component torque covariance is outside numerical PSD support.
+
+        Notes
+        -----
+        With no improper-flat coefficients, the result includes the full
+        Gaussian normalization. With flat coefficients, it uses unit density
+        relative to their declared coefficient coordinates. Its absolute
+        normalization then contains an arbitrary improper-prior constant;
+        evidence comparisons require the same measure and normalization
+        conventions to cancel. See :func:`~psrspin.reference.dense_hybrid_loglike`
+        for the equivalent dense expression.
+        """
+        physical_params, _, _ = self._partition_parameters(parameters)
+        physical_model = self.physical_model
+        match physical_model:
+            case OneComponentTimingModel():
+                return self._log_likelihood_on_support(parameters)
+            case TwoComponentTimingModel():
+                return jax.lax.cond(
+                    physical_model.torque_covariance_is_valid(physical_params),
+                    self._log_likelihood_on_support,
+                    lambda _: jnp.asarray(-jnp.inf, dtype=jnp.float64),
+                    parameters,
+                )
+            case _:
+                assert_never(physical_model)
+
     def prepare(self, parameters: Mapping[str, Scalar]):
+        """Evaluate state-space arrays and pack proper linear response columns.
+
+        ``parameters`` follows the mapping contract in :class:`HybridModel`.
+
+        Returns
+        -------
+        kf_inputs : PreparedKFInputs
+            Dynamics, initial-state moments, and measurement arrays at this
+            parameter point. Each epoch is one physical measurement block;
+            within-block rows follow ``measurement_model.row_indices_by_block``.
+            Timing residuals are in seconds and measurement covariance in
+            seconds squared.
+        design_matrix : jax.Array
+            Unwhitened responses for proper linear coefficients, with shape
+            ``(n_epochs, max_obs_dim, linear_design_model.n_design_coeffs)``
+            in the same block order, with zero padding. Improper-flat columns
+            and the proper coefficient covariance are handled separately by
+            :meth:`log_likelihood`.
+        """
         physical_params, measurement_params, linear_design_params = (
             self._partition_parameters(parameters)
         )
@@ -318,7 +412,13 @@ def _project_improper_flat(
     proper_design: WhitenedProperDesign,
     flat_design: WhitenedFlatDesign,
 ) -> tuple[WhitenedResiduals, WhitenedProperDesign, Scalar]:
-    """Project flat-prior columns out of whitened residuals and proper columns."""
+    """Project flat-prior columns out of whitened residuals and proper columns.
+
+    ``flat_design`` must have full column rank. The third return value is
+    half of ``log(det(flat_design.T @ flat_design))``; column rescaling for
+    the QR decomposition is included so the original coefficient measure is
+    preserved. With no flat columns, return the inputs and a zero correction.
+    """
     n_flat = flat_design.shape[1]
     if n_flat == 0:
         return residuals, proper_design, 0.0

@@ -1,6 +1,6 @@
 """Command-line interface for psrspin inference and posterior plotting.
 
-``psrspin run`` executes one PINT-backed configuration.
+``psrspin run`` executes one configuration with par/tim or prepared Feather input.
 ``psrspin corner`` loads posterior samples from a completed run directory and either displays or saves a corner plot.
 Scientific model, noise, prior, and sampler settings remain in the validated TOML configuration.
 """
@@ -11,23 +11,14 @@ from typing import assert_never
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the ``psrspin run`` and ``psrspin corner`` command-line parser.
-
-    Examples
-    --------
-    Parsing is deterministic and does not read the configuration file:
-
-    >>> args = _parser().parse_args(["run", "example.toml", "--no-progress"])
-    >>> (args.command, args.config.name, args.no_progress)
-    ('run', 'example.toml', True)
-    """
+    """Build the ``psrspin run`` and ``psrspin corner`` command-line parser."""
     parser = argparse.ArgumentParser(prog="psrspin")
     commands = parser.add_subparsers(dest="command", required=True)
     # run command
     run = commands.add_parser(
         "run",
-        help="run one PINT-backed TOML configuration",
-        description="Run one PINT-backed TOML configuration.",
+        help="run one TOML configuration with par/tim or Feather input",
+        description="Run one TOML configuration with par/tim or Feather input.",
     )
     _ = run.add_argument("config", type=Path)
     _ = run.add_argument(
@@ -66,19 +57,8 @@ def _parser() -> argparse.ArgumentParser:
 def _execute(config, *, progress_bar: bool) -> None:
     """Assemble and run one already validated configuration.
 
-    Imports are deferred so that parser/help use does not import the JAX and sampler stack.
-    The immediate call builds :class:`~psrspin.runtime.RuntimeComponents`
-    and delegates artifact persistence to :func:`~psrspin.runtime.run_configured_runtime`.
-
-    Examples
-    --------
-    The internal flow is schematic because it runs the selected sampler:
-
-    .. code-block:: python
-
-        _execute(config, progress_bar=False)
-
-    The return value is ``None``; posterior and provenance artifacts are written by the delegated runtime.
+    Runtime imports are deferred until execution so help avoids loading
+    sampler dependencies.
     """
     from psrspin.runtime import build_runtime, run_configured_runtime
 
@@ -91,24 +71,12 @@ def _plot_corner(
     save_to: Path | None = None,
     include_parameters: list[str] | None = None,
 ) -> None:
-    """Plot posterior samples from a completed run.
+    """Display or save a corner plot from a completed run.
 
-    Imports are deferred so that parser/help use does not import the plotting stack.
-    The immediate call loads the persisted posterior samples and delegates
-    plotting to :func:`~psrspin.inference.plots.make_cornerplot`.
+    Plotting imports are deferred so parser/help use avoids that dependency stack.
     Each plotted coordinate uses its exact physical/linear prior or its sole
     matching measurement declaration. Subset selection leaves other patterns
     unused; resolving these priors never reconstructs the timing model.
-
-    Examples
-    --------
-    The internal flow is schematic because it plots the selected sampler:
-
-    .. code-block:: python
-
-        _plot_corner(Path("runs/trial"), save_to=Path("corner.png"))
-
-    The return value is ``None``; the plot is either displayed or saved to disk.
     """
     import arviz as az
     import matplotlib.pyplot as plt
@@ -188,15 +156,15 @@ def main(argv: list[str] | None = None) -> int:
 
     Return zero after the selected command completes successfully.
     """
-    from psrspin.config import PintInputConfig, load_run_config
+    from psrspin.config import load_run_config
 
     args = _parser().parse_args(argv)
     if args.command == "run":
         config = load_run_config(args.config)
         if args.ignore_first_days is not None:
             if config.input is None:
-                raise ValueError("--ignore-first-days requires a PINT input")
-            source = PintInputConfig.model_validate(
+                raise ValueError("--ignore-first-days requires a configured input")
+            source = type(config.input).model_validate(
                 {
                     **config.input.model_dump(),
                     "ignore_first_days": args.ignore_first_days,

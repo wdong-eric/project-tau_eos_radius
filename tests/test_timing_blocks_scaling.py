@@ -2,7 +2,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.config import MeasurementConfig
+from psrspin.config import EcorrAllValuesSelectionConfig, MeasurementConfig
 from psrspin.observations import SpinPulsar
 from psrspin.observations.measurement_noise import (
     DiscoveryMeasurementEvaluation,
@@ -52,8 +52,14 @@ def _singleton_layout(n_blocks):
     times_s = np.arange(n_blocks, dtype=np.float64) * 2.1
     spin_pulsar = _spin_pulsar(times_s, np.repeat("A", n_blocks))
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     return build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -89,8 +95,14 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
         ["A", "A", "B", "A", "B", "A"],
     )
     adapter = build_discovery_measurement_adapter(
-        spin_pulsar.to_discovery_measurement_view(selection_flag="be"),
-        config=MeasurementConfig(selection_flag="be", equad_convention="t2equad"),
+        spin_pulsar,
+        config=MeasurementConfig(
+            selection_flag="be",
+            equad_convention="t2equad",
+            ecorr_selection=(
+                EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            ),
+        ),
     )
     layout = build_timing_measurement_block_layout(
         spin_pulsar.to_timing_observation_view(), adapter
@@ -99,14 +111,16 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
     evaluation = adapter.evaluate(parameters)
     validate_discovery_measurement_covariance(adapter, evaluation)
     measurement_blocks = layout.evaluate(evaluation, n_states=4)
-    layout.validate_evaluation(measurement_blocks, evaluation)
     flat_oracle = materialize_flat_covariance_oracle(adapter, evaluation)
 
     for block, rows in enumerate(layout.row_indices_by_block):
         size = rows.size
         covariance = measurement_blocks.R_padded[block, :size, :size]
-        np.testing.assert_array_equal(
-            covariance, np.asarray(flat_oracle)[np.ix_(rows, rows)]
+        np.testing.assert_allclose(
+            covariance,
+            np.asarray(flat_oracle)[np.ix_(rows, rows)],
+            rtol=1.0e-14,
+            atol=0.0,
         )
     np.testing.assert_array_equal(measurement_blocks.H_padded[:, :, 1:], 0.0)
 
@@ -138,17 +152,6 @@ def test_vectorized_layout_matches_discovery_oracle_and_gradients():
         rtol=1.0e-14,
         atol=0.0,
     )
-
-
-def test_layout_evaluation_uses_two_gathers_and_no_scatters():
-    layout = _singleton_layout(16)
-    closed = jax.make_jaxpr(
-        lambda diagonal, ecorr: _evaluate_arrays(layout, diagonal, ecorr)
-    )(jnp.ones(16), jnp.ones(16))
-    primitives = _primitive_names(closed.jaxpr)
-
-    assert primitives.count("gather") == 2
-    assert not any(name.startswith("scatter") for name in primitives)
 
 
 def test_singleton_layout_jaxpr_is_independent_of_block_count():

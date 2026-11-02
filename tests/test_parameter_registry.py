@@ -1,3 +1,4 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -16,9 +17,10 @@ from psrspin.parameters import (
 
 @pytest.mark.parametrize("pattern", ["*_efac", "J1234+5678_A_efac"])
 def test_parameter_pattern_returns_the_matching_declaration_key(pattern):
-    assert match_parameter_pattern(
-        "J1234+5678_A_efac", iter(("*_log10_ecorr", pattern))
-    ) == pattern
+    assert (
+        match_parameter_pattern("J1234+5678_A_efac", iter(("*_log10_ecorr", pattern)))
+        == pattern
+    )
 
 
 @pytest.mark.parametrize("patterns", [(), ("*_EFAC",), ("J1234",)])
@@ -149,8 +151,20 @@ def test_prior_constructor_defaults_preserve_explicit_raw_discriminators(
     [
         (UniformParameterSpec, "uniform", 1.0, 1.0, "low must be less than high"),
         (UniformParameterSpec, "uniform", 2.0, 1.0, "low must be less than high"),
-        (LogUniformParameterSpec, "log_uniform", 1.0, 1.0, "low must be less than high"),
-        (LogUniformParameterSpec, "log_uniform", 2.0, 1.0, "low must be less than high"),
+        (
+            LogUniformParameterSpec,
+            "log_uniform",
+            1.0,
+            1.0,
+            "low must be less than high",
+        ),
+        (
+            LogUniformParameterSpec,
+            "log_uniform",
+            2.0,
+            1.0,
+            "low must be less than high",
+        ),
         (LogUniformParameterSpec, "log_uniform", 0.0, 1.0, "low > 0"),
         (LogUniformParameterSpec, "log_uniform", -1.0, 1.0, "low > 0"),
     ],
@@ -219,7 +233,28 @@ def test_registry_numpyro_model_injects_fixed_values_without_duplicate_theta():
         assert isinstance(prior, prior_type)
         assert float(prior.low) == low
         assert float(prior.high) == high
-    expected = -0.5 * (2.0**2 + 0.03**2 + 1.0**2 + (-14.0)**2)
+    expected = -0.5 * (2.0**2 + 0.03**2 + 1.0**2 + (-14.0) ** 2)
     np.testing.assert_allclose(
         trace["log_likelihood"]["fn"].log_factor, expected, rtol=1.0e-14
+    )
+
+
+def test_base_prior_draws_preserve_fixed_values_and_independent_declared_measures():
+    registry = ParameterRegistry.from_hybrid_model(_HybridModel(), _specifications())
+    keys = jax.random.split(jax.random.key(41), 4096)
+    draws = jax.jit(jax.vmap(registry.sample_base_prior))(keys)
+
+    assert set(draws) == set(registry.parameter_names)
+    np.testing.assert_array_equal(draws["efac"], np.ones(keys.shape[0]))
+    unit_draws = np.column_stack(
+        [
+            np.log(draws["tau"]) / np.log(100.0),
+            (draws["lag"] + 0.1) / 0.2,
+            (draws["log10_A"] + 20.0) / 10.0,
+        ]
+    )
+    assert np.all((0.0 <= unit_draws) & (unit_draws <= 1.0))
+    np.testing.assert_allclose(unit_draws.mean(axis=0), 0.5, atol=0.02, rtol=0.0)
+    np.testing.assert_allclose(
+        np.corrcoef(unit_draws, rowvar=False), np.eye(3), atol=0.06, rtol=0.0
     )

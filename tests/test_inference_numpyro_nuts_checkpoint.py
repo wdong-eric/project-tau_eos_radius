@@ -25,14 +25,20 @@ def test_save_nuts_checkpoint_preserves_existing_file_on_failed_pickle(
     assert set(tmp_path.iterdir()) == paths_before_save
 
 
+@pytest.mark.parametrize("dense_mass", [False, True])
 def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, dense_mass
 ):
     numpyro = pytest.importorskip("numpyro")
     numpyro_infer = pytest.importorskip("numpyro.infer")
 
     def model():
-        numpyro.sample("theta", numpyro.distributions.Normal(0.0, 1.0))
+        numpyro.sample(
+            "theta",
+            numpyro.distributions.MultivariateNormal(
+                np.zeros(2), covariance_matrix=np.array([[1.0, 0.8], [0.8, 1.0]])
+            ),
+        )
 
     checkpoint_path = tmp_path / "nuts_checkpoint.pkl"
     sampler_kwargs = {
@@ -42,6 +48,7 @@ def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
         "chain_method": "sequential",
         "seed": 17,
         "progress_bar": False,
+        "dense_mass": dense_mass,
     }
 
     real_save_checkpoint = nuts_mod._save_nuts_checkpoint
@@ -73,6 +80,15 @@ def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
     assert partial_checkpoint.metadata.num_chains == 2
     assert partial_checkpoint.idata.posterior.sizes["chain"] == 2
     assert partial_checkpoint.idata.posterior.sizes["draw"] == 2
+    assert partial_checkpoint.metadata.dense_mass is dense_mass
+    mass = partial_checkpoint.last_state.adapt_state.inverse_mass_matrix[("theta",)]
+    assert mass.shape == ((2, 2, 2) if dense_mass else (2, 2))
+    with pytest.raises(ValueError, match="incompatible metadata"):
+        run_numpyro_model_nuts(
+            model,
+            checkpoint_path=checkpoint_path,
+            **{**sampler_kwargs, "dense_mass": not dense_mass},
+        )
 
     def incompatible_model():
         model()

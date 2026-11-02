@@ -1,0 +1,132 @@
+schema_version = 2
+
+[input]
+# parfile = "/fred/oz022/wdong/data/nanograv/narrowband/J0740+6620/J0740+6620-PINT_20220302-noDMX-noWNfit-timingfrozen.par"
+# timfile = "/fred/oz022/wdong/data/nanograv/narrowband/J0740+6620/J0740+6620_PINT_20220302.nb.tim"
+parfile = "../../../data/nanograv/narrowband/J0740+6620/J0740+6620-PINT_20220302-noDMX-noWNfit.par"
+timfile = "../../../data/nanograv/narrowband/J0740+6620/J0740+6620_PINT_20220302.nb.tim"
+allow_reduced_precision = true
+
+[measurement]
+selection_flag = "f"
+equad_convention = "t2equad"
+
+[physical]
+kind = "two_component"
+initial_delta_lag = "scaled_stationary_marginalized"
+phase_spin_spindown = "improper_flat_marginalized"
+
+[linear_components]
+n_dm_fourier_modes = 30
+n_chromatic_fourier_modes = 0
+n_achromatic_robustness_fourier_modes = 30
+
+[linear_components.timing]
+mode = "improper_flat_marginalized"
+
+[measurement.parameters."*_efac"]
+kind = "uniform"
+low = 0.1
+high = 4.0
+
+[measurement.parameters."*_log10_t2equad"]
+kind = "uniform"
+low = -9.0
+high = -0.0
+
+[measurement.parameters."*_log10_ecorr"]
+kind = "uniform"
+low = -9.0
+high = -0.0
+
+[parameters.tau]
+kind = "log_uniform"
+low = 1.0e4
+high = 1.0e7
+
+[parameters.ratio]
+kind = "log_uniform"
+low = 1.0e-2
+high = 1.0e2
+
+# The conditional lower bound is max(low, Q_c / (1 + ratio)^2),
+# ensuring non-negative superfluid noise.
+[parameters.Q_xitot]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.Q_c]
+kind = "log_uniform"
+low = 1.0e-30
+high = 1.0e-25
+
+[parameters.lag]
+kind = "fixed"
+value = 0.0
+
+# [parameters.delta_phic_0]
+# kind = "uniform"
+# low = -0.1
+# high = 0.1
+
+# [parameters.delta_omgc_0]
+# kind = "uniform"
+# low = -1.0e-9
+# high = 1.0e-9
+
+# [parameters.delta_omgc_dot]
+# kind = "uniform"
+# low = -1.0e-18
+# high = 1.0e-18
+
+# [parameters.delta_lag_0]
+# kind = "uniform"
+# low = -1.0e-9
+# high = 1.0e-9
+
+[parameters.initial_lag_variance_multiplier]
+kind = "log_uniform"
+low = 1.0
+high = 1.0e3
+
+[parameters."J0740+6620_dmGP_gamma"]
+kind = "uniform"
+low = 0.0
+high = 7.0
+
+[parameters."J0740+6620_dmGP_log10_A"]
+kind = "uniform"
+low = -15.0
+high = -12.0
+
+[parameters."J0740+6620_achromaticRobustnessGP_gamma"]
+kind = "uniform"
+low = 0.0
+high = 7.0
+
+[parameters."J0740+6620_achromaticRobustnessGP_log10_A"]
+kind = "uniform"
+low = -20.0
+high = -11.0
+
+[sampler]
+backend = "nuts"
+seed = 0
+# JAXNS alternative: replace this sampler table with these fields and seed = 0.
+# backend = "jaxns"
+# posterior_samples = 2000
+# root_alloc_degree_per_dim = 30
+# dlogz = 0.001
+# logz_uncertainty = 0.05
+# checkpoint_every_s = 1800.0
+# allocation_target = "posterior_improving"
+num_warmup = 200
+num_samples_per_chain = 100
+checkpoint_every = 50
+num_chains = 2
+chain_method = "sequential"
+target_accept = 0.95
+
+[output]
+directory = "../../../results-pathfinder/j0740-pilot"

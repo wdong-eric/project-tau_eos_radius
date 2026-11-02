@@ -10,7 +10,37 @@ from .kalman import PreparedKFInputs
 def innovation_whiten(
     kf_inputs: PreparedKFInputs, design_matrix: MatrixMxDByEpoch
 ) -> tuple[VectorMByEpoch, MatrixMxDByEpoch, Scalar]:
-    """Whiten residuals and design-matrix columns with one Kalman scan."""
+    """Whiten residuals and design-matrix columns with one Kalman scan.
+
+    Parameters
+    ----------
+    kf_inputs : PreparedKFInputs
+        State dynamics and observation arrays following the canonical epoch
+        and inert-padding contract. The covariance includes initial-state,
+        process, and measurement uncertainty.
+    design_matrix : jax.Array or numpy.ndarray
+        Linear responses of shape ``(n_epochs, max_obs_dim, n_design_coeffs)``
+        in the same block and channel order as ``kf_inputs.y``. Padded rows
+        must be zero. An empty final axis is allowed.
+
+    Returns
+    -------
+    z : jax.Array, shape (n_epochs, max_obs_dim)
+        Whitened innovations after subtracting each predicted observation
+        mean. The first epoch uses the supplied ``x0`` and ``P0`` directly.
+    whitened_design_matrix : jax.Array
+        The input design shape, transformed by the same covariance-whitening
+        operator. Both returned arrays retain zero-valued padded rows.
+    logdet : scalar JAX array
+        Sum of ``log(det(S_i))`` over innovation covariances ``S_i``. With
+        canonical padding this equals the log determinant of the state-space
+        observation covariance on realized rows.
+
+    Notes
+    -----
+    Linear-coefficient marginalization and the Gaussian normalization term
+    are applied by the caller. ``logdet`` is not itself a log likelihood.
+    """
     design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
     if design_matrix.ndim != 3 or design_matrix.shape[:2] != kf_inputs.y.shape:
         raise ValueError(
