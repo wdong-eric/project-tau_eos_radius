@@ -195,8 +195,9 @@ kind = "uniform"
 low = -20.0
 high = -10.0
 
-# NUTS draw counts and checkpoint_every are per chain. chain_method controls
-# how NumPyro executes chains; it does not change the scientific model.
+# NUTS counts are per chain. checkpoint_every applies to both warmup
+# transitions and posterior draws. chain_method controls how NumPyro executes
+# chains; it does not change the scientific model.
 [sampler]
 backend = "nuts"
 seed = 0
