@@ -120,12 +120,6 @@ class HybridModel:
             raise ValueError(
                 "physical, measurement, and linear-model parameters overlap"
             )
-        if not set(self.required_fixed_parameter_names).issubset(
-            self.physical_parameter_names
-        ):
-            raise ValueError(
-                "required fixed parameters must be a subset of physical model parameters"
-            )
         if measurement_model.n_rows != linear_design_model.n_rows:
             raise ValueError(
                 "measurement model and linear design model must have the same number of rows"

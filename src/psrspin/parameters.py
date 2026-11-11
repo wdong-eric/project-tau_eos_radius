@@ -250,11 +250,6 @@ class ParameterRegistry:
             )
 
         domains: dict[str, ParameterDomain] = hybrid_model.parameter_domains
-        unknown_domains = set(domains) - expected
-        if unknown_domains:
-            raise ValueError(
-                f"hybrid model declares domains for unknown parameters: {sorted(unknown_domains)}"
-            )
         for name, domain in domains.items():
             domain.validate(name, specifications[name])
 
