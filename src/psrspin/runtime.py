@@ -284,6 +284,119 @@ def _run_jaxns(
     )
 
 
+def _persist_run_inputs(config: RunConfig) -> None:
+    """Publish first-run inputs, or check the saved cutoff before resuming.
+
+    This owns the replay boundary independently of sampler execution. Snapshot
+    the full Feather input and publish its relative-path config last: replay
+    then applies the configured time cut once, just as the original load did.
+    Existing run directories retain their original snapshots and declarations.
+    """
+    output = config.output.directory
+    resolved_config_path = output / "resolved_config.toml"
+    source = config.input
+    if resolved_config_path.exists():
+        logger.info(
+            "resolved config already exists at %s; reusing it for this run",
+            resolved_config_path,
+        )
+        previous = load_run_config(resolved_config_path)
+        previous_skipdays = (
+            previous.input.ignore_first_days if previous.input is not None else 0.0
+        )
+        requested_skipdays = source.ignore_first_days if source is not None else 0.0
+        if previous_skipdays != requested_skipdays:
+            raise RuntimeError(
+                f"resolved config has ignore_first_days={previous_skipdays}, different from requested ignore_first_days={requested_skipdays}"
+            )
+        return
+
+    artifact_output = config.output.model_copy(update={"directory": Path(".")})
+    artifact_config = config.model_copy(update={"output": artifact_output})
+    if source is not None:
+        input_directory = output / "inputs"
+        input_directory.mkdir(parents=True, exist_ok=True)
+        match source:
+            case PartimInputConfig():
+                parfile = Path("inputs") / source.parfile.name
+                timfile = Path("inputs") / source.timfile.name
+                with atomic_destination(output / parfile) as tmp:
+                    shutil.copyfile(source.parfile, tmp)
+                with atomic_destination(output / timfile) as tmp:
+                    shutil.copyfile(source.timfile, tmp)
+                source_feather = source.feather_path
+            case FeatherConfig():
+                source_feather = source.path
+            case _:
+                assert_never(source)
+
+        featherfile = Path("inputs") / source_feather.name
+        with atomic_destination(output / featherfile) as tmp:
+            shutil.copyfile(source_feather, tmp)
+        artifact_input = FeatherConfig(
+            kind="feather",
+            path=featherfile,
+            ignore_first_days=source.ignore_first_days,
+        )
+        artifact_config = artifact_config.model_copy(update={"input": artifact_input})
+
+    logger.info("writing resolved config to %s", resolved_config_path)
+    with atomic_destination(resolved_config_path) as temporary:
+        temporary.write_text(resolved_config_toml(artifact_config), encoding="utf-8")
+
+
+def _jaxns_evidence(
+    runtime: RuntimeComponents,
+    sampler: JaxnsSamplerConfig,
+    idata: az.InferenceData,
+) -> dict[str, object]:
+    """Report base-prior evidence and its physical-support correction.
+
+    The sampler integrates against the declared base prior. Conditioning that
+    prior on valid torque covariance gives ``Z_phys = Z_base / alpha``. Keep
+    this interpretation here, separate from sampler dispatch and file writes;
+    the posterior samples and raw JAXNS uncertainty are not altered.
+    """
+    evidence: dict[str, object] = {
+        "converged": bool(idata.attrs["converged"]),
+        "termination_reason": idata.attrs["termination_reason"],
+        "log_z_mean": idata.attrs["log_z_mean"],
+        "log_z_uncert": idata.attrs["log_z_uncert"],
+        "information": idata.attrs["information"],
+    }
+    physical_model = runtime.hybrid_model.physical_model
+    match physical_model:
+        case OneComponentTimingModel():
+            alpha = 1.0
+            evidence["prior_mass"] = {"method": "analytic", "alpha": alpha}
+        case TwoComponentTimingModel():
+            num_draws = sampler.prior_mass_est_draws
+            prior_mass_seed = sampler.seed + 2
+            num_valid = runtime.registry.count_valid_covariance_draws(
+                physical_model, num_draws=num_draws, seed=prior_mass_seed
+            )
+            alpha = num_valid / num_draws
+            evidence["prior_mass"] = {
+                "method": "monte_carlo",
+                "alpha": alpha,
+                "num_valid": num_valid,
+                "num_draws": num_draws,
+                "seed": prior_mass_seed,
+            }
+        case _:
+            assert_never(physical_model)
+
+    # This is a point correction; log_z_uncert remains the raw JAXNS uncertainty.
+    if alpha > 0.0:
+        evidence["log_z_phys"] = float(idata.attrs["log_z_mean"] - np.log(alpha))
+    else:
+        evidence["log_z_phys"] = None
+        logger.warning(
+            "No covariance-valid base-prior draws were found; the physical-prior evidence correction remains unresolved."
+        )
+    return evidence
+
+
 def run_configured_runtime(
     runtime: RuntimeComponents, *, progress_bar: bool = True
 ) -> az.InferenceData:
@@ -353,62 +466,7 @@ def run_configured_runtime(
     if runtime.config.sampler.backend == "nuts" and samples_path.exists():
         raise FileExistsError("NUTS samples already exist for this run")
 
-    resolved_config_path = output / "resolved_config.toml"
-    source = runtime.config.input
-    if resolved_config_path.exists():
-        logger.info(
-            "resolved config already exists at %s; reusing it for this run",
-            resolved_config_path,
-        )
-        previous = load_run_config(resolved_config_path)
-        previous_skipdays = (
-            previous.input.ignore_first_days if previous.input is not None else 0.0
-        )
-        requested_skipdays = source.ignore_first_days if source is not None else 0.0
-        if previous_skipdays != requested_skipdays:
-            raise RuntimeError(
-                f"resolved config has ignore_first_days={previous_skipdays}, different from requested ignore_first_days={requested_skipdays}"
-            )
-    else:
-        artifact_output = runtime.config.output.model_copy(
-            update={"directory": Path(".")}
-        )
-        artifact_config = runtime.config.model_copy(update={"output": artifact_output})
-
-        if source is not None:
-            input_directory = output / "inputs"
-            input_directory.mkdir(parents=True, exist_ok=True)
-            match source.kind:
-                case "partim":
-                    parfile = Path("inputs") / source.parfile.name
-                    timfile = Path("inputs") / source.timfile.name
-                    with atomic_destination(output / parfile) as tmp:
-                        shutil.copyfile(source.parfile, tmp)
-                    with atomic_destination(output / timfile) as tmp:
-                        shutil.copyfile(source.timfile, tmp)
-                    source_feather = source.feather_path
-                case "feather":
-                    source_feather = source.path
-                case _:
-                    assert_never(source.kind)
-
-            featherfile = Path("inputs") / source_feather.name
-            with atomic_destination(output / featherfile) as tmp:
-                shutil.copyfile(source_feather, tmp)
-            artifact_input = FeatherConfig(
-                kind="feather",
-                path=featherfile,
-                ignore_first_days=source.ignore_first_days,
-            )
-            artifact_config = artifact_config.model_copy(
-                update={"input": artifact_input}
-            )
-
-        logger.info("writing resolved config to %s", resolved_config_path)
-        with atomic_destination(resolved_config_path) as temporary:
-            temporary.write_text(
-                resolved_config_toml(artifact_config), encoding="utf-8"
-            )
+    _persist_run_inputs(runtime.config)
 
     converged = True
     sampler = runtime.config.sampler
@@ -447,42 +505,7 @@ def run_configured_runtime(
                 "total_num_likelihood_evaluations"
             ],
         }
-        evidence = {
-            "converged": converged,
-            "termination_reason": idata.attrs["termination_reason"],
-            "log_z_mean": idata.attrs["log_z_mean"],
-            "log_z_uncert": idata.attrs["log_z_uncert"],
-            "information": idata.attrs["information"],
-        }
-        # estimate prior mass fraction that is valid under the physical model
-        physical_model = runtime.hybrid_model.physical_model
-        match physical_model:
-            case OneComponentTimingModel():
-                evidence["prior_mass"] = {"method": "analytic", "alpha": 1.0}
-            case TwoComponentTimingModel():
-                num_draws = sampler.prior_mass_est_draws
-                prior_mass_seed = sampler.seed + 2
-                num_valid = runtime.registry.count_valid_covariance_draws(
-                    physical_model, num_draws=num_draws, seed=prior_mass_seed
-                )
-                evidence["prior_mass"] = {
-                    "method": "monte_carlo",
-                    "alpha": num_valid / num_draws,
-                    "num_valid": num_valid,
-                    "num_draws": num_draws,
-                    "seed": prior_mass_seed,
-                }
-            case _:
-                assert_never(physical_model)
-        # point correction; log_z_uncert remains the raw JAXNS uncertainty
-        alpha = evidence["prior_mass"]["alpha"]
-        if alpha > 0.0:
-            evidence["log_z_phys"] = float(evidence["log_z_mean"] - np.log(alpha))
-        else:
-            evidence["log_z_phys"] = None
-            logger.warning(
-                "No covariance-valid base-prior draws were found; the physical-prior evidence correction remains unresolved."
-            )
+        evidence = _jaxns_evidence(runtime, sampler, idata)
     else:
         assert_never(sampler)
 

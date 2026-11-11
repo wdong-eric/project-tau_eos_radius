@@ -3,7 +3,7 @@ from __future__ import annotations
 import pickle
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, assert_never
 
 import arviz as az
 import jax
@@ -52,7 +52,9 @@ def _save_nuts_checkpoint(
     checkpoint_path: Path,
 ) -> None:
     with atomic_destination(checkpoint_path) as dest, open(dest, "wb") as f:
-        pickle.dump(checkpoint, f)
+        # Protocol 5 writes contiguous NumPy buffers without an intermediate
+        # bytes copy. Keep one atomic file; pickle.load also accepts older files.
+        pickle.dump(checkpoint, f, protocol=5)
 
 
 def _load_nuts_checkpoint(checkpoint_path: Path) -> Checkpoint:
@@ -202,6 +204,135 @@ def _make_warmup_runner(
             assert_never(chain_method)
 
 
+def _run_warmup(
+    kernel: NUTS,
+    metadata: NUTSCheckpointMetadata,
+    checkpoint: NUTSWarmupCheckpoint | None,
+    *,
+    init_params: Mapping[str, jax.Array] | None,
+    model_args: tuple[Any, ...],
+    model_kwargs: Mapping[str, Any],
+    checkpoint_every: int,
+    checkpoint_path: Path | None,
+    progress_bar: bool,
+) -> NUTSWarmupCheckpoint:
+    """Initialize the kernel and finish only the remaining adaptation steps."""
+    # Initialization constructs NumPyro's transition functions even on resume.
+    # The saved HMC state, including adaptation and RNG state, stays authoritative.
+    initial_state = _initialize_warmup_state(
+        kernel,
+        num_warmup=metadata.num_warmup,
+        num_chains=metadata.num_chains,
+        seed=metadata.seed,
+        init_params=init_params,
+        model_args=model_args,
+        model_kwargs=model_kwargs,
+    )
+    if checkpoint is None:
+        checkpoint = NUTSWarmupCheckpoint(metadata, initial_state)
+    advance_warmup = _make_warmup_runner(
+        kernel,
+        model_args,
+        model_kwargs,
+        num_chains=metadata.num_chains,
+        chain_method=metadata.chain_method,
+    )
+    warmup_completed = (
+        int(checkpoint.last_state.i)
+        if metadata.num_chains == 1
+        else int(checkpoint.last_state.i[0])
+    )
+    with tqdm(
+        total=metadata.num_warmup,
+        initial=warmup_completed,
+        desc="NUTS warmup",
+        disable=not progress_bar,
+    ) as pbar:
+        while warmup_completed < metadata.num_warmup:
+            num_transitions = min(
+                checkpoint_every, metadata.num_warmup - warmup_completed
+            )
+            last_state = jax.block_until_ready(
+                advance_warmup(checkpoint.last_state, num_transitions)
+            )
+            checkpoint = NUTSWarmupCheckpoint(metadata, last_state)
+            if checkpoint_path is not None:
+                _save_nuts_checkpoint(
+                    checkpoint._replace(last_state=jax.device_get(last_state)),
+                    checkpoint_path,
+                )
+            warmup_completed += num_transitions
+            pbar.update(num_transitions)
+    # Keep the compiled warmup loop and discarded initial states scoped to this
+    # phase; posterior collection needs only the initialized kernel and HMC state.
+    return checkpoint
+
+
+def _sample_posterior(
+    kernel: NUTS,
+    checkpoint: Checkpoint,
+    *,
+    model_args: tuple[Any, ...],
+    model_kwargs: Mapping[str, Any],
+    checkpoint_every: int,
+    checkpoint_path: Path | None,
+    progress_bar: bool,
+) -> az.InferenceData:
+    """Continue from a complete warmup or a partial posterior checkpoint."""
+    from numpyro.infer import MCMC
+
+    metadata = checkpoint.metadata
+    match checkpoint:
+        case NUTSWarmupCheckpoint():
+            completed = 0
+        case NUTSCheckpoint():
+            completed = checkpoint.idata["posterior"].sizes["draw"]
+            # Reopening a completed run must neither sample nor rewrite its file.
+            if completed >= metadata.num_samples_per_chain:
+                return checkpoint.idata
+        case _:
+            assert_never(checkpoint)
+
+    sampler = MCMC(
+        kernel,
+        num_warmup=metadata.num_warmup,
+        num_samples=min(checkpoint_every, metadata.num_samples_per_chain - completed),
+        num_chains=metadata.num_chains,
+        chain_method=metadata.chain_method,
+        progress_bar=progress_bar,
+    )
+    # A positive sample target and the completed-run return guarantee at least
+    # one chunk. Each iteration leaves one complete, publishable posterior state.
+    while True:
+        sampler.num_samples = min(
+            checkpoint_every, metadata.num_samples_per_chain - completed
+        )
+        # NumPyro's public continuation API preserves the saved position,
+        # adaptation state and RNG stream without repeating warmup.
+        sampler.post_warmup_state = checkpoint.last_state
+        sampler.run(
+            checkpoint.last_state.rng_key,
+            *model_args,
+            extra_fields=("potential_energy", "accept_prob", "num_steps"),
+            init_params=None,
+            **model_kwargs,
+        )
+        chunk_idata = az.from_numpyro(sampler, log_likelihood=False)
+        match checkpoint:
+            case NUTSWarmupCheckpoint():
+                idata = chunk_idata
+            case NUTSCheckpoint():
+                idata = az.concat(checkpoint.idata, chunk_idata, dim="draw", inplace=False)
+            case _:
+                assert_never(checkpoint)
+        checkpoint = NUTSCheckpoint(metadata, sampler.last_state, idata)
+        if checkpoint_path is not None:
+            _save_nuts_checkpoint(checkpoint, checkpoint_path)
+        completed += sampler.num_samples
+        if completed == metadata.num_samples_per_chain:
+            return checkpoint.idata
+
+
 def run_numpyro_model_nuts(
     model_fn: Callable[..., Any],
     *,
@@ -242,7 +373,7 @@ def run_numpyro_model_nuts(
     """
     try:
         import numpyro
-        from numpyro.infer import MCMC, NUTS
+        from numpyro.infer import NUTS
         from numpyro.infer.initialization import init_to_value
     except ImportError as exc:
         raise ImportError("numpyro is required for run_numpyro_model_nuts.") from exc
@@ -286,10 +417,9 @@ def run_numpyro_model_nuts(
         dense_mass=dense_mass,
     )
 
-    idata = None
-    last_state = None
-    completed = 0
-
+    # The checkpoint variant owns the phase: no separate nullable posterior,
+    # HMC state and draw counter need to be kept in agreement during resume.
+    checkpoint: Checkpoint | None = None
     if checkpoint_path is not None and checkpoint_path.exists():
         checkpoint = _load_nuts_checkpoint(checkpoint_path)
         if checkpoint.metadata != metadata:
@@ -297,16 +427,9 @@ def run_numpyro_model_nuts(
                 f"Checkpoint file {checkpoint_path} has incompatible metadata. "
                 f"Expected {metadata}, found {checkpoint.metadata}."
             )
-        last_state = jax.tree.map(jnp.asarray, checkpoint.last_state)
-        match checkpoint:
-            case NUTSWarmupCheckpoint():
-                idata = None
-                completed = 0
-            case NUTSCheckpoint():
-                idata = checkpoint.idata
-                completed = idata["posterior"].sizes["draw"]
-            case _:
-                assert_never(checkpoint)
+        checkpoint = checkpoint._replace(
+            last_state=jax.tree.map(jnp.asarray, checkpoint.last_state)
+        )
 
     prepared_init_params = None
     if init_params is not None:
@@ -319,98 +442,40 @@ def run_numpyro_model_nuts(
             for name, value in init_params.items()
         }
 
-    remaining_samples = num_samples_per_chain - completed
-    if remaining_samples > 0:
-        if idata is None:
-            warmup_kernel = NUTS(model_fn, dense_mass=dense_mass, **kernel_kwargs)
-            initial_state = _initialize_warmup_state(
-                warmup_kernel,
-                num_warmup=num_warmup,
-                num_chains=num_chains,
-                seed=seed,
+    kernel = NUTS(model_fn, dense_mass=dense_mass, **kernel_kwargs)
+    match checkpoint:
+        case NUTSWarmupCheckpoint() | None:
+            checkpoint = _run_warmup(
+                kernel,
+                metadata,
+                checkpoint,
                 init_params=prepared_init_params,
                 model_args=model_args,
                 model_kwargs=model_kwargs,
+                checkpoint_every=checkpoint_every,
+                checkpoint_path=checkpoint_path,
+                progress_bar=progress_bar,
             )
-            if last_state is None:
-                last_state = initial_state
-            advance_warmup = _make_warmup_runner(
-                warmup_kernel,
-                model_args,
-                model_kwargs,
-                num_chains=num_chains,
-                chain_method=chain_method,
-            )
-            warmup_completed = (
-                int(last_state.i) if num_chains == 1 else int(last_state.i[0])
-            )
-            with tqdm(
-                total=num_warmup,
-                initial=warmup_completed,
-                desc="NUTS warmup",
-                disable=not progress_bar,
-            ) as pbar:
-                while warmup_completed < num_warmup:
-                    num_transitions = min(
-                        checkpoint_every, num_warmup - warmup_completed
-                    )
-                    last_state = jax.block_until_ready(
-                        advance_warmup(last_state, num_transitions)
-                    )
-                    if checkpoint_path is not None:
-                        _save_nuts_checkpoint(
-                            NUTSWarmupCheckpoint(
-                                metadata=metadata, last_state=jax.device_get(last_state)
-                            ),
-                            checkpoint_path,
-                        )
-                    warmup_completed += num_transitions
-                    pbar.update(num_transitions)
+            # Reuse the initialized kernel instead of tracing the model again.
+            # Multi-chain vectorized MCMC initializes a batched transition;
+            # warmup uses a single-chain kernel mapped externally, so that mode
+            # still needs its own kernel initialized by NumPyro.
+            if num_chains > 1 and chain_method == "vectorized":
+                kernel = NUTS(model_fn, dense_mass=dense_mass, **kernel_kwargs)
+        case NUTSCheckpoint():
+            pass
+        case _:
+            assert_never(checkpoint)
 
-        last_state = cast("HMCState", last_state)
-        kernel = NUTS(model_fn, dense_mass=dense_mass, **kernel_kwargs)
-        first_chunk_size = min(remaining_samples, checkpoint_every)
-        sampler = MCMC(
-            kernel,
-            num_warmup=num_warmup,
-            num_samples=first_chunk_size,
-            num_chains=num_chains,
-            chain_method=chain_method,
-            progress_bar=progress_bar,
-        )
-
-        while remaining_samples > 0:
-            samples_this_checkpoint = min(checkpoint_every, remaining_samples)
-            sampler.num_samples = samples_this_checkpoint
-
-            sampler.post_warmup_state = last_state
-            sampler.run(
-                last_state.rng_key,
-                *model_args,
-                extra_fields=("potential_energy", "accept_prob", "num_steps"),
-                init_params=None,
-                **model_kwargs,
-            )
-            chunk_idata = az.from_numpyro(sampler, log_likelihood=False)
-            idata = (
-                chunk_idata
-                if idata is None
-                else az.concat(idata, chunk_idata, dim="draw", inplace=False)
-            )
-            last_state = sampler.last_state
-            remaining_samples -= samples_this_checkpoint
-
-            if checkpoint_path is not None:
-                _save_nuts_checkpoint(
-                    NUTSCheckpoint(
-                        metadata=metadata, last_state=last_state, idata=idata
-                    ),
-                    checkpoint_path,
-                )
-
-    # A positive sample target supplies idata through the checkpoint or loop;
-    # mypy cannot infer that relationship across the conditional sampling loop.
-    idata = cast(az.InferenceData, idata)
+    idata = _sample_posterior(
+        kernel,
+        checkpoint,
+        model_args=model_args,
+        model_kwargs=model_kwargs,
+        checkpoint_every=checkpoint_every,
+        checkpoint_path=checkpoint_path,
+        progress_bar=progress_bar,
+    )
     idata.attrs["backend"] = "numpyro"
     idata.attrs["chain_method"] = chain_method
     idata.attrs["num_chains"] = int(num_chains)

@@ -3,8 +3,8 @@
 Discovery supplies the diagonal EFAC/EQUAD variances and parameter names using
 the mutually exclusive groups defined by ``selection_flag``. ``psrspin``
 resolves the independent ``ecorr_selection`` declarations and names their
-amplitudes; Enterprise constructs epochs within each selection using relative
-barycentric TOAs. ECORR selections may overlap or leave rows uncovered.
+amplitudes and constructs compact epochs with Enterprise's quantization rule
+on relative barycentric TOAs. ECORR selections may overlap or leave rows uncovered.
 
 The adapter retains diagonal variances and compact ECORR supports separately.
 The observation-block layer combines them into each Kalman measurement
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, assert_never
 
 import jax.numpy as jnp
@@ -65,19 +66,26 @@ def resolve_ecorr_selections(
 
     return tuple(output)
 
+
 def build_ecorr_epoch_supports(
-    spin_pulsar: SpinPulsar, selections: tuple[EcorrValueSelectionConfig, ...]
+    spin_pulsar: SpinPulsar,
+    selections: tuple[EcorrValueSelectionConfig, ...],
+    *,
+    dt: float = 1.0,
 ) -> tuple[tuple[np.ndarray, ...], np.ndarray]:
     """Build compact ECORR supports independently for each flag-value selection.
 
-    Enterprise quantizes each selection's relative barycentric TOAs with
-    ``dt=1`` second. It sorts those TOAs and measures separation from the first
+    Match Enterprise's quantization of relative barycentric TOAs with
+    ``dt=1.0`` second. Sort those TOAs and measure separation from the first
     TOA in each epoch; a TOA joins that epoch only when the separation is
     strictly less than one second. ``nmin=1`` retains singleton epochs, whose
     ECORR variance contributes to one covariance diagonal entry.
 
-    Each dense basis column is mapped back to row indices in ``spin_pulsar``.
-    Supports are ordered by selection, then by epoch within that selection.
+    Construct row supports directly instead of allocating and then scanning an
+    ``n_selected x n_epochs`` dense basis. Supports are ordered by selection,
+    then by epoch; rows within each support retain canonical input order.
+    ``selections`` comes from :func:`resolve_ecorr_selections`, which establishes
+    that every selection matches at least one row.
 
     Returns
     -------
@@ -95,21 +103,28 @@ def build_ecorr_epoch_supports(
     and ``[3]``, with selection indices ``[0, 0]``. Rows 2 and 4 receive no
     ECORR contribution from this selection.
     """
-    from enterprise.signals.utils import create_quantization_matrix
-
     support_rows: list[np.ndarray] = []
     selection_index_by_support: list[int] = []
 
     for i, sel in enumerate(selections):
         selected_rows = np.flatnonzero(spin_pulsar.pulsar.flags[sel.flag] == sel.value)
-        basis, _ = create_quantization_matrix(
-            spin_pulsar.pulsar.toas[selected_rows], dt=1, nmin=1
-        )
-        for col in range(basis.shape[1]):
-            support_rows.append(selected_rows[np.flatnonzero(basis[:, col])])
+        toas = spin_pulsar.pulsar.toas[selected_rows]
+        order = np.argsort(toas)
+        epoch_starts = [0]
+        for position in range(1, order.size):
+            # Anchor at the first TOA, not the preceding TOA. Equality starts a
+            # new epoch, matching Enterprise (Discovery's quantize uses >).
+            if toas[order[position]] - toas[order[epoch_starts[-1]]] >= dt:
+                epoch_starts.append(position)
+        epoch_starts.append(order.size)
+        for start, stop in pairwise(epoch_starts):
+            # flatnonzero on the former dense column returned input-row order,
+            # even when barycentric TOAs differ from the physical time order.
+            support_rows.append(np.sort(selected_rows[order[start:stop]]))
             selection_index_by_support.append(i)
 
     return (tuple(support_rows), np.asarray(selection_index_by_support, dtype=np.int64))
+
 
 @dataclass(frozen=True)
 class DiscoveryMeasurementEvaluation:
@@ -135,8 +150,8 @@ class DiscoveryMeasurementAdapter:
     its Discovery measurement view supplies the EFAC/EQUAD groups, while its
     flags and relative barycentric TOAs define independent ECORR selections
     and epochs. ECORR names include both the flag and value. Compact supports
-    refer to the canonical pulsar's row positions; Enterprise's dense bases
-    are not retained.
+    refer to the canonical pulsar's row positions; dense ECORR bases are never
+    constructed on this production path.
 
     Repeated evaluations vary the diagonal and ECORR coefficient variances.
     ``ecorr_selection_index_by_support`` maps each epoch to the amplitude in
@@ -216,7 +231,7 @@ def build_discovery_measurement_adapter(
     formula and parameter suffixes. Discovery's ECORR option is disabled.
 
     Independently, ``ecorr_selection`` resolves to concrete flag-value pairs.
-    Enterprise constructs epochs within each pair, retaining singletons.
+    Enterprise's epoch rule is applied within each pair, retaining singletons.
     ``psrspin`` names each selection's amplitude
     ``{pulsar}_{flag}_{value}_log10_ecorr`` and stores compact epoch supports
     with their selection indices. An empty selection tuple gives no ECORR

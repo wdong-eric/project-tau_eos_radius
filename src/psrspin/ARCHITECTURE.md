@@ -74,9 +74,12 @@ CONFIG.toml + SpinPulsar
   configuration to Discovery's measurement factory with ECORR disabled.
   Required `measurement.ecorr_selection` declarations select exact flag/value
   pairs or all observed values of a flag, with a separate amplitude per pair.
-  An empty list disables ECORR. Enterprise builds epochs independently within
-  each selection using relative barycentric TOAs, a strict one-second window
-  anchored on the epoch's first TOA, and `nmin=1` to retain singletons.
+  An empty list disables ECORR. Epochs follow Enterprise's rule independently
+  within each selection using relative barycentric TOAs, a strict one-second
+  window anchored on the epoch's first TOA, and `nmin=1` to retain singletons.
+  Setup builds row supports directly, avoiding a transient dense TOA-by-epoch
+  matrix. Within-support row order matches the original dense-column extraction;
+  tests compare the compact construction against Enterprise itself.
   Overlapping supports add covariance, and ECORR parameter names include both
   flag and value: `{pulsar}_{flag}_{value}_log10_ecorr`. Timing settings come from the
   `.par` file and the selected engine's loading behavior through Enterprise.
@@ -265,6 +268,14 @@ Each run records:
 - for NUTS, `nuts_checkpoint.pkl`
 - for JAXNS, `ns_results.pkl`, a `nested_checkpoint/` directory, and `evidence.json`
 
+Execution has two private responsibilities within `runtime.py`:
+`_persist_run_inputs` owns first-run snapshots and the saved-cutoff check, while
+`_jaxns_evidence` owns interpretation of base-prior evidence and its physical-support
+correction. This keeps replay rules and scientific normalization out of sampler
+dispatch without adding a separate execution framework. `run_configured_runtime`
+retains backend dispatch and final publication, including saving nonconverged
+results before raising. Both the CLI and recovery-study runner use this same path.
+
 Observational runs copy the full prepared Feather file as exact bytes under
 `inputs/`. Direct partim runs also retain the top-level `.par` and `.tim` files
 for provenance, without discovering or rewriting nested `INCLUDE` trees. The
@@ -273,6 +284,18 @@ output directory, preserves `ignore_first_days`, and sets `output.directory =
 "."`. Replay therefore reads the saved timing products without invoking a timing
 engine. Synthetic runs assembled from in-memory `SpinPulsar` do not create
 `inputs/`.
+
+NUTS uses its existing warmup/posterior checkpoint variants as the resume phase.
+`_run_warmup` continues adaptation from the saved full HMC state, and
+`_sample_posterior` continues NumPyro's RNG stream through `post_warmup_state`.
+Completed posterior checkpoints return without sampling or rewriting the file.
+The warmup kernel is reused for posterior sampling except with multiple
+vectorized chains, where NumPyro initializes a batched transition separately.
+New checkpoints use pickle protocol 5 to avoid copying contiguous NumPy buffers
+into temporary bytes; the checkpoint classes, metadata compatibility check, and
+atomic single-file publication are unchanged, and protocol-4 files still load.
+Measured setup, sampling, and serialization costs are recorded separately in
+[`benchmark/README.md`](../../benchmark/README.md#nuts-checkpoint-flow-2026-11-07).
 
 An output directory is a trusted single-run workspace: the user must not point
 unrelated runs or concurrent writers at the same directory. The runtime does

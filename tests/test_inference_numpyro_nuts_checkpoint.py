@@ -13,7 +13,7 @@ def test_save_nuts_checkpoint_preserves_existing_file_on_failed_pickle(
     checkpoint_path.write_bytes(b"previous checkpoint")
     paths_before_save = set(tmp_path.iterdir())
 
-    def _partial_failed_dump(_checkpoint, stream):
+    def _partial_failed_dump(_checkpoint, stream, *, protocol):
         stream.write(b"partial checkpoint")
         raise RuntimeError("simulated failed checkpoint write")
 
@@ -40,14 +40,19 @@ def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
         )
 
     def model():
-        numpyro.sample(
+        theta = numpyro.sample(
             "theta",
             numpyro.distributions.MultivariateNormal(
                 np.zeros(2), covariance_matrix=np.array([[1.0, 0.8], [0.8, 1.0]])
             ),
         )
+        numpyro.deterministic("theta_squared", theta**2)
+        numpyro.sample(
+            "y", numpyro.distributions.Normal(theta, 1.0), obs=np.array([-0.1, 0.2])
+        )
 
     checkpoint_path = tmp_path / "nuts_checkpoint.pkl"
+    fresh_path = tmp_path / "fresh.pkl"
     sampler_kwargs = {
         "num_warmup": 5,
         "num_samples_per_chain": 6,
@@ -111,18 +116,25 @@ def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
         )
 
     monkeypatch.setattr(nuts_mod, "_save_nuts_checkpoint", real_save_checkpoint)
+    # Existing protocol-4 checkpoints remain readable after new writes adopt
+    # protocol 5. A changed cadence also exercises a shorter final sample chunk.
+    with checkpoint_path.open("wb") as stream:
+        nuts_mod.pickle.dump(partial_checkpoint, stream, protocol=4)
     resumed = run_numpyro_model_nuts(
         model,
         checkpoint_path=checkpoint_path,
-        checkpoint_every=2,
+        checkpoint_every=3,
         **sampler_kwargs,
     )
-    fresh = run_numpyro_model_nuts(model, **sampler_kwargs)
+    fresh = run_numpyro_model_nuts(
+        model, checkpoint_path=fresh_path, **sampler_kwargs
+    )
 
     assert resumed.posterior.sizes["chain"] == 2
     assert resumed.posterior.sizes["draw"] == 6
     np.testing.assert_array_equal(resumed.posterior.coords["draw"], np.arange(6))
-    for group_name in ("posterior", "sample_stats"):
+    assert resumed.groups() == fresh.groups()
+    for group_name in fresh.groups():
         resumed_group = getattr(resumed, group_name)
         fresh_group = getattr(fresh, group_name)
         assert set(resumed_group.data_vars) == set(fresh_group.data_vars)
@@ -131,6 +143,21 @@ def test_run_numpyro_model_nuts_resumes_exactly_from_checkpoint(
                 resumed_group[variable_name],
                 fresh_group[variable_name],
             )
+        for coord in fresh_group.coords:
+            np.testing.assert_array_equal(resumed_group[coord], fresh_group[coord])
+
+    # Equal draws alone would miss a changed RNG/adaptation state that affects
+    # the next continuation, so compare every leaf of the persisted HMC state.
+    resumed_checkpoint = nuts_mod._load_nuts_checkpoint(checkpoint_path)
+    fresh_checkpoint = nuts_mod._load_nuts_checkpoint(fresh_path)
+    assert jax.tree.structure(resumed_checkpoint.last_state) == jax.tree.structure(
+        fresh_checkpoint.last_state
+    )
+    for actual, expected in zip(
+        jax.tree.leaves(resumed_checkpoint.last_state),
+        jax.tree.leaves(fresh_checkpoint.last_state),
+    ):
+        np.testing.assert_array_equal(actual, expected)
 
     saved_checkpoint = checkpoint_path.read_bytes()
 

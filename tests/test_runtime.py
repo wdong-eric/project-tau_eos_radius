@@ -1373,6 +1373,31 @@ def test_runtime_trusts_configured_partim_files_when_snapshotting(
     assert (output / "inputs/source.tim").read_bytes() == timfile.read_bytes()
 
 
+def test_failed_input_snapshot_does_not_publish_replay_config(
+    runtime, monkeypatch, tmp_path
+):
+    output = tmp_path / "failed-snapshot"
+    source = FeatherConfig(kind="feather", path=runtime.config.input.feather_path)
+    configured = assemble_runtime(
+        _config(input=source, output={"directory": output}), runtime.spin_pulsar
+    )
+
+    def failed_copy(source_path, destination):
+        Path(destination).write_bytes(b"partial feather")
+        raise OSError("snapshot write failed")
+
+    def unexpected_sampling(*args, **kwargs):
+        pytest.fail("sampling must wait for a complete replay snapshot")
+
+    monkeypatch.setattr("psrspin.runtime.shutil.copyfile", failed_copy)
+    monkeypatch.setattr("psrspin.runtime.run_numpyro_model_nuts", unexpected_sampling)
+    with pytest.raises(OSError, match="snapshot write failed"):
+        run_configured_runtime(configured, progress_bar=False)
+
+    assert not (output / "resolved_config.toml").exists()
+    assert list((output / "inputs").iterdir()) == []
+
+
 def _jaxns_config(output):
     return _config(
         feather_path=output.parent / "binary_bt.feather",
@@ -1572,6 +1597,51 @@ def test_jaxns_runtime_preserves_evidence_and_trusts_its_run_directory(
     run_configured_runtime(changed, progress_bar=False)
 
     assert (output / "resolved_config.toml").read_text() == resolved_config
+
+
+def test_one_component_evidence_has_unit_physical_prior_mass(
+    runtime, monkeypatch, tmp_path
+):
+    payload = _jaxns_config(tmp_path / "one-component").model_dump()
+    payload["input"] = None
+    payload["physical"] = {"kind": "one_component"}
+    for name in ("tau", "lag", "ratio", "Q_c", "Q_xitot", "delta_lag_0"):
+        payload["parameters"].pop(name)
+    payload["parameters"]["Qc"] = _parameter("log_uniform", low=1e-28, high=1e-24)
+    configured = assemble_runtime(
+        RunConfig.model_validate(payload), runtime.spin_pulsar
+    )
+    expected = az.from_dict(posterior={"Qc": np.array([[1e-26, 2e-26]])})
+    expected.attrs.update(
+        converged=1,
+        termination_reason=0,
+        ess=2.0,
+        total_num_samples=4,
+        total_num_likelihood_evaluations=8,
+        log_z_mean=-3.0,
+        log_z_uncert=0.2,
+        information=1.5,
+    )
+    posterior_before = expected.posterior.copy(deep=True)
+
+    def unexpected_covariance_draws(*args, **kwargs):
+        pytest.fail("the one-component base prior already has physical support")
+
+    monkeypatch.setattr(
+        "psrspin.runtime.run_jaxns_model", lambda *args, **kwargs: expected
+    )
+    monkeypatch.setattr(
+        ParameterRegistry, "count_valid_covariance_draws", unexpected_covariance_draws
+    )
+    result = run_configured_runtime(configured, progress_bar=False)
+    evidence = json.loads(
+        (configured.config.output.directory / "evidence.json").read_text()
+    )
+
+    assert evidence["prior_mass"] == {"method": "analytic", "alpha": 1.0}
+    assert evidence["log_z_phys"] == evidence["log_z_mean"] == -3.0
+    assert evidence["log_z_uncert"] == 0.2
+    assert result.posterior.identical(posterior_before)
 
 
 def test_zero_accepted_prior_draws_leave_evidence_correction_unresolved(

@@ -13,6 +13,7 @@ from psrspin.config import (
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.measurement_noise import (
     build_discovery_measurement_adapter,
+    build_ecorr_epoch_supports,
     resolve_ecorr_selections,
 )
 from psrspin.observations.timing_blocks import (
@@ -300,6 +301,56 @@ def test_ecorr_epochs_use_first_selected_toa_and_strict_one_second_window():
     np.testing.assert_array_equal(adapter.ecorr_selection_index_by_support, [0] * 4)
 
 
+@pytest.mark.parametrize(
+    "toas",
+    [
+        np.array([0.0]),
+        np.zeros(5),
+        np.array([0.0, np.nextafter(1.0, 0.0), 1.0, np.nextafter(1.0, 2.0), 2.0]),
+        np.array([0.0, 0.75, 1.5, 2.5, 4.0]),
+        np.array([2.5, 0.0, 1.5, 0.75, 4.0]),
+        np.random.default_rng(17).integers(0, 40, size=127) / 4.0,
+    ],
+    ids=["singleton", "ties", "boundary", "anchored", "reordered", "mixed"],
+)
+def test_compact_ecorr_supports_match_enterprise_exactly(toas):
+    from enterprise.signals.utils import create_quantization_matrix
+
+    n_rows = toas.size
+    spin_pulsar = _spin_pulsar(
+        toas=toas,
+        state_time_s=np.arange(n_rows, dtype=np.float64),
+        residuals=np.zeros(n_rows),
+        toaerrs=np.full(n_rows, 1e-6),
+        freqs=np.full(n_rows, 1400.0),
+        flags={
+            "be": np.repeat("A", n_rows),
+            "fe": np.where(np.arange(n_rows) % 3 == 0, "X", "Y"),
+        },
+    )
+    selections = resolve_ecorr_selections(
+        spin_pulsar,
+        (
+            EcorrAllValuesSelectionConfig(kind="all_values", flag="be"),
+            EcorrValueSelectionConfig(kind="value", flag="fe", value="X"),
+        ),
+    )
+    actual_rows, actual_selections = build_ecorr_epoch_supports(spin_pulsar, selections)
+    expected_rows, expected_selections = [], []
+    for index, selection in enumerate(selections):
+        rows = np.flatnonzero(spin_pulsar.pulsar.flags[selection.flag] == selection.value)
+        basis, _ = create_quantization_matrix(toas[rows], dt=1, nmin=1)
+        expected_rows.extend(rows[np.flatnonzero(column)] for column in basis.T)
+        expected_selections.extend([index] * basis.shape[1])
+
+    # Exact supports and selection order imply identical ECORR covariance for
+    # every amplitude, including overlaps; merely matching epoch counts cannot.
+    np.testing.assert_array_equal(actual_selections, expected_selections)
+    assert len(actual_rows) == len(expected_rows)
+    for actual, expected in zip(actual_rows, expected_rows, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
 def test_all_values_expands_in_sorted_order_and_all_is_a_literal_value():
     spin_pulsar = _spin_pulsar(flags={"be": np.array(["B", "all", "A", "B", "A"])})
     selections = resolve_ecorr_selections(
@@ -527,7 +578,13 @@ def test_weighted_state_time_and_span_diagnostics_use_their_declared_clocks():
     np.testing.assert_allclose(layout.max_unaveraged_ssb_span_s, [0.2, 0.0])
 
 
-def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
+def test_singleton_heavy_production_storage_is_compact_not_n_by_n(monkeypatch):
+    from enterprise.signals import utils
+
+    def forbid_dense_quantization(*args, **kwargs):
+        pytest.fail("production ECORR setup must not allocate Enterprise's dense basis")
+
+    monkeypatch.setattr(utils, "create_quantization_matrix", forbid_dense_quantization)
     n_rows = 64
     ssb_time = np.arange(n_rows, dtype=np.float64) * 2.1
     spin_pulsar = _spin_pulsar(
@@ -553,8 +610,7 @@ def test_singleton_heavy_production_storage_is_compact_not_n_by_n():
         spin_pulsar.to_timing_observation_view(), adapter
     )
 
-    # Enterprise transiently creates U during preprocessing,
-    # but the retained adapter/layout contain only one support index per row.
+    # Both setup and retained storage use row supports, including singletons.
     assert len(adapter.ecorr_support_rows) == n_rows
     assert sum(support.size for support in adapter.ecorr_support_rows) == n_rows
     assert (
