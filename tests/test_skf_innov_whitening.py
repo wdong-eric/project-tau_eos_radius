@@ -5,6 +5,7 @@ import numpy as np
 
 from psrspin.reference import materialize_state_space_observation_moments
 from psrspin.statespace import PreparedKFInputs, innovation_whiten
+from psrspin.statespace.filtering._kalman_core import step_epoch_whitening
 
 
 def _kf_inputs(*, q_scale=1.0) -> PreparedKFInputs:
@@ -92,6 +93,46 @@ def test_one_scan_whitening_matches_realized_dense_cholesky():
         atol=1.0e-10,
     )
     np.testing.assert_allclose(logdet, dense_logdet, rtol=1.0e-10, atol=1.0e-10)
+
+
+def test_epoch_whitening_preserves_small_measurement_variances():
+    state_variance = 1.0e10
+    measurement_variances = jnp.array([1.0e-12, 1.0e-12])
+    residuals = jnp.array([1.0e-6, -2.0e-6])
+    design_matrix = jnp.array([[1.0, 0.0], [1.0, 1.0]])
+
+    _, (z, whitened_design_matrix, logdet) = jax.jit(step_epoch_whitening)(
+        (jnp.zeros(1), jnp.array([[state_variance]]), jnp.zeros((1, 2))),
+        (
+            jnp.eye(1),
+            jnp.zeros(1),
+            jnp.zeros((1, 1)),
+            residuals,
+            jnp.ones((2, 1)),
+            jnp.diag(measurement_variances),
+            design_matrix,
+        ),
+    )
+
+    # Forming S = p * ones((2, 2)) + diag(r) loses r at this scale.
+    # Its analytic Cholesky factor preserves the small second pivot directly.
+    r1, r2 = measurement_variances
+    first_variance = state_variance + r1
+    first_std = jnp.sqrt(first_variance)
+    second_variance = r2 + state_variance * r1 / first_variance
+    chol = jnp.array(
+        [[first_std, 0.0], [state_variance / first_std, jnp.sqrt(second_variance)]]
+    )
+    expected_z = jsp.linalg.solve_triangular(chol, residuals, lower=True)
+    expected_design = jsp.linalg.solve_triangular(chol, design_matrix, lower=True)
+    expected_logdet = jnp.log(first_variance) + jnp.log(second_variance)
+
+    # Allow the Joseph update's roundoff at this extreme variance ratio.
+    np.testing.assert_allclose(z, expected_z, rtol=1.0e-9, atol=1.0e-9)
+    np.testing.assert_allclose(
+        whitened_design_matrix, expected_design, rtol=1.0e-9, atol=1.0e-9
+    )
+    np.testing.assert_allclose(logdet, expected_logdet, rtol=1.0e-9, atol=1.0e-9)
 
 
 def test_dense_reference_excludes_padded_rows_explicitly():
