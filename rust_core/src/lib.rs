@@ -6,6 +6,7 @@ pub mod state_space_models {
     pub mod two_component;
 }
 pub mod linalg;
+pub(crate) mod native_whitening;
 
 use nalgebra::{Const, DMatrix, DVector, Dyn, OMatrix, SMatrix, SVector};
 use nalgebra::{DMatrixView, DVectorView};

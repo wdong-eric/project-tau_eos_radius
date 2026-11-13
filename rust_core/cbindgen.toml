@@ -1,0 +1,11 @@
+language = "C"
+include_guard = "PSRSPIN_CORE_H"
+pragma_once = true
+documentation = true
+documentation_style = "c99"
+style = "both"
+usize_is_size_t = true
+cpp_compat = true
+
+[enum]
+prefix_with_name = true

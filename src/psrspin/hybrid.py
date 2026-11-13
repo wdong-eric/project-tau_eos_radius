@@ -1,10 +1,11 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypeAlias, assert_never
+from typing import Literal, TypeAlias, assert_never
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.custom_batching import sequential_vmap
 from jaxtyping import Float
 
 from psrspin.observations import TimingObservationModel
@@ -89,12 +90,15 @@ class HybridModel:
         physical_model: OneComponentTimingModel | TwoComponentTimingModel,
         measurement_model: TimingObservationModel,
         linear_design_model: DiscoveryLinearModel,
+        *,
+        whitening_backend: Literal["jax", "rust_callback", "rust_ffi"] = "jax",
     ):
         self.physical_model: OneComponentTimingModel | TwoComponentTimingModel = (
             physical_model
         )
         self.measurement_model: TimingObservationModel = measurement_model
         self.linear_design_model: DiscoveryLinearModel = linear_design_model
+        self.whitening_backend = whitening_backend
 
         self.physical_parameter_names = tuple(sorted(physical_model.parameter_keys))
         self.measurement_parameter_names = tuple(measurement_model.parameter_names)
@@ -171,15 +175,44 @@ class HybridModel:
         """Return the combined physical and timing flat-prior dimension."""
         return self._flat_design_mat.shape[-1]
 
+    def _whiten(self, kf_inputs: PreparedKFInputs, design_matrix: Array):
+        match self.whitening_backend:
+            case "jax":
+                return innovation_whiten(kf_inputs, design_matrix)
+            case "rust_callback":
+                from psrspin.statespace.filtering.rust_whitening import (
+                    make_whitener_callback,
+                )
+
+                whitener = make_whitener_callback(kf_inputs, design_matrix.shape[-1])
+            case "rust_ffi":
+                from psrspin.statespace.filtering.rust_whitening import (
+                    make_whitener_ffi,
+                )
+
+                whitener = make_whitener_ffi(kf_inputs, design_matrix.shape[-1])
+            case _:
+                assert_never(self.whitening_backend)
+
+        return whitener(
+            kf_inputs.x0,
+            kf_inputs.P0,
+            kf_inputs.F,
+            kf_inputs.Q,
+            kf_inputs.B,
+            kf_inputs.y,
+            kf_inputs.H,
+            kf_inputs.R,
+            design_matrix,
+        )
+
     def _log_likelihood_on_support(self, parameters: Mapping[str, Scalar]):
         """Evaluate the timing likelihood assuming valid physical covariance."""
         kf_inputs, proper_design = self.prepare(parameters)
         combined_design = jnp.concatenate(
             [proper_design, self._flat_design_mat], axis=-1
         )
-        z, whitened_design_mat, ss_logdet = innovation_whiten(
-            kf_inputs, combined_design
-        )
+        z, whitened_design_mat, ss_logdet = self._whiten(kf_inputs, combined_design)
         z = z.reshape(-1)  # flatten to 1D for kernel product
         whitened_design_mat = whitened_design_mat.reshape(
             (z.shape[0], whitened_design_mat.shape[-1])
@@ -212,6 +245,23 @@ class HybridModel:
         }
         return self._kernel_product(woodbury_inputs) - 0.5 * normalization
 
+    def _log_likelihood_at_point(self, parameters: Mapping[str, Scalar]):
+        """Evaluate one parameter point, returning -inf if outside model support."""
+        physical_params, _, _ = self._partition_parameters(parameters)
+        physical_model = self.physical_model
+        match physical_model:
+            case OneComponentTimingModel():
+                return self._log_likelihood_on_support(parameters)
+            case TwoComponentTimingModel():
+                return jax.lax.cond(
+                    physical_model.torque_covariance_is_valid(physical_params),
+                    self._log_likelihood_on_support,
+                    lambda _: jnp.asarray(-jnp.inf, dtype=jnp.float64),
+                    parameters,
+                )
+            case _:
+                assert_never(physical_model)
+
     def log_likelihood(self, parameters: Mapping[str, Scalar]):
         """Evaluate the marginal log likelihood at one explicit parameter point.
 
@@ -229,7 +279,8 @@ class HybridModel:
             Float64 log likelihood including every realized observation,
             starting at the first epoch. Priors on the explicit parameters are
             applied separately by the inference model. Returns negative infinity
-            when the two-component torque covariance is outside numerical PSD support.
+            when the two-component torque covariance is outside numerical PSD
+            support.
 
         Notes
         -----
@@ -241,20 +292,15 @@ class HybridModel:
         conventions to cancel. See :func:`~psrspin.reference.dense_hybrid_loglike`
         for the equivalent dense expression.
         """
-        physical_params, _, _ = self._partition_parameters(parameters)
-        physical_model = self.physical_model
-        match physical_model:
-            case OneComponentTimingModel():
-                return self._log_likelihood_on_support(parameters)
-            case TwoComponentTimingModel():
-                return jax.lax.cond(
-                    physical_model.torque_covariance_is_valid(physical_params),
-                    self._log_likelihood_on_support,
-                    lambda _: jnp.asarray(-jnp.inf, dtype=jnp.float64),
-                    parameters,
+        match self.whitening_backend:
+            case "jax":
+                return self._log_likelihood_at_point(parameters)
+            case "rust_callback" | "rust_ffi":
+                return _make_sequential_log_likelihood(self._log_likelihood_at_point)(
+                    parameters
                 )
             case _:
-                assert_never(physical_model)
+                assert_never(self.whitening_backend)
 
     def prepare(self, parameters: Mapping[str, Scalar]):
         """Evaluate state-space arrays and pack proper linear response columns.
@@ -434,3 +480,24 @@ def _project_improper_flat(
         jnp.log(jnp.abs(jnp.diag(scaled_R_flat)))
     )
     return z_perp, T_perp, logdet_flat
+
+
+def _make_sequential_log_likelihood(loglike_at_point):
+    """Wrap a scalar log likelihood for sequential batching and reverse AD."""
+    sequential_loglike = sequential_vmap(loglike_at_point)
+    sequential_value_and_grad = sequential_vmap(jax.value_and_grad(loglike_at_point))
+
+    @jax.custom_vjp
+    def loglike(parameters):
+        return sequential_loglike(parameters)
+
+    def loglike_fwd(parameters):
+        loglike_value, param_grad = sequential_value_and_grad(parameters)
+        return loglike_value, param_grad
+
+    def loglike_bwd(parameter_grads, loglike_bar):
+        parameter_bars = jax.tree.map(lambda g: loglike_bar * g, parameter_grads)
+        return (parameter_bars,)
+
+    loglike.defvjp(loglike_fwd, loglike_bwd)
+    return loglike

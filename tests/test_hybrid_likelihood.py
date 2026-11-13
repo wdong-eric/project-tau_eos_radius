@@ -29,7 +29,11 @@ from psrspin.parameters import (
     UniformParameterSpec,
 )
 from psrspin.reference import dense_hybrid_loglike
-from psrspin.statespace import TwoComponentTimingModel, innovation_whiten
+from psrspin.statespace import (
+    OneComponentTimingModel,
+    TwoComponentTimingModel,
+    innovation_whiten,
+)
 
 
 def _independent_torque_covariance(Q_c, Q_xitot, ratio):
@@ -41,6 +45,16 @@ TORQUE_NOISE_COVARIANCE = (
     ("Q_c", "Q_xitot", "ratio"),
     _independent_torque_covariance,
 )
+
+
+@pytest.fixture(params=("jax", "rust_callback", "rust_ffi"))
+def whitening_backend(request):
+    if request.param != "jax":
+        native = pytest.importorskip("psrspin_core")
+        if request.param == "rust_ffi" and not hasattr(native, "ffi_registrations"):
+            pytest.skip("requires the native ffi feature")
+    with jax.default_device(jax.devices("cpu")[0]):
+        yield request.param
 
 
 def _spin_pulsar() -> SpinPulsar:
@@ -295,7 +309,7 @@ def test_registry_jaxns_model_matches_numpyro_base_priors_and_likelihood(
     ],
 )
 def test_covariance_support_preserves_finite_values_and_batched_gradients(
-    hybrid_case, coordinates, initial_lag
+    hybrid_case, whitening_backend, coordinates, initial_lag
 ):
     _, linear, measurement, parameters = hybrid_case
     physical = TwoComponentTimingModel(
@@ -309,7 +323,9 @@ def test_covariance_support_preserves_finite_values_and_batched_gradients(
             ),
         ),
     )
-    hybrid = HybridModel(physical, measurement, linear)
+    hybrid = HybridModel(
+        physical, measurement, linear, whitening_backend=whitening_backend
+    )
     parameters = {
         name: value
         for name, value in parameters.items()
@@ -336,7 +352,7 @@ def test_covariance_support_preserves_finite_values_and_batched_gradients(
             [1.0, -1.0, 1.0],
             [0.0, 0.0, 0.0],
             [1.0, 2.0, 1.0],
-            [-1.0, 0.0, 1.0],
+            [-100.0, 0.0, 1.0],
             [0.0, 0.1, 1.0],
             [1.0, jnp.nan, 1.0],
             [1.0, jnp.inf, 1.0],
@@ -347,6 +363,10 @@ def test_covariance_support_preserves_finite_values_and_batched_gradients(
     assert np.isfinite(values[:5]).all()
     assert np.isneginf(values[5:]).all()
     np.testing.assert_allclose(jax.jit(jax.vmap(log_likelihood))(points), values)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(jax.vmap(log_likelihood)))(points.reshape(2, 5, 4)),
+        values.reshape(2, 5),
+    )
     for theta, value in zip(points[:5], values[:5]):
         np.testing.assert_allclose(
             value,
@@ -357,13 +377,50 @@ def test_covariance_support_preserves_finite_values_and_batched_gradients(
 
     # Nonfinite inputs are rejected above; gradients concern finite proposals.
     finite_points = points[:8]
-    individual_gradients = jax.jit(jax.vmap(jax.grad(log_likelihood)))(finite_points)
+    efac_name = next(name for name in parameters if name.endswith("_efac"))
+    shared_efac = jnp.asarray(parameters[efac_name])
+
+    def single(theta, efac):
+        return hybrid._log_likelihood_at_point({**point(theta), efac_name: efac})
+
+    # Use unwrapped scalar calls as the oracle for both batch axes and shared inputs.
+    scalar_target = jax.jit(jax.value_and_grad(single, argnums=(0, 1)))
+    scalar_results = [scalar_target(theta, shared_efac) for theta in finite_points]
+    expected_gradients = jnp.stack([result[1][0] for result in scalar_results])
+    expected_efac_gradients = jnp.stack([result[1][1] for result in scalar_results])
+    batch_values, individual_gradients = jax.jit(
+        jax.vmap(jax.value_and_grad(log_likelihood))
+    )(finite_points)
+    np.testing.assert_allclose(batch_values, values[:8])
+    np.testing.assert_allclose(
+        individual_gradients, expected_gradients, rtol=1e-8, atol=1e-9
+    )
     summed_gradients = jax.jit(
         jax.grad(lambda theta: jnp.sum(jax.vmap(log_likelihood)(theta)))
     )(finite_points)
     assert np.isfinite(individual_gradients).all()
-    np.testing.assert_allclose(summed_gradients, individual_gradients)
+    np.testing.assert_allclose(
+        summed_gradients, expected_gradients, rtol=1e-8, atol=1e-9
+    )
     np.testing.assert_array_equal(individual_gradients[5:], 0.0)
+
+    def batched_with_shared_efac(theta_batch, efac):
+        return jax.vmap(
+            lambda theta: hybrid.log_likelihood({**point(theta), efac_name: efac})
+        )(theta_batch)
+
+    _, pullback = jax.vjp(
+        jax.jit(batched_with_shared_efac), finite_points, shared_efac
+    )
+    seeds = jnp.linspace(-0.8, 0.9, finite_points.shape[0])
+    point_bars, efac_bar = jax.jit(pullback)(seeds)
+    np.testing.assert_allclose(
+        point_bars, seeds[:, None] * expected_gradients, rtol=1e-8, atol=1e-9
+    )
+    np.testing.assert_allclose(
+        efac_bar, jnp.vdot(seeds, expected_efac_gradients), rtol=1e-8, atol=1e-9
+    )
+    np.testing.assert_array_equal(point_bars[5:], 0.0)
 
 
 def _dense_value(hybrid_model, linear_model, parameters):
@@ -435,7 +492,7 @@ def test_observation_facade_matches_low_level_composition():
 @pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
 @pytest.mark.parametrize("n_dm_modes", (0, 1), ids=("flat-only", "flat-and-dm"))
 def test_flat_timing_likelihood_matches_dense_oracle(
-    marginalize_phase_spin_spindown, n_dm_modes, monkeypatch
+    whitening_backend, marginalize_phase_spin_spindown, n_dm_modes, monkeypatch
 ):
     spin_pulsar = _spin_pulsar()
     measurement = build_timing_observation_model(
@@ -461,7 +518,9 @@ def test_flat_timing_likelihood_matches_dense_oracle(
         marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
         torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
     )
-    hybrid = HybridModel(physical, measurement, linear)
+    hybrid = HybridModel(
+        physical, measurement, linear, whitening_backend=whitening_backend
+    )
     np.testing.assert_array_equal(hybrid._realized_flat_indices, [0, 1, 2, 3, 4, 6])
     parameters = {
         **{
@@ -519,9 +578,15 @@ def test_flat_timing_likelihood_matches_dense_oracle(
 
 @pytest.mark.parametrize("marginalize_phase_spin_spindown", (False, True))
 def test_hybrid_matches_dense_oracle_and_gradients(
-    hybrid_case, marginalize_phase_spin_spindown
+    hybrid_case, whitening_backend, marginalize_phase_spin_spindown
 ):
     hybrid_model, linear_model, observation_model, parameters = hybrid_case
+    hybrid_model = HybridModel(
+        hybrid_model.physical_model,
+        observation_model,
+        linear_model,
+        whitening_backend=whitening_backend,
+    )
     if marginalize_phase_spin_spindown:
         hybrid_model = HybridModel(
             TwoComponentTimingModel(
@@ -531,6 +596,7 @@ def test_hybrid_matches_dense_oracle_and_gradients(
             ),
             observation_model,
             linear_model,
+            whitening_backend=whitening_backend,
         )
         parameters = {
             name: value
@@ -629,7 +695,7 @@ def test_hybrid_owns_one_exact_public_parameter_partition(hybrid_case):
         hybrid_model.log_likelihood({**parameters, "private": 1.0})
 
 
-def test_hybrid_supports_pure_kf_without_discovery_coefficients():
+def test_hybrid_supports_pure_kf_without_discovery_coefficients(whitening_backend):
     spin_pulsar = _spin_pulsar()
     pulsar = copy(spin_pulsar.pulsar)
     pulsar.Mmat = np.empty((spin_pulsar.n_rows, 0))
@@ -664,6 +730,7 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         ),
         observation_model,
         linear_model,
+        whitening_backend=whitening_backend,
     )
     parameters = {
         **_physical_parameters(),
@@ -678,3 +745,77 @@ def test_hybrid_supports_pure_kf_without_discovery_coefficients():
         hybrid_model.log_likelihood(parameters),
         dense_hybrid_loglike(kf_inputs, design_matrix, jnp.empty((0, 0))),
     )
+
+
+@pytest.mark.parametrize("n_states", [2, 3])
+@pytest.mark.parametrize("marginalize_phase_spin_spindown", [False, True])
+def test_hybrid_backend_values_and_all_parameter_gradients_match_jax(
+    hybrid_case, whitening_backend, n_states, marginalize_phase_spin_spindown
+):
+    _, linear, measurement, parameters = hybrid_case
+    if n_states == 2:
+        physical = OneComponentTimingModel(
+            measurement.state_time_s,
+            marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+        )
+        parameters = {**parameters, "Qc": 1.0e-26}
+    else:
+        physical = TwoComponentTimingModel(
+            measurement.state_time_s,
+            marginalize_phase_spin_spindown=marginalize_phase_spin_spindown,
+            initial_delta_lag="stationary_marginalized",
+            torque_noise_covariance=TORQUE_NOISE_COVARIANCE,
+        )
+    hybrid = HybridModel(
+        physical, measurement, linear, whitening_backend=whitening_backend
+    )
+    reference = HybridModel(physical, measurement, linear)
+    names = hybrid.parameter_names
+
+    # Scale physical coordinates before comparing gradients; phase/spin steps
+    # give microsecond timing responses over this fixture's epoch span. EFAC,
+    # logarithmic amplitudes, and spectral/chromatic indices are dimensionless.
+    physical_scales = {
+        "tau": 8.0e5,
+        "ratio": 0.25,
+        "Qc": 1.0e-26,
+        "Q_c": 1.0e-26,
+        "Q_xitot": 1.0e-26,
+        "lag": 1.0e-10,
+        "delta_lag_0": 1.0e-10,
+        "delta_phic_0": 1.0e-4,
+        "delta_omgc_0": 1.0e-10,
+        "delta_omgc_dot": 1.0e-16,
+    }
+
+    def loglike(theta, model):
+        point = {
+            name: parameters[name] + theta[i] * physical_scales.get(name, 1.0)
+            for i, name in enumerate(names)
+        }
+        return model.log_likelihood(point)
+
+    actual = jax.jit(jax.value_and_grad(lambda theta: loglike(theta, hybrid)))
+    expected = jax.jit(jax.value_and_grad(lambda theta: loglike(theta, reference)))
+    for theta in (
+        jnp.zeros(len(names)),
+        0.03 * jnp.sin(jnp.arange(len(names), dtype=jnp.float64) + 1.0),
+    ):
+        value, gradient = actual(theta)
+        reference_value, reference_gradient = expected(theta)
+        assert np.isfinite(value)
+        assert np.all(np.isfinite(gradient))
+        np.testing.assert_allclose(value, reference_value, rtol=0.0, atol=2e-8)
+        np.testing.assert_allclose(
+            gradient, reference_gradient, rtol=2e-7, atol=2e-8
+        )
+        chromatic_index = next(
+            i for i, name in enumerate(names) if name.endswith("_alpha")
+        )
+        assert reference_gradient[chromatic_index] != 0.0
+        np.testing.assert_allclose(
+            gradient[chromatic_index],
+            reference_gradient[chromatic_index],
+            rtol=2e-7,
+            atol=0.0,
+        )

@@ -40,7 +40,7 @@ fn test_spd_solve_vjp_matches_forward_and_finite_differences() {
             let (s_bar, b_bar) = solve_spd_f64_vjp(&chol.l(), &x, seed.clone());
             assert!(
                 (&s_bar - s_bar.transpose()).norm() <= 1e-12 * (1.0 + s_bar.norm()),
-                "covariance adjoint is not symmetric: shape=({m},{k}) scale={scale}"
+                "covariance cotangent is not symmetric: shape=({m},{k}) scale={scale}"
             );
 
             for (direction, (vary_s, vary_b)) in [(true, false), (false, true), (true, true)]
@@ -88,7 +88,7 @@ fn test_spd_solve_vjp_matches_forward_and_finite_differences() {
 }
 
 #[test]
-fn test_cholesky_vjp_known_adjoint() {
+fn test_cholesky_vjp_known_cotangent() {
     let l = MatrixMxM::<f64>::from_row_slice(2, 2, &[2.0, 0.0, 1.0, 3.0]);
     // The upper-triangle seed must not contribute: the forward factor is lower triangular.
     let l_bar = MatrixMxM::<f64>::from_row_slice(2, 2, &[4.0, 99.0, 5.0, 6.0]);
@@ -98,7 +98,7 @@ fn test_cholesky_vjp_known_adjoint() {
 
     assert!(
         (&s_bar - expected).abs().max() < 1e-12,
-        "incorrect covariance adjoint: {s_bar:?}"
+        "incorrect covariance cotangent: {s_bar:?}"
     );
     // One independent off-diagonal perturbation changes both symmetric entries.
     let ds = MatrixMxM::<f64>::from_row_slice(2, 2, &[0.0, 1.0, 1.0, 0.0]);
@@ -118,7 +118,7 @@ fn test_cholesky_vjp_matches_forward_and_finite_differences() {
             let s_bar = cholesky_f64_vjp(&l, &seed);
             assert!(
                 (&s_bar - s_bar.transpose()).norm() <= 1e-12 * (1.0 + s_bar.norm()),
-                "covariance adjoint is not symmetric: m={m} scale={scale}"
+                "covariance cotangent is not symmetric: m={m} scale={scale}"
             );
 
             // Check diagonal-only, off-diagonal-only, and joint symmetric perturbations.

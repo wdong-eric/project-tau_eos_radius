@@ -23,10 +23,10 @@ from pydantic import (
 )
 
 from psrspin.parameters import (
-    ParameterSpec,
-    match_parameter_pattern,
     LogUniformParameterSpec,
+    ParameterSpec,
     UniformParameterSpec,
+    match_parameter_pattern,
 )
 from psrspin.statespace._shapes import Array, Scalar
 
@@ -420,6 +420,12 @@ class OutputConfig(_StrictModel):
     directory: Path
 
 
+class BackendConfig(_StrictModel):
+    """Select numerical implementations used by the runtime."""
+
+    whitening: Literal["jax", "rust_callback", "rust_ffi"] = "jax"
+
+
 class RunConfig(_StrictModel):
     schema_version: Literal[3]
     input: InputConfig | None = None
@@ -428,6 +434,7 @@ class RunConfig(_StrictModel):
     linear_components: LinearComponentsConfig
     parameters: dict[str, ParameterSpec]
     sampler: SamplerConfig
+    backend: BackendConfig = Field(default_factory=BackendConfig)
     output: OutputConfig
 
     @field_validator("schema_version", mode="before")
@@ -535,6 +542,7 @@ def resolved_config_toml(config: RunConfig) -> str:
 
 
 __all__ = [
+    "BackendConfig",
     "FeatherConfig",
     "InputConfig",
     "JaxnsSamplerConfig",

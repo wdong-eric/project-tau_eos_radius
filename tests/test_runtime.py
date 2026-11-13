@@ -440,6 +440,47 @@ def test_runtime_assembles_the_exact_pint_discovery_hybrid_path(runtime):
     }
 
 
+@pytest.mark.parametrize("backend", ["jax", "rust_callback", "rust_ffi"])
+def test_runtime_selects_configured_whitening_backend(
+    time_cut_runtime, monkeypatch, backend
+):
+    if backend != "jax":
+        native = pytest.importorskip("psrspin_core")
+        if backend == "rust_ffi" and not hasattr(native, "ffi_registrations"):
+            pytest.skip("requires the native ffi feature")
+    config = _config(input=None, backend={"whitening": backend})
+    with jax.default_device(jax.devices("cpu")[0]):
+        assembled = assemble_runtime(config, time_cut_runtime.spin_pulsar)
+        parameters = {**assembled.registry.fixed_values, "tau": 1.0e5}
+        expected = time_cut_runtime.hybrid_model.log_likelihood(parameters)
+
+        if backend == "jax":
+            import psrspin.hybrid as module
+
+            target = "innovation_whiten"
+        else:
+            import psrspin.statespace.filtering.rust_whitening as module
+
+            target = {
+                "rust_callback": "make_whitener_callback",
+                "rust_ffi": "make_whitener_ffi",
+            }[backend]
+        selected = getattr(module, target)
+        calls = []
+
+        def record_call(*args, **kwargs):
+            calls.append(target)
+            return selected(*args, **kwargs)
+
+        monkeypatch.setattr(module, target, record_call)
+        actual = jax.jit(assembled.hybrid_model.log_likelihood)(parameters)
+        np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+
+    assert assembled.hybrid_model.whitening_backend == backend
+    assert calls
+    assert assembled.registry.parameter_names == time_cut_runtime.registry.parameter_names
+
+
 @pytest.mark.parametrize(
     "external_name, exchange_name",
     [("external_power", "exchange_power"), ("E", "I")],

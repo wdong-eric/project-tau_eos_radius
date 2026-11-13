@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jaxns.checkpoint import CheckpointManager
 
 from psrspin.config import (
     EcorrAllValuesSelectionConfig,
@@ -17,6 +24,7 @@ from psrspin.inference import (
     run_numpyro_model_nuts,
     summarize_nuts_diagnostics,
 )
+from psrspin.inference import nuts as nuts_mod
 from psrspin.observations import SpinPulsar, build_timing_observation_model
 from psrspin.observations.design import (
     build_discovery_linear_model,
@@ -156,6 +164,193 @@ def sampler_case():
     registry = ParameterRegistry.from_hybrid_model(hybrid_model, specifications)
     model = registry.make_numpyro_model(hybrid_model)
     return hybrid_model, registry, model
+
+
+@pytest.mark.parametrize("whitening_backend", ["rust_callback", "rust_ffi"])
+def test_native_nuts_resumes_exactly_from_checkpoint(
+    sampler_case, whitening_backend, monkeypatch, tmp_path
+):
+    native = pytest.importorskip("psrspin_core")
+    if whitening_backend == "rust_ffi" and not hasattr(native, "ffi_registrations"):
+        pytest.skip("requires the native ffi feature")
+    numpyro_infer = pytest.importorskip("numpyro.infer")
+    template, registry, _ = sampler_case
+
+    def make_model():
+        hybrid = HybridModel(
+            template.physical_model,
+            template.measurement_model,
+            template.linear_design_model,
+            whitening_backend=whitening_backend,
+        )
+        return registry.make_numpyro_model(hybrid)
+
+    checkpoint_path = tmp_path / "nuts_checkpoint.pkl"
+    sampler_kwargs = {
+        "num_warmup": 5,
+        "num_samples_per_chain": 6,
+        "num_chains": 1,
+        "chain_method": "sequential",
+        "seed": 17,
+        "progress_bar": False,
+    }
+    real_save_checkpoint = nuts_mod._save_nuts_checkpoint
+
+    def interrupt_after_save(checkpoint, path):
+        real_save_checkpoint(checkpoint, path)
+        raise RuntimeError("interrupt after checkpoint")
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        with monkeypatch.context() as patch:
+            patch.setattr(nuts_mod, "_save_nuts_checkpoint", interrupt_after_save)
+            with pytest.raises(RuntimeError, match="interrupt after checkpoint"):
+                run_numpyro_model_nuts(
+                    make_model(),
+                    checkpoint_path=checkpoint_path,
+                    checkpoint_every=2,
+                    **sampler_kwargs,
+                )
+
+        partial = nuts_mod._load_nuts_checkpoint(checkpoint_path)
+        assert partial.idata.posterior.sizes["draw"] == 2
+        assert partial.metadata.sampled_param_names == registry.sampled_names
+
+        resumed = run_numpyro_model_nuts(
+            make_model(),
+            checkpoint_path=checkpoint_path,
+            checkpoint_every=2,
+            **sampler_kwargs,
+        )
+        fresh = run_numpyro_model_nuts(make_model(), **sampler_kwargs)
+
+        assert resumed.posterior.sizes["chain"] == 1
+        assert resumed.posterior.sizes["draw"] == 6
+        assert set(resumed.posterior.data_vars) == set(registry.sampled_names)
+        np.testing.assert_array_equal(resumed.posterior.coords["draw"], np.arange(6))
+        assert np.isfinite(resumed.sample_stats["lp"]).all()
+        for group_name in ("posterior", "sample_stats"):
+            resumed_group = getattr(resumed, group_name)
+            fresh_group = getattr(fresh, group_name)
+            assert set(resumed_group.data_vars) == set(fresh_group.data_vars)
+            for name in resumed_group.data_vars:
+                np.testing.assert_array_equal(resumed_group[name], fresh_group[name])
+
+        saved = checkpoint_path.read_bytes(), checkpoint_path.stat().st_mtime_ns
+
+        def unexpected_work(*_args, **_kwargs):
+            raise AssertionError("completed checkpoints must not sample or save again")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(numpyro_infer, "MCMC", unexpected_work)
+            patch.setattr(nuts_mod, "_save_nuts_checkpoint", unexpected_work)
+            completed = run_numpyro_model_nuts(
+                make_model(),
+                checkpoint_path=checkpoint_path,
+                checkpoint_every=2,
+                **sampler_kwargs,
+            )
+
+        assert (checkpoint_path.read_bytes(), checkpoint_path.stat().st_mtime_ns) == saved
+        assert completed.posterior.identical(resumed.posterior)
+        assert completed.sample_stats.identical(resumed.sample_stats)
+
+
+@pytest.mark.parametrize("whitening_backend", ["rust_callback", "rust_ffi"])
+def test_native_jaxns_resumes_in_new_process(
+    sampler_case, whitening_backend, monkeypatch, tmp_path
+):
+    native = pytest.importorskip("psrspin_core")
+    if whitening_backend == "rust_ffi" and not hasattr(native, "ffi_registrations"):
+        pytest.skip("requires the native ffi feature")
+    template, registry, _ = sampler_case
+    hybrid = HybridModel(
+        template.physical_model,
+        template.measurement_model,
+        template.linear_design_model,
+        whitening_backend=whitening_backend,
+    )
+    model = registry.make_jaxns_model(hybrid)
+    settings = {
+        "posterior_samples": 32,
+        "seed": 947,
+        "root_alloc_degree_per_dim": 16,
+        "allocation_target": "posterior_improving",
+        "dlogz": 0.001,
+        "logz_uncertainty": 0.15,
+        "checkpoint_every_s": 60.0,
+        "progress_bar": False,
+    }
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps(settings))
+    output = tmp_path / "resumed"
+
+    def interrupt_after_checkpoint(manager, state):
+        manager.save(state)
+        assert float(state.expected_log_Z_uncert) > settings["logz_uncertainty"]
+        raise KeyboardInterrupt("interrupt after a committed depth")
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        with monkeypatch.context() as patch:
+            patch.setattr(CheckpointManager, "maybe_save", interrupt_after_checkpoint)
+            with pytest.raises(KeyboardInterrupt, match="committed depth"):
+                run_jaxns_model(model, output_dir=output, **settings)
+
+        assert (output / "nested_checkpoint" / "CHECKPOINT").is_file()
+        assert not (output / "ns_results.pkl").exists()
+        with CheckpointManager(output / "nested_checkpoint") as manager:
+            partial = manager.load()
+        assert partial is not None
+
+        child = subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("jaxns_checkpoint_worker.py")),
+                str(output),
+                str(settings_path),
+                whitening_backend,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert child.returncode == 0, child.stdout + child.stderr
+        report = json.loads((output / "resume_report.json").read_text())
+        assert report["initial_num_samples"] == int(partial.num_samples)
+        assert report["attrs"]["total_num_samples"] > int(partial.num_samples)
+        assert report["attrs"]["total_num_likelihood_evaluations"] > int(
+            partial.total_num_likelihood_evaluations
+        )
+
+        fresh_dir = tmp_path / "fresh"
+        fresh = run_jaxns_model(model, output_dir=fresh_dir, **settings)
+        assert report["attrs"] == fresh.attrs
+        resumed_raw = load_nested_results(output / "ns_results.pkl")
+        fresh_raw = load_nested_results(fresh_dir / "ns_results.pkl")
+        np.testing.assert_array_equal(resumed_raw.log_L, fresh_raw.log_L)
+        np.testing.assert_array_equal(resumed_raw.log_dp, fresh_raw.log_dp)
+        resumed_samples = resumed_raw.X_samples.to_dict()
+        fresh_samples = fresh_raw.X_samples.to_dict()
+        assert set(resumed_samples) == set(fresh_samples) == set(registry.sampled_names)
+        for name in registry.sampled_names:
+            np.testing.assert_array_equal(resumed_samples[name], fresh_samples[name])
+            np.testing.assert_array_equal(report["posterior"][name], fresh.posterior[name])
+
+        with CheckpointManager(output / "nested_checkpoint") as manager:
+            resumed_state = manager.load()
+        with CheckpointManager(fresh_dir / "nested_checkpoint") as manager:
+            fresh_state = manager.load()
+        for name in (
+            "num_samples",
+            "random_key",
+            "goal_key",
+            "goal_loop_iter",
+            "allocation_loop_iter",
+            "depth_loop_iter",
+            "termination_reason",
+        ):
+            np.testing.assert_array_equal(
+                getattr(resumed_state, name), getattr(fresh_state, name)
+            )
 
 
 def _assert_phase_recovery(samples):

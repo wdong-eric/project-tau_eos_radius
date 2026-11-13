@@ -105,7 +105,7 @@ fn test_whitening_outputs_vjp_matches_forward_and_finite_differences() {
                 .into_iter()
                 .enumerate()
                 {
-                    // Covariance directions must be symmetric for this adjoint convention.
+                    // Covariance directions must be symmetric for this cotangent convention.
                     let ds = MatrixMxM::from_fn(m, m, |i, j| {
                         if vary_s {
                             scale * 0.04 * ((i + j + direction + 1) as f64).cos()
@@ -168,6 +168,22 @@ fn test_whitening_outputs_vjp_matches_forward_and_finite_differences() {
 }
 
 #[test]
+fn test_kalman_gain_vjp_scalar_fixed_s() {
+    let p_pred = MatrixSxS::<f64, 1>::from_vec(vec![9.0]);
+    let h = MatrixMxS::<f64, 1>::from_vec(vec![1.0]);
+    let l = MatrixMxM::<f64>::from_vec(1, 1, vec![4.0]);
+    let gain = MatrixSxM::<f64, 1>::from_vec_generic(Const::<1>, Dyn(1), vec![9.0 / 16.0]);
+    let seed = MatrixSxM::<f64, 1>::from_vec_generic(Const::<1>, Dyn(1), vec![3.0]);
+
+    let (p_bar, s_bar, h_bar) = kalman_gain_f64_vjp(&l, &gain, &h, &p_pred, seed);
+
+    // J = 3 * P * H / S, with S independent of P and H at this helper boundary.
+    assert!((p_bar[(0, 0)] - 3.0 / 16.0).abs() < 1e-12);
+    assert!((s_bar[(0, 0)] + 27.0 / 256.0).abs() < 1e-12);
+    assert!((h_bar[(0, 0)] - 27.0 / 16.0).abs() < 1e-12);
+}
+
+#[test]
 fn test_update_covariance_vjp_scalar_independent_gain() {
     let p_pred = MatrixSxS::<f64, 1>::from_vec(vec![9.0]);
     let gain = MatrixSxM::<f64, 1>::from_vec_generic(Const::<1>, Dyn(1), vec![0.25]);
@@ -175,12 +191,13 @@ fn test_update_covariance_vjp_scalar_independent_gain() {
     let r = MatrixMxM::<f64>::from_vec(1, 1, vec![7.0]);
     let seed = MatrixSxS::<f64, 1>::identity();
 
-    let (p_bar, gain_bar, r_bar) = update_covariance_f64_vjp(&p_pred, &gain, &h, &r, &seed);
+    let (p_bar, gain_bar, r_bar, h_bar) = update_covariance_f64_vjp(&p_pred, &gain, &h, &r, &seed);
 
     // This gain is deliberately not optimal, so the two gain contributions do not cancel.
     assert!((p_bar[(0, 0)] - 9.0 / 16.0).abs() < 1e-12);
     assert!((gain_bar[(0, 0)] + 10.0).abs() < 1e-12);
     assert!((r_bar[(0, 0)] - 1.0 / 16.0).abs() < 1e-12);
+    assert!((h_bar[(0, 0)] + 27.0 / 8.0).abs() < 1e-12);
 }
 
 #[test]
@@ -188,7 +205,7 @@ fn test_update_covariance_vjp_matches_forward_and_finite_differences() {
     use num_dual::Dual64;
 
     let state_factor = MatrixSxS::<f64, 3>::from_fn(|i, j| 0.05 * ((i + 2 * j + 1) as f64).sin());
-    // A nonsymmetric seed checks the symmetric covariance-adjoint convention.
+    // A nonsymmetric seed checks the symmetric covariance-cotangent convention.
     let seed = MatrixSxS::<f64, 3>::from_fn(|i, j| ((i + 2 * j + 1) as f64).cos());
     for m in [1, 4, 16, 59] {
         let noise_factor =
@@ -205,7 +222,8 @@ fn test_update_covariance_vjp_matches_forward_and_finite_differences() {
                 (state_factor * state_factor.transpose() + MatrixSxS::<f64, 3>::identity()) * scale;
             let r = (&noise_factor * noise_factor.transpose() + MatrixMxM::<f64>::identity(m, m))
                 * scale;
-            let (p_bar, gain_bar, r_bar) = update_covariance_f64_vjp(&p_pred, &gain, &h, &r, &seed);
+            let (p_bar, gain_bar, r_bar, _h_bar) =
+                update_covariance_f64_vjp(&p_pred, &gain, &h, &r, &seed);
             assert!((p_bar - p_bar.transpose()).norm() <= 1e-12 * (1.0 + p_bar.norm()));
             assert!((&r_bar - r_bar.transpose()).norm() <= 1e-12 * (1.0 + r_bar.norm()));
 
@@ -391,6 +409,7 @@ fn test_whitening_tape_saves_forward_intermediates() {
 
     assert!((tape.moments_before.x[0] - 1.0).abs() < 1e-12);
     assert!((tape.moments_before.p[(0, 0)] - 2.0).abs() < 1e-12);
+    assert!((tape.x_pred[0] - 2.5).abs() < 1e-12);
     assert!((tape.p_pred[(0, 0)] - 9.0).abs() < 1e-12);
     assert!((tape.innovation[0] - 4.0).abs() < 1e-12);
     let expected_aux_innov = MatrixMxD::from_vec(1, 2, vec![4.0, 8.0]);

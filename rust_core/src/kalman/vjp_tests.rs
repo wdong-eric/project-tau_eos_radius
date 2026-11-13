@@ -9,7 +9,7 @@ fn epoch_objective<T: RealField, const STATE_DIM: usize>(
     aux: &MatrixSxD<T, STATE_DIM>,
     epoch: &EpochObservation<T, STATE_DIM>,
     transition: &StateTransition<T, STATE_DIM>,
-    updated_seed: &StateAdjoint<STATE_DIM>,
+    updated_seed: &StateCotangent<STATE_DIM>,
     z_seed: &VecM<f64>,
     w_seed: &MatrixMxD<f64>,
     logdet_seed: f64,
@@ -159,7 +159,7 @@ fn scalar_epoch_vjp_combines_state_and_whitening_seeds() {
         tape.unwrap(),
         &epoch,
         &f,
-        StateAdjoint {
+        StateCotangent {
             x_bar: VecS::<f64, 1>::from_vec(vec![1.0]),
             p_bar: MatrixSxS::<f64, 1>::from_vec(vec![0.5]),
             aux_bar: MatrixSxD::<f64, 1>::from_row_slice(&[2.0, -1.0]),
@@ -179,6 +179,8 @@ fn scalar_epoch_vjp_combines_state_and_whitening_seeds() {
     assert!((result.b_bar[0] + 5.0 / 16.0).abs() < 1e-12);
     assert!((result.q_bar[(0, 0)] + 183.0 / 512.0).abs() < 1e-12);
     assert!((result.r_bar[(0, 0)] + 279.0 / 512.0).abs() < 1e-12);
+    assert!((result.y_bar[0] - 21.0 / 16.0).abs() < 1e-12);
+    assert!((result.h_bar[(0, 0)] + 4071.0 / 256.0).abs() < 1e-12);
 }
 
 #[test]
@@ -227,11 +229,11 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
             .enumerate()
             {
                 // Scale the state seeds so every objective term remains O(1).
-                let updated_seed = StateAdjoint {
+                let updated_seed = StateCotangent {
                     x_bar: VecS::<f64, 3>::from_fn(|i, _| {
                         weights[0] / root_scale * ((i + 1) as f64).cos()
                     }),
-                    // Deliberately nonsymmetric: covariance adjoints must discard its skew part.
+                    // Deliberately nonsymmetric: covariance cotangents must discard its skew part.
                     p_bar: MatrixSxS::<f64, 3>::from_fn(|i, j| {
                         weights[1] / scale * ((i + 2 * j + 1) as f64).sin()
                     }),
@@ -265,7 +267,7 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
                     tape.unwrap(),
                     &epoch,
                     &f,
-                    StateAdjoint {
+                    StateCotangent {
                         x_bar: updated_seed.x_bar,
                         p_bar: updated_seed.p_bar,
                         aux_bar: updated_seed.aux_bar.clone(),
@@ -288,10 +290,13 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
                 );
                 assert_eq!(result.state_before_bar.aux_bar.shape(), (3, columns));
                 assert_eq!(result.r_bar.shape(), (m, m));
+                assert_eq!(result.design_bar.shape(), (m, columns));
+                assert_eq!(result.y_bar.shape(), (m, 1));
+                assert_eq!(result.h_bar.shape(), (m, 3));
 
-                for direction in 0..8 {
-                    // Seven independent inputs, followed by one simultaneous perturbation.
-                    let active = |input| direction == input || direction == 7;
+                for direction in 0..11 {
+                    // Ten independent inputs, followed by one simultaneous perturbation.
+                    let active = |input| direction == input || direction == 10;
                     let dx = VecS::<f64, 3>::from_fn(|i, _| {
                         if active(0) {
                             root_scale * 0.08 * ((i + 1) as f64).cos()
@@ -342,11 +347,32 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
                             0.0
                         }
                     });
+                    let ddesign = MatrixMxD::from_fn(m, columns, |i, j| {
+                        if active(7) {
+                            root_scale * 0.08 * ((2 * i + j + 1) as f64).sin()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dy = VecM::from_fn(m, |i, _| {
+                        if active(8) {
+                            root_scale * 0.08 * ((i + 1) as f64).cos()
+                        } else {
+                            0.0
+                        }
+                    });
+                    let dh = MatrixMxS::<f64, 3>::from_fn_generic(Dyn(m), Const::<3>, |i, j| {
+                        if active(9) {
+                            0.04 * ((i + 2 * j + 1) as f64).sin()
+                        } else {
+                            0.0
+                        }
+                    });
                     let dual_epoch = EpochObservation::new(
-                        epoch.y.map(Dual64::from_re),
-                        h.map(Dual64::from_re),
+                        epoch.y.zip_map(&dy, Dual64::new),
+                        h.zip_map(&dh, Dual64::new),
                         r.zip_map(&dr, Dual64::new),
-                        epoch.design.map(Dual64::from_re),
+                        epoch.design.zip_map(&ddesign, Dual64::new),
                     )
                     .unwrap();
                     let dual_transition = StateTransition::new(
@@ -371,7 +397,10 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
                         + result.f_bar.dot(&df)
                         + result.b_bar.dot(&db)
                         + result.q_bar.dot(&dq)
-                        + result.r_bar.dot(&dr);
+                        + result.r_bar.dot(&dr)
+                        + result.design_bar.dot(&ddesign)
+                        + result.y_bar.dot(&dy)
+                        + result.h_bar.dot(&dh);
                     assert!(
                         (forward - reverse).abs() <= 2e-10 * (1.0 + forward.abs()),
                         "m={m} columns={columns} scale={scale} seed={seed_index} direction={direction} forward={forward} reverse={reverse}"
@@ -379,10 +408,10 @@ fn epoch_vjp_matches_forward_and_finite_differences() {
 
                     let value_at = |step: f64| {
                         let perturbed_epoch = EpochObservation::new(
-                            epoch.y.clone(),
-                            h.clone(),
+                            &epoch.y + step * &dy,
+                            &h + step * &dh,
                             &r + step * &dr,
-                            epoch.design.clone(),
+                            &epoch.design + step * &ddesign,
                         )
                         .unwrap();
                         epoch_objective(

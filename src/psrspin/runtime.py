@@ -150,7 +150,12 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
     else:
         assert_never(config.physical)
 
-    hybrid_model = HybridModel(physical_model, measurement_model, linear_design_model)
+    hybrid_model = HybridModel(
+        physical_model,
+        measurement_model,
+        linear_design_model,
+        whitening_backend=config.backend.whitening,
+    )
     specifications = config.parameters.copy()
     measurement_specs = config.measurement.parameter_specifications(
         hybrid_model.measurement_parameter_names

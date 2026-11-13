@@ -51,6 +51,7 @@ impl<T: RealField, const STATE_DIM: usize> StateTransition<T, STATE_DIM> {
 pub struct EpochTape<T: Scalar, const STATE_DIM: usize> {
     pub(crate) moments_before: StateMoments<T, STATE_DIM>,
     pub(crate) aux_before: MatrixSxD<T, STATE_DIM>,
+    pub(crate) x_pred: VecS<T, STATE_DIM>,
     pub(crate) p_pred: MatrixSxS<T, STATE_DIM>,
     pub(crate) innovation: VecM<T>,
     pub(crate) aux_innov: MatrixMxD<T>,
@@ -58,18 +59,21 @@ pub struct EpochTape<T: Scalar, const STATE_DIM: usize> {
     pub(crate) k_gain: MatrixSxM<T, STATE_DIM>,
 }
 
-pub(crate) struct StateAdjoint<const STATE_DIM: usize> {
+pub(crate) struct StateCotangent<const STATE_DIM: usize> {
     pub(crate) x_bar: VecS<f64, STATE_DIM>,
     pub(crate) p_bar: MatrixSxS<f64, STATE_DIM>,
     pub(crate) aux_bar: MatrixSxD<f64, STATE_DIM>,
 }
 
-pub(crate) struct EpochAdjoint<const STATE_DIM: usize> {
-    pub(crate) state_before_bar: StateAdjoint<STATE_DIM>,
+pub(crate) struct EpochCotangent<const STATE_DIM: usize> {
+    pub(crate) state_before_bar: StateCotangent<STATE_DIM>,
     pub(crate) f_bar: MatrixSxS<f64, STATE_DIM>,
     pub(crate) b_bar: VecS<f64, STATE_DIM>,
     pub(crate) q_bar: MatrixSxS<f64, STATE_DIM>,
     pub(crate) r_bar: MatrixMxM<f64>,
+    pub(crate) design_bar: MatrixMxD<f64>,
+    pub(crate) y_bar: VecM<f64>,
+    pub(crate) h_bar: MatrixMxS<f64, STATE_DIM>,
 }
 
 #[derive(Debug)]
@@ -173,14 +177,18 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
             None => (aux_innov, None),
         };
         Solver::solve_in_place(&l_chol, &mut whitened_design)?;
-        let tape = saved_inputs.map(|input| EpochTape {
-            moments_before: input.0,
-            aux_before: aux_states.clone(),
-            p_pred,
-            innovation,
-            aux_innov: input.1,
-            l_chol,
-            k_gain,
+        let tape = saved_inputs.map(|input| {
+            let x_pred = predict_state(&input.0.x, f_transition, b_drive);
+            EpochTape {
+                moments_before: input.0,
+                aux_before: aux_states.clone(),
+                x_pred: x_pred,
+                p_pred,
+                innovation,
+                aux_innov: input.1,
+                l_chol,
+                k_gain,
+            }
         });
 
         Ok((
@@ -211,7 +219,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
         let n_obs: usize = epochs.iter().map(|e| e.y.len()).sum();
         // initialize
         let mut z = VecM::<T>::zeros(n_obs);
-        let mut design = MatrixMxD::<T>::zeros(n_obs, n_design);
+        let mut whitened_design = MatrixMxD::<T>::zeros(n_obs, n_design);
         let mut aux_states = Self::init_aux_states(n_design);
         let mut logdet_sum = T::zero();
         let mut tapes = RECORD.then(|| Vec::with_capacity(epochs.len()));
@@ -234,7 +242,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
             let m_i = epoch.y.len();
 
             z.rows_mut(row_start, m_i).copy_from(&whitened_innovation);
-            design
+            whitened_design
                 .rows_mut(row_start, m_i)
                 .copy_from(&whitened_design_row);
             row_start += m_i;
@@ -246,7 +254,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
             }
         }
 
-        Ok((z, design, logdet_sum, tapes))
+        Ok((z, whitened_design, logdet_sum, tapes))
     }
 }
 
@@ -325,13 +333,13 @@ pub(crate) fn initial_state_parameter_vjp<const STATE_DIM: usize, const PARAM_DI
 ///
 /// Tapes, saved outputs, observations, and transitions must belong to the same
 /// successful recorded forward evaluation, with model inputs unchanged. Output
-/// adjoints follow the saved outputs' row and column order; the final updated
+/// cotangents follow the saved outputs' row and column order; the final updated
 /// state has no output seed.
 ///
 /// Consumes the tapes and calls the accumulator in reverse epoch order, including
 /// epoch zero. Its identity transition is fixed, but its measurement covariance
 /// still contributes. Returns the initial mean, covariance, and auxiliary-state
-/// adjoints.
+/// cotangents.
 pub(crate) fn run_whitening_f64_vjp<const STATE_DIM: usize>(
     tapes: Vec<EpochTape<f64, STATE_DIM>>,
     epochs: &[EpochObservation<f64, STATE_DIM>],
@@ -341,11 +349,11 @@ pub(crate) fn run_whitening_f64_vjp<const STATE_DIM: usize>(
     whitened_innovation_bar: VecM<f64>,
     whitened_design_bar: MatrixMxD<f64>,
     logdet_bar: f64,
-    mut acc_epoch_adjoint: impl FnMut(usize, &EpochAdjoint<STATE_DIM>),
-) -> StateAdjoint<STATE_DIM> {
+    mut acc_epoch_cotangent: impl FnMut(usize, &EpochCotangent<STATE_DIM>),
+) -> StateCotangent<STATE_DIM> {
     let n_design = whitened_design.ncols();
-    // The final updated state is unused by the likelihood, so its adjoint starts at zero
-    let mut state_bar = StateAdjoint {
+    // The final updated state is unused by the likelihood, so its cotangent starts at zero
+    let mut state_bar = StateCotangent {
         x_bar: VecS::<f64, STATE_DIM>::zeros(),
         p_bar: MatrixSxS::<f64, STATE_DIM>::zeros(),
         aux_bar: MatrixSxD::<f64, STATE_DIM>::zeros(n_design),
@@ -375,7 +383,7 @@ pub(crate) fn run_whitening_f64_vjp<const STATE_DIM: usize>(
                 .into_owned(),
             logdet_bar,
         );
-        acc_epoch_adjoint(i, &epoch_bar);
+        acc_epoch_cotangent(i, &epoch_bar);
         state_bar = epoch_bar.state_before_bar;
         row_end = row_start;
     }
@@ -386,21 +394,22 @@ pub(crate) fn step_epoch_whitening_f64_vjp<const STATE_DIM: usize>(
     tape: EpochTape<f64, STATE_DIM>,
     epoch_obs: &EpochObservation<f64, STATE_DIM>,
     f_transition: &MatrixSxS<f64, STATE_DIM>,
-    updated_bar: StateAdjoint<STATE_DIM>,
+    updated_bar: StateCotangent<STATE_DIM>,
     whitened_innovation: VecViewM<'_, f64>,
     whitened_design: MatrixViewMxD<'_, f64>,
     whitened_innovation_bar: VecM<f64>,
     whitened_design_bar: MatrixMxD<f64>,
     logdet_bar: f64,
-) -> EpochAdjoint<STATE_DIM> {
-    let (mut p_pred_bar, mut k_gain_bar, mut r_bar) = update_covariance_f64_vjp(
-        &tape.p_pred,
-        &tape.k_gain,
-        &epoch_obs.h,
-        &epoch_obs.r,
-        &updated_bar.p_bar,
-    );
-    let (mut s_bar, innov_bar, aux_innov_bar) = whitening_outputs_f64_vjp(
+) -> EpochCotangent<STATE_DIM> {
+    let (p_pred_bar_covupdate, k_gain_bar_covupdate, r_bar_covupdate, h_bar_covupdate) =
+        update_covariance_f64_vjp(
+            &tape.p_pred,
+            &tape.k_gain,
+            &epoch_obs.h,
+            &epoch_obs.r,
+            &updated_bar.p_bar,
+        );
+    let (s_bar_whitening, innov_bar_whitening, aux_innov_bar_whitening) = whitening_outputs_f64_vjp(
         &tape.l_chol,
         whitened_innovation,
         whitened_design,
@@ -408,33 +417,55 @@ pub(crate) fn step_epoch_whitening_f64_vjp<const STATE_DIM: usize>(
         whitened_design_bar,
         logdet_bar,
     );
-    k_gain_bar += &updated_bar.x_bar * tape.innovation.transpose()
-        + &updated_bar.aux_bar * tape.aux_innov.transpose();
-    let innov_bar = innov_bar + tape.k_gain.transpose() * &updated_bar.x_bar;
-    let aux_innov_bar = aux_innov_bar + tape.k_gain.transpose() * &updated_bar.aux_bar;
+    let k_gain_bar_meanupdate = &updated_bar.x_bar * tape.innovation.transpose();
+    let k_gain_bar_auxupdate = &updated_bar.aux_bar * tape.aux_innov.transpose();
+    let innov_bar_meanupdate = tape.k_gain.transpose() * &updated_bar.x_bar;
+    let aux_innov_bar_auxupdate = tape.k_gain.transpose() * &updated_bar.aux_bar;
 
-    let (p_pred_bar_gain, s_bar_gain) =
-        kalman_gain_f64_vjp(&tape.l_chol, &tape.k_gain, &epoch_obs.h, k_gain_bar);
-    p_pred_bar += p_pred_bar_gain;
-    s_bar += s_bar_gain;
+    let k_gain_bar = k_gain_bar_covupdate + (k_gain_bar_meanupdate + k_gain_bar_auxupdate);
+    let innov_bar = innov_bar_whitening + innov_bar_meanupdate;
+    let aux_innov_bar = aux_innov_bar_whitening + aux_innov_bar_auxupdate;
+
+    let (p_pred_bar_gain, s_bar_gain, h_bar_gain) = kalman_gain_f64_vjp(
+        &tape.l_chol,
+        &tape.k_gain,
+        &epoch_obs.h,
+        &tape.p_pred,
+        k_gain_bar,
+    );
+    let s_bar = s_bar_whitening + s_bar_gain;
+
     // reverse S = H P_pred H^T + R
-    p_pred_bar += epoch_obs.h.transpose() * &s_bar * &epoch_obs.h;
-    r_bar += s_bar;
-    // symmetrize p_pred_bar
+    let p_pred_bar_innovcov = epoch_obs.h.transpose() * &s_bar * &epoch_obs.h;
+    let h_bar_innovcov = &s_bar * &epoch_obs.h * tape.p_pred.transpose()
+        + s_bar.transpose() * &epoch_obs.h * &tape.p_pred;
+    let r_bar = r_bar_covupdate + s_bar;
+
+    // v = y - H x_pred
+    let x_pred_bar_innov = -(epoch_obs.h.transpose() * &innov_bar);
+    let h_bar_innov = -(&innov_bar * tape.x_pred.transpose());
+    let x_pred_bar = updated_bar.x_bar + x_pred_bar_innov;
+    let (x_before_bar, f_bar_state, b_bar) =
+        predict_state_f64_vjp(&tape.moments_before.x, f_transition, x_pred_bar);
+
+    // aux_innov = design - H aux_pred
+    let aux_pred = f_transition * &tape.aux_before;
+    let aux_pred_bar = updated_bar.aux_bar - epoch_obs.h.transpose() * &aux_innov_bar;
+    let h_bar_auxinnov = -(&aux_innov_bar * aux_pred.transpose());
+
+    let p_pred_bar = p_pred_bar_covupdate + p_pred_bar_gain + p_pred_bar_innovcov;
+    // only the symmetric part contributes to covariance perturbations
     let p_pred_bar = (p_pred_bar + p_pred_bar.transpose()) * 0.5;
     let (p_before_bar, f_bar_cov, q_bar) =
         predict_covariance_f64_vjp(&tape.moments_before.p, f_transition, p_pred_bar);
 
-    let x_pred_bar = updated_bar.x_bar - epoch_obs.h.transpose() * &innov_bar;
-    let (x_before_bar, f_bar_state, b_bar) =
-        predict_state_f64_vjp(&tape.moments_before.x, f_transition, x_pred_bar);
-
-    let aux_pred_bar = updated_bar.aux_bar - epoch_obs.h.transpose() * &aux_innov_bar;
-    // F affects the mean, auxiliary states, and F P_0 F^T
+    // F affects the mean, auxiliary states, and F P_before F^T
     let f_bar = f_bar_state + &aux_pred_bar * tape.aux_before.transpose() + f_bar_cov;
+    // accumulate h_bar
+    let h_bar = h_bar_covupdate + h_bar_gain + h_bar_innov + h_bar_innovcov + h_bar_auxinnov;
 
-    EpochAdjoint {
-        state_before_bar: StateAdjoint {
+    EpochCotangent {
+        state_before_bar: StateCotangent {
             x_bar: x_before_bar,
             p_bar: p_before_bar,
             aux_bar: f_transition.transpose() * aux_pred_bar,
@@ -443,6 +474,9 @@ pub(crate) fn step_epoch_whitening_f64_vjp<const STATE_DIM: usize>(
         b_bar,
         q_bar,
         r_bar,
+        design_bar: aux_innov_bar,
+        y_bar: innov_bar,
+        h_bar,
     }
 }
 
@@ -519,8 +553,13 @@ fn kalman_gain_f64_vjp<const STATE_DIM: usize>(
     l_chol: &MatrixMxM<f64>,
     k_gain: &MatrixSxM<f64, STATE_DIM>,
     h_measurement: &MatrixMxS<f64, STATE_DIM>,
+    p_pred: &MatrixSxS<f64, STATE_DIM>,
     k_gain_bar: MatrixSxM<f64, STATE_DIM>,
-) -> (MatrixSxS<f64, STATE_DIM>, MatrixMxM<f64>) {
+) -> (
+    MatrixSxS<f64, STATE_DIM>,
+    MatrixMxM<f64>,
+    MatrixMxS<f64, STATE_DIM>,
+) {
     // K^T = S^{-1} (H P_pred^T)
     let m = k_gain.ncols();
     let kt = k_gain.transpose().reshape_generic(Dyn(m), Dyn(STATE_DIM));
@@ -532,7 +571,8 @@ fn kalman_gain_f64_vjp<const STATE_DIM: usize>(
     let hp_transpose_bar = hp_transpose_bar.reshape_generic(Dyn(m), nalgebra::Const::<STATE_DIM>);
 
     let p_pred_bar_gain = hp_transpose_bar.transpose() * h_measurement;
-    (p_pred_bar_gain, s_bar_gain)
+    let h_bar_gain = hp_transpose_bar * p_pred;
+    (p_pred_bar_gain, s_bar_gain, h_bar_gain)
 }
 
 fn update_state<T: RealField, const STATE_DIM: usize>(
@@ -567,6 +607,7 @@ fn update_covariance_f64_vjp<const STATE_DIM: usize>(
     MatrixSxS<f64, STATE_DIM>,
     MatrixSxM<f64, STATE_DIM>,
     MatrixMxM<f64>,
+    MatrixMxS<f64, STATE_DIM>,
 ) {
     let i_minus_kh = MatrixSxS::<f64, STATE_DIM>::identity() - k_gain * h_measurement;
     let sym_p_updated_bar = (p_updated_bar + p_updated_bar.transpose()) * 0.5;
@@ -575,12 +616,14 @@ fn update_covariance_f64_vjp<const STATE_DIM: usize>(
     let i_minus_kh_bar = sym_p_updated_bar * i_minus_kh * p_pred.transpose()
         + sym_p_updated_bar.transpose() * i_minus_kh * p_pred;
 
+    let h_bar = -k_gain.transpose() * &i_minus_kh_bar;
+
     let k_gain_direct_bar = sym_p_updated_bar * k_gain * r_measurement_noise.transpose()
         + sym_p_updated_bar.transpose() * k_gain * r_measurement_noise;
     // i_minus_kh_bar also owes a dependency to k_gain
     let k_gain_bar = k_gain_direct_bar - i_minus_kh_bar * h_measurement.transpose();
 
-    (p_pred_bar, k_gain_bar, r_bar)
+    (p_pred_bar, k_gain_bar, r_bar, h_bar)
 }
 
 fn whitening_outputs_f64_vjp(

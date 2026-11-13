@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from psrspin.config import (
+    BackendConfig,
     EcorrAllValuesSelectionConfig,
     EcorrValueSelectionConfig,
     FeatherConfig,
@@ -118,6 +119,52 @@ def test_toml_v3_preserves_exact_names_and_resolves_relative_paths(
         __import__("tomllib").loads(resolved_config_toml(config))
     )
     assert round_trip == config
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        pytest.param("", "jax", id="omitted"),
+        pytest.param("\n[backend]\n", "jax", id="empty"),
+        pytest.param('\n[backend]\nwhitening = "jax"\n', "jax", id="jax"),
+        pytest.param(
+            '\n[backend]\nwhitening = "rust_callback"\n',
+            "rust_callback",
+            id="rust_callback",
+        ),
+        pytest.param(
+            '\n[backend]\nwhitening = "rust_ffi"\n', "rust_ffi", id="rust_ffi"
+        ),
+    ],
+)
+def test_whitening_backend_defaults_and_toml_round_trip(tmp_path, section, expected):
+    path = tmp_path / "config.toml"
+    path.write_text(_toml() + section)
+
+    config = load_run_config(path)
+
+    assert isinstance(config.backend, BackendConfig)
+    assert config.backend.whitening == expected
+    assert config.sampler.backend == "nuts"
+
+    resolved_path = tmp_path / "resolved_config.toml"
+    resolved_path.write_text(resolved_config_toml(config))
+    resolved = __import__("tomllib").loads(resolved_path.read_text())
+    assert resolved["backend"] == {"whitening": expected}
+    assert resolved["sampler"]["backend"] == "nuts"
+    assert load_run_config(resolved_path) == config
+
+
+@pytest.mark.parametrize("value", ['"rust"', '"RUST_FFI"', '"nuts"', '""', "true", "1"])
+def test_whitening_backend_rejects_invalid_choices(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(_toml() + f"\n[backend]\nwhitening = {value}\n")
+
+    with pytest.raises(ValidationError, match=r"backend\.whitening") as error:
+        load_run_config(path)
+
+    assert error.value.errors()[0]["loc"] == ("backend", "whitening")
+    assert error.value.errors()[0]["type"] == "literal_error"
 
 
 @pytest.mark.parametrize("ignore_first_days", [None, 230.5])

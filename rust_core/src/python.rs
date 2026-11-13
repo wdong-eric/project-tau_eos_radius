@@ -1,20 +1,32 @@
-/// Rust native state-space numerical routines.
+#[cfg(feature = "ffi")]
+mod ffi;
 mod gradient_benchmark;
+/// Rust native state-space numerical routines.
+mod native_whitening;
 
 #[pyo3::pymodule]
 mod psrspin_core {
+    use pyo3::pymodule;
+
     #[pymodule_export]
     use super::_profile_whitening;
     #[pymodule_export]
     use super::PreparedTwoComponentWhitening;
     #[pymodule_export]
     use super::PreparedWhitening;
+    #[cfg(feature = "ffi")]
+    #[pymodule_export]
+    use super::ffi::ffi_registrations;
     #[pymodule_export]
     use super::gradient_benchmark::PreparedGradientBenchmark;
     #[pymodule_export]
     use super::gradient_benchmark::PreparedReverseGradientBenchmark;
     #[pymodule_export]
     use super::gradient_benchmark::PreparedVectorGradientBenchmark;
+    #[pymodule_export]
+    use super::native_whitening::_native_whiten;
+    #[pymodule_export]
+    use super::native_whitening::_native_whiten_pullback;
     #[pymodule_export]
     use super::run_whitening;
 }
@@ -149,11 +161,13 @@ fn copy_epochs_from_numpy<'py>(
 }
 
 fn output_to_numpy<'py>(py: Python<'py>, output: NativeOutput) -> NumpyOutput<'py> {
-    let (z_rust, design_rust, logdet) = output;
+    let (z_rust, whitened_design_rust, logdet) = output;
     let z_py = z_rust.as_slice().to_pyarray(py);
-    let design_py =
-        Array2::from_shape_fn(design_rust.shape(), |(i, j)| design_rust[(i, j)]).into_pyarray(py);
-    (z_py, design_py, logdet)
+    let whitened_design_py = Array2::from_shape_fn(whitened_design_rust.shape(), |(i, j)| {
+        whitened_design_rust[(i, j)]
+    })
+    .into_pyarray(py);
+    (z_py, whitened_design_py, logdet)
 }
 
 #[pyo3::pyfunction]
@@ -598,11 +612,11 @@ fn _profile_whitening<'py>(
     let (kf, transitions_owned, epochs_owned) =
         copy_inputs_from_numpy(x0, p0, transitions, epochs)?;
     let copied = Instant::now();
-    let (z_rust, design_rust, logdet, _) = kf
+    let (z_rust, whitened_design_rust, logdet, _) = kf
         .run_whitening::<BlasSolver, false>(&epochs_owned, &transitions_owned)
         .map_err(PyValueError::new_err)?;
     let filtered = Instant::now();
-    let output = output_to_numpy(py, (z_rust, design_rust, logdet));
+    let output = output_to_numpy(py, (z_rust, whitened_design_rust, logdet));
     let returned = Instant::now();
     drop((transitions_owned, epochs_owned));
     let cleaned = Instant::now();
