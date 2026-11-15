@@ -3,31 +3,181 @@ use crate::MatrixMxD;
 use super::*;
 
 #[test]
+fn test_stationary_variances_correlated_torques() {
+    let cases = [
+        ("positive correlation", [1.0, 0.5, 0.5, 2.0], 1.75, 15.75),
+        ("negative correlation", [1.0, -0.5, -0.5, 2.0], 2.75, 24.75),
+        // xi_s = ratio * xi_c leaves the relaxing mode unforced.
+        ("aligned rank-one noise", [4.0, 2.0, 2.0, 1.0], 0.0, 0.0),
+        ("zero noise", [0.0; 4], 0.0, 0.0),
+    ];
+    for (name, entries, expected_scaled, expected_lag) in cases {
+        let params = TwoComponentParameters::new(
+            2.0_f64,
+            0.5,
+            MatrixSxS::<f64, COMPONENT_DIM>::from_row_slice(&entries),
+        );
+        let scaled = stationary_xsdlag_variance(&params);
+        let lag = stationary_lag_variance(&params);
+        assert!(
+            (scaled - expected_scaled).abs() <= 1e-12,
+            "{name}: scaled variance {scaled}, expected {expected_scaled}"
+        );
+        assert!(
+            (lag - expected_lag).abs() <= 1e-12,
+            "{name}: lag variance {lag}, expected {expected_lag}"
+        );
+    }
+}
+
+#[test]
+fn test_scaled_covariance_correlated_noise_integral() {
+    // SciPy expm/quad_vec noise-integral reference from test_two_component_numerics.py,
+    // evaluated at tau=2, ratio=0.5, u=ln(2), C11=1, C22=2.
+    let cases = [
+        (
+            0.5,
+            [
+                2.0759207596937603,
+                2.292608979385802,
+                0.1989848680401914,
+                2.292608979385802,
+                3.357677444479562,
+                0.4375,
+                0.1989848680401914,
+                0.4375,
+                1.3125,
+            ],
+        ),
+        (
+            -0.5,
+            [
+                1.53936750481162,
+                1.563944104272942,
+                -0.6078679513998633,
+                1.563944104272942,
+                2.335088722239781,
+                -0.8125,
+                -0.6078679513998633,
+                -0.8125,
+                2.0625,
+            ],
+        ),
+    ];
+    for (cross, entries) in cases {
+        let params = TwoComponentParameters::new(
+            2.0_f64,
+            0.5,
+            MatrixSxS::<f64, COMPONENT_DIM>::new(1.0, cross, cross, 2.0),
+        );
+        let q = construct_proccov_q(&2.0_f64.ln(), &params, StateCoordinates::PhicOmgcXsdlag);
+        let expected = MatrixSxS::<f64, STATE_DIM>::from_row_slice(&entries);
+        assert!(
+            (q - expected).norm() <= 2e-12 * expected.norm(),
+            "cross={cross}"
+        );
+        assert_eq!(q, q.transpose());
+        assert_eq!(
+            construct_proccov_q(&0.0, &params, StateCoordinates::PhicOmgcXsdlag),
+            MatrixSxS::<f64, STATE_DIM>::zeros()
+        );
+    }
+}
+
+#[test]
+fn test_scaled_covariance_zero_and_aligned_rank_one_noise() {
+    let mut params = TwoComponentParameters::new(2.0_f64, 0.5, MatrixSxS::zeros());
+    assert_eq!(
+        construct_proccov_q(&0.8, &params, StateCoordinates::PhicOmgcXsdlag),
+        MatrixSxS::<f64, STATE_DIM>::zeros()
+    );
+
+    params.c_xi = MatrixSxS::<f64, COMPONENT_DIM>::new(4.0, 2.0, 2.0, 1.0);
+    // xi_s = ratio * xi_c leaves only common-spin diffusion, of intensity 9.
+    // Its integrated Brownian phase has covariance (9*dt^3/3, 9*dt^2/2, 9*dt).
+    for u in [1e-8, 0.00099, 0.00101, 0.099, 0.101, 0.8] {
+        let dt: f64 = params.tau * u;
+        let q = construct_proccov_q(&u, &params, StateCoordinates::PhicOmgcXsdlag);
+        for (row, col, expected) in [
+            (0, 0, 3.0 * dt.powi(3)),
+            (0, 1, 4.5 * dt.powi(2)),
+            (1, 1, 9.0 * dt),
+        ] {
+            assert!(
+                (q[(row, col)] - expected).abs() <= 1e-8 * expected.abs(),
+                "u={u}, ({row}, {col})"
+            );
+        }
+        assert_eq!(q.column(2), VecS::<f64, STATE_DIM>::zeros());
+        assert_eq!(q, q.transpose());
+    }
+}
+
+#[test]
+fn test_scaled_covariance_entry_derivatives() {
+    use num_dual::Dual64;
+
+    for (c11, c22) in [(1.0, 2.0), (2.0, 1.0)] {
+        let covariance = MatrixSxS::<f64, COMPONENT_DIM>::new(c11, -0.5, -0.5, c22);
+        for (row, col) in [(0, 0), (0, 1), (1, 1)] {
+            let mut direction = MatrixSxS::<f64, COMPONENT_DIM>::zeros();
+            direction[(row, col)] = 1.0;
+            direction[(col, row)] = 1.0;
+            let params = TwoComponentParameters::new(
+                Dual64::from_re(2.0),
+                Dual64::from_re(0.5),
+                MatrixSxS::from_fn(|i, j| Dual64::new(covariance[(i, j)], direction[(i, j)])),
+            );
+            let dual = construct_proccov_q(
+                &Dual64::from_re(0.8),
+                &params,
+                StateCoordinates::PhicOmgcXsdlag,
+            );
+            let step = 1e-5;
+            let plus = TwoComponentParameters::new(2.0, 0.5, covariance + direction * step);
+            let minus = TwoComponentParameters::new(2.0, 0.5, covariance - direction * step);
+            let finite = (construct_proccov_q(&0.8, &plus, StateCoordinates::PhicOmgcXsdlag)
+                - construct_proccov_q(&0.8, &minus, StateCoordinates::PhicOmgcXsdlag))
+                / (2.0 * step);
+            let actual = dual.map(|v| v.eps);
+            assert!(
+                (actual - finite).norm() <= 1e-8 * finite.norm(),
+                "pivot=({c11}, {c22}), entry=({row}, {col})"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_transition_parameter_vjp_matches_physical_builders() {
     use crate::kalman::state_transition_parameter_vjp;
     use num_dual::{Dual64, DualSVec64};
-    type Dual5 = DualSVec64<5>;
+    type Dual6 = DualSVec64<6>;
 
     fn transition_at<T: RealField>(
-        point: [T; 5],
+        point: [T; 6],
         dt: f64,
         original_coordinates: bool,
     ) -> StateTransition<T, STATE_DIM> {
-        let [tau, ratio, sigma2_tot, p_xic, _measurement_scale] = point;
-        let params =
-            TwoComponentParameters::from_sigma2tot_sigma2cfrac(tau, ratio, sigma2_tot, p_xic);
+        let [tau, ratio, c11, c12, c22, _measurement_scale] = point;
+        let params = TwoComponentParameters::new(
+            tau,
+            ratio,
+            MatrixSxS::<T, COMPONENT_DIM>::new(c11, c12.clone(), c12, c22),
+        );
         let c = |v| T::from_f64(v).unwrap();
-        if original_coordinates {
-            discretize_transition_phic_omgc_omgs(&c(dt), &params, &c(-0.03), &c(0.07))
+        let state_coords = if original_coordinates {
+            StateCoordinates::PhicOmgcOmgs
         } else {
-            discretize_transition_phic_omgc_xsdlag(&c(dt), &params, &c(-0.03))
-        }
+            StateCoordinates::PhicOmgcXsdlag
+        };
+        discretize_transition(&c(dt), &params, &c(-0.03), &c(0.07), state_coords)
     }
 
-    let point = [2.5, 0.37, 0.03, 0.4, 1.2];
-    let scales = [2.5, 0.37, 0.03, 1.0, 1.2];
-    let seeded: [Dual5; 5] =
-        std::array::from_fn(|i| Dual5::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
+    let point = [2.5, 0.37, 0.012, 0.006, 0.018, 1.2];
+    let scales = [2.5, 0.37, 0.03, 0.03, 0.03, 1.2];
+    let seeded: [Dual6; 6] =
+        std::array::from_fn(|i| Dual6::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
     for original_coordinates in [false, true] {
         for u in [0.0, 1e-4, 0.02, 0.8, 40.0] {
             // The observing interval stays fixed when tau is differentiated.
@@ -51,8 +201,8 @@ fn test_transition_parameter_vjp_matches_physical_builders() {
                 let b_bar = b_seed * b_weight;
                 let q_bar = q_seed * q_weight;
                 let actual = state_transition_parameter_vjp(&transition, &f_bar, &b_bar, &q_bar);
-                assert_eq!(actual[4], 0.0, "measurement scale must not affect dynamics");
-                for parameter in 0..5 {
+                assert_eq!(actual[5], 0.0, "measurement scale must not affect dynamics");
+                for parameter in 0..6 {
                     let scalar_seeded = std::array::from_fn(|i| {
                         Dual64::new(point[i], if i == parameter { scales[i] } else { 0.0 })
                     });
@@ -98,41 +248,54 @@ fn test_transition_parameter_vjp_matches_physical_builders() {
 fn test_initial_parameter_vjp_matches_physical_builders() {
     use crate::kalman::initial_state_parameter_vjp;
     use num_dual::{Dual64, DualSVec64};
-    type Dual5 = DualSVec64<5>;
+    type Dual6 = DualSVec64<6>;
 
     fn initial_at<T: RealField>(
-        point: [T; 5],
+        point: [T; 6],
         original_coordinates: bool,
         delta_lag_0: f64,
     ) -> StateMoments<T, STATE_DIM> {
-        let [tau, ratio, sigma2_tot, p_xic, _measurement_scale] = point;
-        let params =
-            TwoComponentParameters::from_sigma2tot_sigma2cfrac(tau, ratio, sigma2_tot, p_xic);
+        let [tau, ratio, c11, c12, c22, _measurement_scale] = point;
+        let params = TwoComponentParameters::new(
+            tau,
+            ratio,
+            MatrixSxS::<T, COMPONENT_DIM>::new(c11, c12.clone(), c12, c22),
+        );
         let c = |v| T::from_f64(v).unwrap();
-        if original_coordinates {
-            make_initial_state_phic_omgc_omgs(
-                &c(0.1),
-                &c(-0.2),
-                &c(0.07),
-                &c(delta_lag_0),
-                &params.stationary_lag_variance(),
+        let (state_coords, variance) = if original_coordinates {
+            (
+                StateCoordinates::PhicOmgcOmgs,
+                stationary_lag_variance(&params),
             )
         } else {
-            make_initial_state_phic_omgc_xsdlag(
-                &c(0.1),
-                &c(-0.2),
-                &c(delta_lag_0),
-                &params.x_s(),
-                &params.stationary_xsdlag_variance(),
+            (
+                StateCoordinates::PhicOmgcXsdlag,
+                stationary_xsdlag_variance(&params),
             )
-        }
+        };
+        make_initial_state(
+            &c(0.1),
+            &c(-0.2),
+            &c(0.07),
+            &c(delta_lag_0),
+            &params,
+            &variance,
+            state_coords,
+        )
     }
 
-    for sigma2_tot in [0.03, 1e-12] {
-        let point = [2.5, 0.37, sigma2_tot, 0.4, 1.2];
-        let scales = [2.5, 0.37, sigma2_tot, 1.0, 1.2];
-        let seeded: [Dual5; 5] =
-            std::array::from_fn(|i| Dual5::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
+    for noise_scale in [0.03, 1e-12] {
+        let point = [
+            2.5,
+            0.37,
+            0.4 * noise_scale,
+            0.2 * noise_scale,
+            0.6 * noise_scale,
+            1.2,
+        ];
+        let scales = [2.5, 0.37, noise_scale, noise_scale, noise_scale, 1.2];
+        let seeded: [Dual6; 6] =
+            std::array::from_fn(|i| Dual6::from_re(point[i] / scales[i]).derivative(i) * scales[i]);
         for original_coordinates in [false, true] {
             for delta_lag_0 in [0.0, 0.3] {
                 let initial = initial_at(seeded, original_coordinates, delta_lag_0);
@@ -146,12 +309,12 @@ fn test_initial_parameter_vjp_matches_physical_builders() {
                     let p_bar = p_seed * p_weight;
                     let actual = initial_state_parameter_vjp(&initial, &x_bar, &p_bar);
                     assert_eq!(
-                        actual[4], 0.0,
+                        actual[5], 0.0,
                         "measurement scale must not affect the prior"
                     );
                     if p_weight == 0.0 {
                         if original_coordinates || delta_lag_0 == 0.0 {
-                            assert_eq!(actual, VecS::<f64, 5>::zeros());
+                            assert_eq!(actual, VecS::<f64, 6>::zeros());
                         } else {
                             // x_0[2] = ratio/(1+ratio) * delta_lag_0 in the scaled coordinates.
                             let expected =
@@ -159,7 +322,7 @@ fn test_initial_parameter_vjp_matches_physical_builders() {
                             assert!((actual[1] - expected).abs() < 1e-12);
                         }
                     }
-                    for parameter in 0..5 {
+                    for parameter in 0..6 {
                         let scalar_seeded = std::array::from_fn(|i| {
                             Dual64::new(point[i], if i == parameter { scales[i] } else { 0.0 })
                         });
@@ -170,7 +333,7 @@ fn test_initial_parameter_vjp_matches_physical_builders() {
                         .eps;
                         assert!(
                             (actual[parameter] - forward).abs() <= 2e-11 * (1.0 + forward.abs()),
-                            "original={original_coordinates} sigma2_tot={sigma2_tot} delta_lag_0={delta_lag_0} weights=({x_weight},{p_weight}) parameter={parameter} actual={} forward={forward}",
+                            "original={original_coordinates} noise_scale={noise_scale} delta_lag_0={delta_lag_0} weights=({x_weight},{p_weight}) parameter={parameter} actual={} forward={forward}",
                             actual[parameter]
                         );
 
@@ -191,7 +354,7 @@ fn test_initial_parameter_vjp_matches_physical_builders() {
                             assert!(
                                 (actual[parameter] - finite).abs()
                                     <= 2e-7 * (1.0 + actual[parameter].abs()),
-                                "original={original_coordinates} sigma2_tot={sigma2_tot} delta_lag_0={delta_lag_0} weights=({x_weight},{p_weight}) parameter={parameter} step={step} actual={} finite={finite}",
+                                "original={original_coordinates} noise_scale={noise_scale} delta_lag_0={delta_lag_0} weights=({x_weight},{p_weight}) parameter={parameter} step={step} actual={} finite={finite}",
                                 actual[parameter]
                             );
                         }
@@ -205,10 +368,27 @@ fn test_initial_parameter_vjp_matches_physical_builders() {
 #[test]
 fn test_initial_states() {
     // Nonzero equilibrium lag and departure distinguish the two means.
+    let params = TwoComponentParameters::new(2.0_f64, 1.0 / 3.0, MatrixSxS::zeros());
     for lag_var in [0.0_f64, 8.0] {
-        let original = make_initial_state_phic_omgc_omgs(&1.0, &2.0, &3.0, &4.0, &lag_var);
+        let original = make_initial_state(
+            &1.0,
+            &2.0,
+            &3.0,
+            &4.0,
+            &params,
+            &lag_var,
+            StateCoordinates::PhicOmgcOmgs,
+        );
         let xsdlag_var = 0.25_f64.powi(2) * lag_var;
-        let scaled = make_initial_state_phic_omgc_xsdlag(&1.0, &2.0, &4.0, &0.25, &xsdlag_var);
+        let scaled = make_initial_state(
+            &1.0,
+            &2.0,
+            &3.0,
+            &4.0,
+            &params,
+            &xsdlag_var,
+            StateCoordinates::PhicOmgcXsdlag,
+        );
         assert_eq!(original.x, VecS::<f64, STATE_DIM>::new(1.0, 2.0, 3.0));
         assert_eq!(scaled.x, VecS::<f64, STATE_DIM>::new(1.0, 2.0, 1.0));
         assert_eq!(
@@ -250,14 +430,15 @@ fn test_transition_kernels() {
 #[test]
 fn test_transition_f() {
     // zero elapsed time
-    let tau = 2.0_f64;
+    let params = TwoComponentParameters::new(2.0_f64, 0.5, MatrixSxS::zeros());
     assert_eq!(
-        construct_transit_f_phic_omgc_xsdlag(
+        construct_transit_f(
             &0.0,
-            &tau,
+            &params,
             &decay(&0.0),
             &relaxation(&0.0),
-            &integrated_relaxation(&0.0)
+            &integrated_relaxation(&0.0),
+            StateCoordinates::PhicOmgcXsdlag,
         ),
         MatrixSxS::<f64, STATE_DIM>::identity()
     );
@@ -265,12 +446,13 @@ fn test_transition_f() {
     let dt_tau = 2.0_f64.ln();
     let x0 = crate::VecS::<f64, STATE_DIM>::new(1.0, 2.0, 3.0);
     let expected = crate::VecS::<f64, STATE_DIM>::new(10.0 * dt_tau - 2.0, 3.5, 1.5);
-    let f = construct_transit_f_phic_omgc_xsdlag(
+    let f = construct_transit_f(
         &dt_tau,
-        &tau,
+        &params,
         &decay(&dt_tau),
         &relaxation(&dt_tau),
         &integrated_relaxation(&dt_tau),
+        StateCoordinates::PhicOmgcXsdlag,
     );
     let actual = f * x0;
     assert!(
@@ -282,7 +464,11 @@ fn test_transition_f() {
 #[test]
 fn test_transition_coordinate_consistency() {
     for ratio in [1e-12, 0.37, 100.0] {
-        let params = TwoComponentParameters::new(2.0_f64, ratio, 0.03, 0.02);
+        let params = TwoComponentParameters::new(
+            2.0_f64,
+            ratio,
+            MatrixSxS::<f64, COMPONENT_DIM>::new(0.03, 0.0, 0.0, 0.02),
+        );
         let x_s = params.x_s();
         let (omgc_dot, lag) = (-0.03, 0.07);
         // Linear part of a = x_s * (lag - omega_c + omega_s).
@@ -292,8 +478,20 @@ fn test_transition_coordinate_consistency() {
         let offset = VecS::<f64, STATE_DIM>::new(0.0, 0.0, x_s * lag);
         for u in [0.0, 1e-12, 0.00099, 0.00101, 0.099, 0.101, 0.8, 40.0] {
             let dt = u * params.tau;
-            let original = discretize_transition_phic_omgc_omgs(&dt, &params, &omgc_dot, &lag);
-            let scaled = discretize_transition_phic_omgc_xsdlag(&dt, &params, &omgc_dot);
+            let original = discretize_transition(
+                &dt,
+                &params,
+                &omgc_dot,
+                &lag,
+                StateCoordinates::PhicOmgcOmgs,
+            );
+            let scaled = discretize_transition(
+                &dt,
+                &params,
+                &omgc_dot,
+                &lag,
+                StateCoordinates::PhicOmgcXsdlag,
+            );
             let actual = transform * original.f;
             let expected = scaled.f * transform;
             assert!(
@@ -416,23 +614,48 @@ fn test_covariance_q_kernels() {
 
 #[test]
 fn test_native_model_whitening() {
-    let params = TwoComponentParameters::new(2.0_f64, 0.37, 0.03, 0.02);
+    let params = TwoComponentParameters::new(
+        2.0_f64,
+        0.37,
+        MatrixSxS::<f64, COMPONENT_DIM>::new(0.03, 0.0, 0.0, 0.02),
+    );
     let (phic_0, omgc_0, delta_lag_0) = (0.1, 0.2, -0.3);
     let (lag, omgc_dot, dt) = (0.07, -0.03, 1.6);
 
-    let lag_var = params.stationary_lag_variance();
+    let lag_var = stationary_lag_variance(&params);
     // (initial states, transitions) -- xsdlag
-    let original_initials =
-        make_initial_state_phic_omgc_omgs(&phic_0, &omgc_0, &lag, &delta_lag_0, &lag_var);
-    let scaled_initials = make_initial_state_phic_omgc_xsdlag(
+    let original_initials = make_initial_state(
         &phic_0,
         &omgc_0,
+        &lag,
         &delta_lag_0,
-        &params.x_s(),
-        &params.stationary_xsdlag_variance(),
+        &params,
+        &lag_var,
+        StateCoordinates::PhicOmgcOmgs,
     );
-    let original_transition = discretize_transition_phic_omgc_omgs(&dt, &params, &omgc_dot, &lag);
-    let scaled_transition = discretize_transition_phic_omgc_xsdlag(&dt, &params, &omgc_dot);
+    let scaled_initials = make_initial_state(
+        &phic_0,
+        &omgc_0,
+        &lag,
+        &delta_lag_0,
+        &params,
+        &stationary_xsdlag_variance(&params),
+        StateCoordinates::PhicOmgcXsdlag,
+    );
+    let original_transition = discretize_transition(
+        &dt,
+        &params,
+        &omgc_dot,
+        &lag,
+        StateCoordinates::PhicOmgcOmgs,
+    );
+    let scaled_transition = discretize_transition(
+        &dt,
+        &params,
+        &omgc_dot,
+        &lag,
+        StateCoordinates::PhicOmgcXsdlag,
+    );
 
     // EpochObservations
     let y1 = crate::VecM::<f64>::from_vec(vec![0.15]);
