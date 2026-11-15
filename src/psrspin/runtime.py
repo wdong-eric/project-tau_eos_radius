@@ -128,6 +128,7 @@ def assemble_runtime(config: RunConfig, spin_pulsar: SpinPulsar) -> RuntimeCompo
             config.linear_components.n_achromatic_robustness_fourier_modes
         ),
         timing=config.linear_components.timing,
+        selected_fourier_gps=config.linear_components.selected_fourier_gps,
     )
 
     symbols = {name: sympy.symbols(name, real=True) for name in config.parameters}

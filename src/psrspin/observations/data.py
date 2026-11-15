@@ -285,6 +285,7 @@ class SpinPulsar:
                 The origin itself is not stored.
             - freqs: The observing frequencies in MHz.
             - pos: The sky position of the pulsar in ICRS coordinates.
+            - flags: Exact row-aligned selectors for group and band Fourier GPs.
         :rtype: SimpleNamespace
         """
         return SimpleNamespace(
@@ -292,6 +293,7 @@ class SpinPulsar:
             toas=self.pulsar.toas,
             freqs=self.pulsar.freqs,
             pos=self.pulsar.pos,
+            flags=self.pulsar.flags,
         )
 
     def to_discovery_det_timing_design_view(self) -> SimpleNamespace:
