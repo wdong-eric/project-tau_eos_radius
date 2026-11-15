@@ -1,6 +1,7 @@
 use crate::native_whitening::{WhiteningCotangents, WhiteningInput};
 
-use super::*;
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use pyo3::{Bound, PyResult, Python, exceptions::PyValueError};
 
 type WhiteningOutput<'py> = (
     Bound<'py, PyArray1<f64>>, // z

@@ -128,45 +128,25 @@ def test_dense_reference_excludes_padded_rows_explicitly():
     assert moments.covariance.shape == (n_realized, n_realized)
 
 
-def test_rust_whitening_matches_jax():
-    rust_core = pytest.importorskip("psrspin_core")
+@pytest.mark.parametrize("backend", ["rust_callback", "rust_ffi"])
+def test_rust_whitening_matches_jax(backend):
+    native = pytest.importorskip("psrspin_core")
+    from psrspin.statespace.filtering.rust_whitening import (
+        make_whitener_callback,
+        make_whitener_ffi,
+    )
 
+    if backend == "rust_ffi" and not hasattr(native, "ffi_registrations"):
+        pytest.skip("requires the native ffi feature")
     kf_inputs = _kf_inputs()
     design_matrix = _design_matrix(kf_inputs)
-    indices = _realized_indices(kf_inputs)
-
-    y = np.asarray(kf_inputs.y)
-    H = np.asarray(kf_inputs.H)
-    R = np.asarray(kf_inputs.R)
-    design = np.asarray(design_matrix)
-
-    transitions = list(
-        zip(
-            np.asarray(kf_inputs.F),
-            np.asarray(kf_inputs.Q),
-            np.asarray(kf_inputs.B),
-            strict=True,
-        )
+    make_whitener = make_whitener_ffi if backend == "rust_ffi" else make_whitener_callback
+    whiten = jax.jit(make_whitener(kf_inputs, design_matrix.shape[-1]))
+    actual = whiten(
+        kf_inputs.x0, kf_inputs.P0, kf_inputs.F, kf_inputs.Q, kf_inputs.B,
+        kf_inputs.y, kf_inputs.H, kf_inputs.R, design_matrix,
     )
-    epochs = [
-        (
-            y[i, :m],
-            H[i, :m, :],
-            R[i, :m, :m],
-            design[i, :m, :],
-        )
-        for i, m in enumerate(kf_inputs.obs_dim_by_epoch)
-    ]
-    z_rust, design_rust, logdet_rust = rust_core.run_whitening(
-        np.asarray(kf_inputs.x0), np.asarray(kf_inputs.P0), transitions, epochs
-    )
-    z_jax, design_jax, logdet_jax = innovation_whiten(kf_inputs, design_matrix)
-    z_jax = z_jax.reshape(-1)[indices]
-    design_jax = design_jax.reshape((-1, design_jax.shape[-1]))[indices]
-
-    n_realized = int(np.sum(kf_inputs.obs_dim_by_epoch))
-    assert z_rust.shape == (n_realized,)
-    assert design_rust.shape == (n_realized, design_jax.shape[-1])
-    np.testing.assert_allclose(z_rust, z_jax, rtol=1.0e-10, atol=1.0e-10)
-    np.testing.assert_allclose(design_rust, design_jax, rtol=1.0e-10, atol=1.0e-10)
-    np.testing.assert_allclose(logdet_rust, logdet_jax, rtol=1.0e-10, atol=1.0e-10)
+    expected = innovation_whiten(kf_inputs, design_matrix)
+    for a, e in zip(actual, expected, strict=True):
+        assert a.shape == e.shape
+        np.testing.assert_allclose(a, e, rtol=1.0e-10, atol=1.0e-10)

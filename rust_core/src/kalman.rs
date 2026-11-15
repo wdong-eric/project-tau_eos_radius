@@ -258,7 +258,7 @@ impl<T: RealField, const STATE_DIM: usize> KalmanFilter<T, STATE_DIM> {
     }
 }
 
-/// Validate the sequence layout shared by ordinary and prepared whitening.
+/// Validate epoch/transition counts and the common design-column count.
 pub(crate) fn validate_whitening_inputs<T: Scalar, const STATE_DIM: usize>(
     epochs: &[EpochObservation<T, STATE_DIM>],
     transitions: &[StateTransition<T, STATE_DIM>],

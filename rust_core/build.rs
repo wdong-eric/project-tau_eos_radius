@@ -1,4 +1,5 @@
 //! Compiles the XLA FFI adapter when the `ffi` feature is enabled.
+#[cfg(feature = "ffi")]
 use std::path::PathBuf;
 
 fn main() {

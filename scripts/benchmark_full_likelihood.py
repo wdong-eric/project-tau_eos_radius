@@ -18,11 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import benchmark_kf_runtime as canonical
-import benchmark_rust_jax as whitening
 import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro
+import whitening_benchmark as whitening
 from numpyro.infer import NUTS
 from numpyro.infer.initialization import init_to_value
 from numpyro.infer.util import initialize_model
@@ -263,7 +263,9 @@ def run_case(case, *, repeat, warmup, draws, max_depth, seed):
         ):
             np.testing.assert_array_equal(actual_initial, reference_initial)
         actual = targets[backend]["potential_and_grad"](initial_points["jax"])
-        for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        for a, b in zip(
+            jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+        ):
             np.testing.assert_allclose(a, b, rtol=2e-6, atol=2e-7, equal_nan=False)
     samples = {
         f"{backend}_{target}": [] for backend in targets for target in targets[backend]
@@ -418,7 +420,10 @@ def main():
             )
             report["results"].append(result)
             print(
-                {name: round(t["median_ms"], 3) for name, t in result["timings"].items()},
+                {
+                    name: round(t["median_ms"], 3)
+                    for name, t in result["timings"].items()
+                },
                 flush=True,
             )
             jax.clear_caches()
