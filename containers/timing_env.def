@@ -46,6 +46,31 @@ From: mambaorg/micromamba:1.4.6-jammy
 
     "${CONDA_PREFIX}/bin/uv" cache clean
 
+        # Pin the Parkes clock used by the published PPTA DR3 analysis.
+        # At https://data.csiro.au/collection/csiro:59374
+    "${CONDA_PREFIX}/bin/python" - <<'PY'
+import hashlib
+import os
+from pathlib import Path
+from urllib.request import urlopen
+
+source = "https://data.csiro.au/dap/ws/v2/collections/59374/data/65351980"
+expected = "c8131f51e17eef409450459d7097f9eceec2efd3dccd1394cc7214460ef342fa"
+
+with urlopen(source, timeout=60) as response:
+    data = response.read()
+
+if hashlib.sha256(data).hexdigest() != expected:
+    raise RuntimeError("PPTA DR3 clock checksum mismatch")
+
+destination = Path(os.environ["TEMPO2"]) / "clock/pks2gps.clk"
+destination.write_bytes(data)
+print("Installed verified PPTA DR3 clock:", destination)
+PY
+
+    sha256sum "$TEMPO2"/clock/*.clk \
+        > /opt/tau_eos_radius/clock-files.sha256
+
     "${CONDA_PREFIX}/bin/python" - <<'PY'
 import discovery, jax, pint, libstempo, enterprise.pulsar, sksparse.cholmod
 import numpy as np

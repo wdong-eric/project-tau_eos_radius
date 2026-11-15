@@ -5,6 +5,9 @@ IMAGE="${1:?Usage: bash containers/check_image.sh IMAGE.sif}"
 
 apptainer run --cleanenv "$IMAGE"
 
+apptainer exec --cleanenv "$IMAGE" \
+    sha256sum --check --quiet /opt/tau_eos_radius/clock-files.sha256
+
 apptainer exec --cleanenv "$IMAGE" python - <<'PY'
 import os
 import platform
