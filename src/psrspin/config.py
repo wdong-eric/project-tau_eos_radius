@@ -199,11 +199,48 @@ TimingPriorConfig = Annotated[
 ]
 
 
+class SelectedFourierGPConfig(_StrictModel):
+    """One power-law GP shared by rows with any of the exact flag values.
+
+    The frequency grid spans the full data set, including unselected rows.
+    The selected responses are achromatic; amplitudes and slopes use the
+    ordinary Discovery ``<pulsar>_<name>_log10_A`` and ``_gamma`` parameters.
+    """
+
+    name: StrictStr
+    flag: StrictStr
+    values: tuple[StrictStr, ...] = Field(min_length=1)
+    n_fourier_modes: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_identifiers(self):
+        if any(not value.strip() for value in (self.name, self.flag, *self.values)):
+            raise ValueError(
+                "selected Fourier GP names, flags and values must be nonblank"
+            )
+        if len(set(self.values)) != len(self.values):
+            raise ValueError("selected Fourier GP values must be distinct")
+        if self.name in {"dmGP", "chromaticGP", "achromaticRobustnessGP"}:
+            raise ValueError(
+                "selected Fourier GP name collides with a built-in component"
+            )
+        return self
+
+
 class LinearComponentsConfig(_StrictModel):
     n_dm_fourier_modes: StrictInt = Field(ge=0)
     n_chromatic_fourier_modes: StrictInt = Field(ge=0)
     n_achromatic_robustness_fourier_modes: StrictInt = Field(ge=0)
     timing: TimingPriorConfig = Field(default_factory=FlatTimingConfig)
+    selected_fourier_gps: tuple[SelectedFourierGPConfig, ...] = ()
+
+    @field_validator("selected_fourier_gps")
+    @classmethod
+    def validate_selected_names(cls, value):
+        names = [component.name for component in value]
+        if len(set(names)) != len(names):
+            raise ValueError("selected Fourier GP names must be distinct")
+        return value
 
 
 class EcorrValueSelectionConfig(_StrictModel):
@@ -555,6 +592,7 @@ __all__ = [
     "PhysicalConfig",
     "RunConfig",
     "SamplingBoundsConfig",
+    "SelectedFourierGPConfig",
     "TimingPriorConfig",
     "TorqueNoiseConfig",
     "TwoComponentPhysicalConfig",

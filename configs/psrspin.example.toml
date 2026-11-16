@@ -95,6 +95,16 @@ n_dm_fourier_modes = 30
 n_chromatic_fourier_modes = 0
 n_achromatic_robustness_fourier_modes = 0
 
+# Optional group/band power-law GPs. Enable these entries together with their
+# parameter tables below; replace selectors with exact flags in your data.
+# Values within one entry share one GP; overlapping entries add independent
+# covariances. Each grid uses the full data span T, with frequencies k/T.
+# Counts below illustrate the syntax; choose them for the required timescales.
+# selected_fourier_gps = [
+#     { name = "systemGP", flag = "group", values = ["SYSTEM_A"], n_fourier_modes = 10 },
+#     { name = "lowBandGP", flag = "B", values = ["40CM", "uwl_40CM"], n_fourier_modes = 20 },
+# ]
+
 # Flat timing marginalization needs no labels, units, or covariance.
 # Omitting this table selects the same default.
 [linear_components.timing]
@@ -195,8 +205,32 @@ kind = "uniform"
 low = -20.0
 high = -10.0
 
-# NUTS draw counts and checkpoint_every are per chain. chain_method controls
-# how NumPyro executes chains; it does not change the scientific model.
+# Enable only for the corresponding selected_fourier_gps entries above.
+# Names are <pulsar>_<component name>_log10_A and _gamma. These illustrative
+# priors sample amplitudes and slopes jointly; adapt their support to your data.
+# [parameters."J1234+5678_systemGP_log10_A"]
+# kind = "uniform"
+# low = -20.0
+# high = -11.0
+#
+# [parameters."J1234+5678_systemGP_gamma"]
+# kind = "uniform"
+# low = 0.0
+# high = 7.0
+#
+# [parameters."J1234+5678_lowBandGP_log10_A"]
+# kind = "uniform"
+# low = -20.0
+# high = -11.0
+#
+# [parameters."J1234+5678_lowBandGP_gamma"]
+# kind = "uniform"
+# low = 0.0
+# high = 7.0
+
+# NUTS counts are per chain. checkpoint_every applies to both warmup
+# transitions and posterior draws. chain_method controls how NumPyro executes
+# chains; it does not change the scientific model.
 [sampler]
 backend = "nuts"
 seed = 0

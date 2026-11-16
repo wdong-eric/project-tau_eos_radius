@@ -26,21 +26,26 @@ Use a declarative NumPyro `model_fn`:
 ## Checkpoints
 
 Configured NUTS runs atomically update `nuts_checkpoint.pkl` in the run
-directory after every `checkpoint_every` posterior draws per chain. Rerunning
-an interrupted run with the same configuration and output directory resumes
-from the latest completed chunk.
+directory after each chunk of up to `checkpoint_every` warmup transitions or
+posterior draws per chain. Rerunning an interrupted run with the same model,
+data, configuration, and output directory resumes from the latest completed
+chunk in either phase.
 
-Warmup is not checkpointed. An interruption during warmup restarts warmup,
-while an interruption during posterior sampling resumes from the preceding
-completed checkpoint. The final checkpoint remains alongside `samples.nc`
-after a successful run.
+Warmup checkpoints retain the full sampler state, including adaptation and
+random-number state. Posterior checkpoints also retain accumulated draws.
+The final checkpoint remains alongside `samples.nc` after a successful run.
 The mass-matrix setting is part of checkpoint identity: changing it requires
 a fresh run. Older checkpoints retain their original diagonal interpretation.
 
 ## Minimal workflow
 1. Build `model_fn` from priors + likelihood.
-2. Call `run_numpyro_model_nuts(model_fn=..., init_values=..., ...)`.
+2. Call `run_numpyro_model_nuts(model_fn=..., ...)`.
 3. Save `InferenceData` (`samples.nc`) and post-process with ArviZ/diagnostics.
+
+Initialization is optional. Use `init_values` for values in the sample sites'
+declared support, or `init_params` for complete unconstrained starting positions
+(with a leading chain axis for multiple chains). Supply at most one; omitting
+both uses NumPyro's default initializer.
 
 ## Installation
 Sampler dependencies (`numpyro`, `arviz`, `xarray`) are listed in
@@ -58,4 +63,4 @@ The opt-in Pathfinder adapter, comparison runner, configs, tests, and findings
 are maintained in [experiments/nuts_initialization](../../../experiments/nuts_initialization/README.md).
 Pathfinder is not part of the installed `psrspin` API and does not change the
 default initializer. The production runner retains `init_params` for explicit
-starting positions and `dense_mass=False` by default.
+unconstrained starting positions and `dense_mass=False` by default.

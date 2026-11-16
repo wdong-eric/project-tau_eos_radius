@@ -19,7 +19,7 @@ from typing import Any, assert_never
 import jax.numpy as jnp
 import numpy as np
 
-from psrspin.config import TimingPriorConfig
+from psrspin.config import SelectedFourierGPConfig, TimingPriorConfig
 from psrspin.statespace._shapes import VectorD
 
 
@@ -60,6 +60,7 @@ class DiscoveryLinearModel:
     _design_matrix: Any = field(repr=False, compare=False)
     improper_flat_design_matrix: np.ndarray = field(repr=False, compare=False)
     improper_flat_component_names: tuple[str, ...]
+    selected_fourier_gps: tuple[SelectedFourierGPConfig, ...] = ()
 
     @property
     def n_design_coeffs(self) -> int:
@@ -68,6 +69,7 @@ class DiscoveryLinearModel:
             self.n_dm_fourier_modes
             + self.n_chromatic_fourier_modes
             + self.n_achromatic_robustness_fourier_modes
+            + sum(component.n_fourier_modes for component in self.selected_fourier_gps)
         ) + len(self.gaussian_design_labels)
 
     @property
@@ -79,9 +81,9 @@ class DiscoveryLinearModel:
     def component_counts(self) -> dict[str, int]:
         """Return configured Fourier-frequency and Gaussian timing-column counts.
 
-        The three Fourier counts are the numbers passed to Discovery's basis
-        factories, not their sine/cosine column counts.  Consequently the total
-        proper latent dimension is twice their sum plus
+        Built-in and selected Fourier counts are the numbers passed to
+        Discovery's basis factories, not their sine/cosine column counts.
+        Consequently the total proper latent dimension is twice their sum plus
         ``n_timing_coefficients``, which counts Gaussian timing columns.
         """
         return {
@@ -91,6 +93,10 @@ class DiscoveryLinearModel:
                 self.n_achromatic_robustness_fourier_modes
             ),
             "n_timing_coefficients": len(self.gaussian_design_labels),
+            **{
+                f"n_selected_{component.name}_fourier_modes": component.n_fourier_modes
+                for component in self.selected_fourier_gps
+            },
         }
 
     def evaluate_design_matrix(self, parameters: Mapping[str, Any]):
@@ -219,6 +225,7 @@ def build_discovery_linear_model(
     n_chromatic_fourier_modes: int,
     n_achromatic_robustness_fourier_modes: int,
     timing: TimingPriorConfig,
+    selected_fourier_gps: tuple[SelectedFourierGPConfig, ...] = (),
 ) -> DiscoveryLinearModel:
     """Build proper Discovery terms and separate improper-flat timing columns.
 
@@ -239,6 +246,10 @@ def build_discovery_linear_model(
 
     Physical phase, spin, and spin-down columns are excluded by preprocessing;
     their responses are owned by the physical model.
+
+    Selected GPs use the full-data Fourier grid with zero responses outside
+    their exact flag masks. Overlapping selections represent independent GPs
+    whose covariances add; values within one selection share one GP.
     """
     from discovery import matrix, signals
 
@@ -270,7 +281,7 @@ def build_discovery_linear_model(
         assert_never(timing)
     n_gaussian_timing_coefficients = len(gaussian_design_labels)
 
-    if all(
+    if not selected_fourier_gps and all(
         count == 0
         for count in (
             n_dm_fourier_modes,
@@ -316,6 +327,32 @@ def build_discovery_linear_model(
                 )
             )
 
+    for component in selected_fourier_gps:
+        if component.flag not in fourier_psr_view.flags:
+            raise ValueError(f"selected Fourier GP flag is absent: {component.flag}")
+        flags = fourier_psr_view.flags[component.flag]
+        missing = [value for value in component.values if not np.any(flags == value)]
+        if missing:
+            raise ValueError(
+                f"selected Fourier GP {component.name} has absent flag values: {missing}"
+            )
+        mask = np.isin(flags, component.values)
+
+        def selected_basis(psr, components, T=None, *, row_mask=mask):
+            # Mask after constructing the full-span grid, not before.
+            frequencies, widths, basis = signals.fourierbasis(psr, components, T)
+            return frequencies, widths, basis * row_mask[:, None]
+
+        gaussian_terms.append(
+            signals.makegp_fourier(
+                fourier_psr_view,
+                signals.powerlaw,
+                component.n_fourier_modes,
+                fourierbasis=selected_basis,
+                name=component.name,
+            )
+        )
+
     if n_gaussian_timing_coefficients:
         fixed_timing_covariance = jnp.asarray(timing_covariance)
 
@@ -349,4 +386,5 @@ def build_discovery_linear_model(
         _design_matrix=compound_gp.F,
         improper_flat_design_matrix=improper_flat_design_matrix,
         improper_flat_component_names=improper_flat_component_names,
+        selected_fourier_gps=selected_fourier_gps,
     )

@@ -538,43 +538,28 @@ For a GPU Viterbi run, add `--nv` to `apptainer exec`.
 
 ### 5.4. uv mini-example for Eric's work using Tempo2
 
-This is a Tempo2-only mini-example for people prefer `pyproject.toml` and `uv.lock` workflow with uv.
-
-- `containers/timing_env.def` installs conda-forge `tempo2`/`libstempo`, then uses `uv.lock` and `pyproject.toml`.
-- `containers/timing_env-gitinstall.def` builds Tempo2 from source, then uses `uv.lock` and `pyproject.toml`.
+The active recipe, [`containers/timing_env.def`](timing_env.def), installs conda-forge `tempo2`/`libstempo`, syncs the project dependencies from `pyproject.toml` and `uv.lock`, and installs the Parkes clock bundled with PPTA DR3.
 
 This differs from the normal conda-style Tempo2 image in one important way: micromamba provides the base Python and compiled timing stack, but uv does the project dependency sync from the lock file. The intended layer order is:
 
 ```text
 minimal micromamba Jammy base
-  -> install Python and pip into /opt/conda
+  -> install Python, pip, Tempo2 and libstempo into /opt/conda
   -> install uv into that same Python
-  -> install Tempo2, either from conda-forge or from source
   -> run uv sync against pyproject.toml and uv.lock
+  -> install the checksum-verified PPTA DR3 Parkes clock
+  -> record installed clock checksums and check the environment
 ```
 
-For the conda-forge Tempo2 version, the project-specific sync looks like:
+The project-specific sync is:
 
 ```bash
-cd /opt/project
+cd /opt/tau_eos_radius
 UV_PROJECT_ENVIRONMENT=/opt/conda \
   /opt/conda/bin/uv sync \
     --frozen \
     --inexact \
-    --no-dev \
-    --no-install-project \
-    --no-managed-python
-```
-
-For the source-built Tempo2 version. The extra flag installs `libstempo`, which is defined in `pyproject.toml`:
-
-```bash
-cd /opt/project
-UV_PROJECT_ENVIRONMENT=/opt/conda \
-  /opt/conda/bin/uv sync \
-    --frozen \
-    --inexact \
-    --extra tempo \
+    --extra cuda \
     --no-dev \
     --no-install-project \
     --no-managed-python
@@ -585,10 +570,89 @@ The flags are doing specific work here:
 - `UV_PROJECT_ENVIRONMENT=/opt/conda` tells uv to sync into the micromamba environment instead of creating a project-local `.venv`.
 - `--frozen` uses the committed `uv.lock` without updating it during the container build.
 - `--inexact` keeps packages that are already present in `/opt/conda` even if uv did not install them from the lock. This matters when conda provides compiled tools such as `tempo2`.
-- `--extra tempo` select optional dependency groups from `pyproject.toml`, e.g.\ `libstempo`.
+- `--extra cuda` installs the Linux CUDA-enabled JAX dependencies declared in `pyproject.toml`; `libstempo` is supplied by conda here.
 - `--no-dev` skips local development dependencies such as test or notebook-kernel tooling.
 - `--no-managed-python` forces uv to use the Python already provided by micromamba.
 - `--no-install-project` installs the dependencies but not the current project package. This is useful in containers because the active source tree is normally bind-mounted from `/fred` at runtime. It is especially important here because `pyproject.toml` has `package = true`; without this flag, uv may try to build/install the project itself from whatever source files were copied into the image.
+
+#### PPTA DR3 Parkes clock
+
+For PPTA DR3 preprocessing, the clock table is part of the timing inputs. The release includes a high-resolution Parkes clock used in its timing analysis; substituting the generic Tempo2 table can change the residuals before noise fitting. The source is [CSIRO PPTA DR3 part 1, version 1](https://data.csiro.au/collection/csiro:59374), with the clock available through [this fixed file endpoint](https://data.csiro.au/dap/ws/v2/collections/59374/data/65351980).
+
+After installing packages, `%post` downloads that `pks2gps.clk` and requires this SHA256:
+
+```text
+c8131f51e17eef409450459d7097f9eceec2efd3dccd1394cc7214460ef342fa
+```
+
+A failed download or mismatched checksum stops the build before replacement. The verified file replaces `/opt/conda/share/tempo2/clock/pks2gps.clk`; the rest of the Tempo2 runtime remains installed. For the J0437 comparison, retain the original PAR's `CLK TT(BIPM2020)` and `EPHEM DE440`. The bundled Parkes table does not imply changing the requested terrestrial time standard.
+
+The recipe then records every installed `clock/*.clk` checksum in `/opt/tau_eos_radius/clock-files.sha256`. The download happens at build time, so jobs use the file already inside the image. This clock choice is specific to the PPTA DR3 timing setup; it is not a recommendation to use this historical table for all Parkes datasets. It configures Tempo2/libstempo; PINT's separate clock-loading path is not changed.
+
+At runtime, `%environment` sets `TEMPO2=/opt/conda/share/tempo2`, matching the build destination. Use `--cleanenv` and keep that runtime visible: do not bind a host clock directory over it or explicitly override `TEMPO2`. Apptainer's [`--cleanenv` rules](https://apptainer.org/docs/user/latest/environment_and_metadata.html) retain image-defined variables, while explicit `--env` or `APPTAINERENV_` settings can still override them.
+
+#### Build and check on OzSTAR
+
+From the project checkout on OzSTAR:
+
+```bash
+module load apptainer
+cd /fred/oz022/wdong/tau_eos_radius
+bash containers/build_container.sh
+```
+
+The helper prints the resulting image path on its last line. Set `IMAGE` to that exact path, then check it:
+
+```bash
+IMAGE="/fred/oz022/wdong/tau_eos_radius/containers/timing_env-<printed-hash>.sif"
+bash containers/check_image.sh "$IMAGE"
+```
+
+Replace `<printed-hash>` before running the command. The helper hashes the recipe, `pyproject.toml`, and `uv.lock`, so changing the clock pin in the recipe selects a new image name. No change to `build_container.sh` is needed. Keep the old image for comparison.
+
+`check_image.sh` verifies the installed clock files against the manifest, then checks the Python imports, Tempo2 runtime directories, extended `longdouble` precision, CHOLMOD solve, and JAX 64-bit setting. A missing manifest or changed clock causes it to fail. Older images without the manifest need rebuilding. This is an environment check; it does not validate timing residuals or posterior recovery.
+
+#### Regenerate the prepared data before rerunning inference
+
+**Rebuilding the image does not repair an existing Feather file.** Feather stores residuals and state times already computed during preprocessing. Re-export from the same PAR/TIM pair using the new image, then use that new Feather for both physical models.
+
+For example, with the J0437 inputs under the checkout's `data/` directory:
+
+```bash
+PROJECT_ROOT="$PWD"
+apptainer exec --cleanenv \
+    --bind "$PROJECT_ROOT:$PROJECT_ROOT" \
+    --pwd "$PROJECT_ROOT" \
+    --env "PYTHONPATH=$PROJECT_ROOT/src" \
+    "$IMAGE" python - <<'PY'
+from pathlib import Path
+from psrspin.observations.enterprise import export_tempo2_feather
+
+inputs = Path("data/parkesDR3/J0437-4715")
+output = Path("prepared/J0437-4715.tempo2.ppta-dr3-clock.feather")
+if output.exists():
+    raise FileExistsError(output)
+
+export_tempo2_feather(
+    inputs / "J0437-4715-active_jumps.par",
+    inputs / "J0437-4715.tim",
+    output,
+)
+print(output.resolve())
+PY
+```
+
+Use the exact PAR/TIM pair from the baseline being compared; adjust those paths and add a bind if the data live outside the checkout. The example writes a new file and refuses to overwrite it. Keep the default `allow_reduced_precision=False` for production preprocessing on OzSTAR.
+
+In copies of the two model configs, point `[input].path` to the same new Feather and choose new output directories. Relative input paths are resolved from each TOML's directory. Submit both with the newly checked image. No model parameter selects the clock for Feather input, and no extra clock correction should be added to the exported residuals.
+
+Keep the source revision, unchanged PAR/TIM inputs, new Feather, image path, and clock manifest with the rerun records. To save the manifest alongside the new prepared data:
+
+```bash
+apptainer exec --cleanenv "$IMAGE" \
+    cat /opt/tau_eos_radius/clock-files.sha256 \
+    > prepared/J0437-4715.tempo2.ppta-dr3-clock.clocks.sha256
+```
 
 ### 5.5. Image versioning
 

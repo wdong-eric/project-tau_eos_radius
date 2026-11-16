@@ -185,7 +185,7 @@ def test_primal_structure_has_one_scan_and_no_n_toa_squared_aval(canonical_case)
 
 
 @pytest.mark.parametrize("block_size", [1, 3])
-def test_preprocessing_reports_enterprise_basis_and_compact_support_bytes(block_size):
+def test_preprocessing_reports_compact_support_bytes(block_size):
     case = benchmark._case(
         "preprocessing",
         varied_axis="block_size",
@@ -198,11 +198,6 @@ def test_preprocessing_reports_enterprise_basis_and_compact_support_bytes(block_
 
     assert report["actual_dimensions"]["n_ecorr_supports"] == n_epochs
     assert report["actual_dimensions"]["ecorr_support_sizes"] == [block_size]
-    assert report["transient_enterprise_ecorr_support_matrix"] == {
-        "shape": [18, n_epochs],
-        "dtype": "float64",
-        "nbytes": 18 * n_epochs * 8,
-    }
     assert report["compact_retained_ecorr_supports"] == {
         "support_row_index_bytes": 18 * 8,
         "selection_index_by_support_bytes": n_epochs * 8,
@@ -238,7 +233,7 @@ def test_controller_runs_fresh_targets_and_writes_versioned_json(
     benchmark._write_new_json(output, report)
     saved = json.loads(output.read_text())
 
-    assert saved["schema_version"] == 5
+    assert saved["schema_version"] == 6
     assert saved["artifact_type"] == "psrspin.canonical_runtime_benchmark"
     assert saved["case_specifications"] == cases
     assert saved["settings"]["worker_compilation_cache_policy"] == (

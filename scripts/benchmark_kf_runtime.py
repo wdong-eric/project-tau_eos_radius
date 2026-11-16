@@ -33,7 +33,7 @@ from psrspin.runtime import assemble_runtime
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_PREFIX = "__PSRSPIN_BENCHMARK_RESULT__="
 ARTIFACT_TYPE = "psrspin.canonical_runtime_benchmark"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 BENCHMARK_TARGETS = ("preprocessing", "likelihood", "value_and_grad")
 
 DEFAULT_N_TOAS = (512, 2048, 8192)
@@ -597,41 +597,16 @@ def _worker_preprocessing(
 ) -> dict[str, Any]:
     spin_pulsar = _synthetic_pulsar(case)
     measurement_config = _runtime_config(case).measurement
-    from enterprise.signals import utils
-
-    original_quantization = utils.create_quantization_matrix
-    transient_support_matrix: dict[str, Any] = {}
-
-    def capture_quantization(*args: Any, **kwargs: Any):
-        result = original_quantization(*args, **kwargs)
-        support_matrix, _ = result
-        transient_support_matrix.update(
-            {
-                "shape": list(support_matrix.shape),
-                "dtype": str(support_matrix.dtype),
-                "nbytes": int(support_matrix.nbytes),
-            }
-        )
-        return result
-
     _wait_for_controller(ready_file, go_file)
-    utils.create_quantization_matrix = capture_quantization
-    try:
-        start = time.perf_counter_ns()
-        measurement = build_discovery_measurement_adapter(
-            spin_pulsar,
-            config=measurement_config,
-        )
-        measurement_ms = (time.perf_counter_ns() - start) / 1.0e6
-    finally:
-        utils.create_quantization_matrix = original_quantization
+    start = time.perf_counter_ns()
+    measurement = build_discovery_measurement_adapter(
+        spin_pulsar,
+        config=measurement_config,
+    )
+    measurement_ms = (time.perf_counter_ns() - start) / 1.0e6
     gc.collect()
 
     expected_blocks = case["n_toas"] // case["block_size"]
-    if transient_support_matrix.get("shape") != [case["n_toas"], expected_blocks]:
-        raise RuntimeError(
-            "captured Enterprise ECORR support matrix has an unexpected shape"
-        )
     support_sizes = {rows.size for rows in measurement.ecorr_support_rows}
     if len(measurement.ecorr_support_rows) != expected_blocks or support_sizes != {
         case["block_size"]
@@ -649,7 +624,6 @@ def _worker_preprocessing(
             "n_design_coeffs": case["n_design_coeffs"],
         },
         "timings_ms": {"build_discovery_measurement_adapter": measurement_ms},
-        "transient_enterprise_ecorr_support_matrix": transient_support_matrix,
         "compact_retained_ecorr_supports": {
             "support_row_index_bytes": support_bytes,
             "selection_index_by_support_bytes": selection_bytes,
@@ -1106,8 +1080,8 @@ def run_benchmark(
         "measurement_contract": {
             "preprocessing": (
                 "parent-polled process RSS while the measurement adapter builds "
-                "EFAC/EQUAD and compacts Enterprise's transient dense ECORR "
-                "quantization matrix for the selected TOAs"
+                "EFAC/EQUAD and compact ECORR row supports directly, using "
+                "Enterprise's strict first-TOA-anchored epoch rule"
             ),
             "inference": (
                 "parent-polled post-assembly process RSS plus executable "

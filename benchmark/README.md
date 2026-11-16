@@ -66,9 +66,14 @@ example. Its native timings also exclude Python/JAX integration costs.
 ## Canonical JAX workload sweep
 
 [`scripts/benchmark_kf_runtime.py`](../scripts/benchmark_kf_runtime.py) measures
-complete JAX likelihood/value-and-gradient evaluations while varying observation
+complete JAX likelihood/value-and-gradient evaluations through the synthetic
+`SpinPulsar -> assemble_runtime -> HybridModel` path, varying observation
 count, block size and design width. It also supports paired state-coordinate
-comparisons. Inspect `--help` for the sweep controls:
+comparisons. It writes one schema-v6 JSON artifact; `--output` is required
+and existing artifacts are not overwritten.
+
+Inspect `--help` for the sweep controls. Run the default seven-case,
+one-factor sweep from the repository root:
 
 ```bash
 .venv/bin/python scripts/benchmark_kf_runtime.py \

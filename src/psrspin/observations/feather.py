@@ -51,9 +51,6 @@ def augment_enterprise_feather(
     additions are rejected; the file is replaced only after a successful write.
     """
     path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Feather file {path} does not exist")
-
     table: pa.Table = feather.read_table(path)
     if state_time_s.ndim != 1 or not np.isfinite(state_time_s).all():
         raise ValueError("state_time_s must be a 1D array of finite values")

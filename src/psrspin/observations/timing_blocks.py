@@ -506,11 +506,6 @@ def build_timing_measurement_block_layout(
         raise ValueError(
             "Nominal-error-weighted block state times must be strictly increasing"
         )
-    permutation = np.concatenate(components)
-    if not np.array_equal(np.sort(permutation), np.arange(n_rows)):
-        raise ValueError(
-            "Timing block row permutation must cover every dataset row once"
-        )
 
     state_spans = np.asarray(
         [np.max(state_time[rows]) - np.min(state_time[rows]) for rows in components]
@@ -527,10 +522,7 @@ def build_timing_measurement_block_layout(
     local_supports: list[list[np.ndarray]] = [[] for _ in components]
     coefficient_indices: list[list[int]] = [[] for _ in components]
     for coefficient, support in enumerate(ecorr_supports):
-        support_blocks = np.unique(row_to_block[support])
-        if support_blocks.size != 1:
-            raise ValueError("An ECORR support spans multiple physical blocks")
-        block = int(support_blocks[0])
+        block = int(row_to_block[support[0]])
         local_supports[block].append(row_to_local[support])
         coefficient_indices[block].append(coefficient)
 

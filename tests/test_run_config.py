@@ -9,6 +9,7 @@ from psrspin.config import (
     MeasurementConfig,
     PartimInputConfig,
     RunConfig,
+    SelectedFourierGPConfig,
     load_run_config,
     resolved_config_toml,
 )
@@ -17,6 +18,48 @@ from psrspin.parameters import (
     LogUniformParameterSpec,
     UniformParameterSpec,
 )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"name": "chromaticGP"},
+        {"flag": " "},
+        {"values": ()},
+        {"values": ("A", "A")},
+        {"values": (1,)},
+        {"n_fourier_modes": 0},
+    ],
+)
+def test_selected_fourier_config_rejects_ambiguous_or_invalid_components(overrides):
+    payload = dict(name="systemGP", flag="group", values=("A",), n_fourier_modes=10)
+    with pytest.raises(ValidationError):
+        SelectedFourierGPConfig.model_validate({**payload, **overrides})
+
+
+def test_selected_fourier_config_round_trip_and_duplicate_names(tmp_path):
+    path = tmp_path / "run.toml"
+    path.write_text(
+        _toml()
+        + """
+[[linear_components.selected_fourier_gps]]
+name = "lowBandGP"
+flag = "B"
+values = ["40CM", "uwl_40CM"]
+n_fourier_modes = 20
+"""
+    )
+    config = load_run_config(path)
+    component = config.linear_components.selected_fourier_gps[0]
+    assert component.values == ("40CM", "uwl_40CM")
+    restored = RunConfig.model_validate(
+        __import__("tomllib").loads(resolved_config_toml(config))
+    )
+    assert restored == config
+    payload = config.model_dump()
+    payload["linear_components"]["selected_fourier_gps"] *= 2
+    with pytest.raises(ValidationError, match="names must be distinct"):
+        RunConfig.model_validate(payload)
 
 
 def _toml(*, parameter='"J1234+5678_A_efac"'):

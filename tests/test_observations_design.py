@@ -11,6 +11,7 @@ from psrspin.config import (
     FlatTimingConfig,
     GaussianTimingConfig,
     MeasurementConfig,
+    SelectedFourierGPConfig,
 )
 from psrspin.observations import SpinPulsar
 from psrspin.observations.design import (
@@ -64,6 +65,87 @@ def _parameters(linear_model):
         )
         for name in linear_model.parameter_names
     }
+
+
+def test_selected_fourier_gps_keep_full_span_and_add_overlapping_covariances():
+    spin_pulsar = _spin_pulsar(retain_timing=False)
+    components = (
+        SelectedFourierGPConfig(
+            name="systemA", flag="be", values=("A",), n_fourier_modes=2
+        ),
+        SelectedFourierGPConfig(
+            name="sharedBand", flag="be", values=("A", "B"), n_fourier_modes=1
+        ),
+    )
+    model = build_discovery_linear_model(
+        spin_pulsar.to_discovery_det_timing_design_view(),
+        spin_pulsar.to_discovery_fourier_view(),
+        n_dm_fourier_modes=0,
+        n_chromatic_fourier_modes=0,
+        n_achromatic_robustness_fourier_modes=0,
+        timing=FlatTimingConfig(),
+        selected_fourier_gps=components,
+    )
+    assert model.n_design_coeffs == 6
+    assert model.component_counts["n_selected_systemA_fourier_modes"] == 2
+    parameters = _parameters(model)
+    matrix = np.asarray(model.evaluate_design_matrix(parameters))
+    times = spin_pulsar.pulsar.toas
+    frequencies = np.arange(1, 3) / np.ptp(times)
+    basis = np.column_stack(
+        [
+            func(2 * np.pi * frequency * times)
+            for frequency in frequencies
+            for func in (np.sin, np.cos)
+        ]
+    )
+    expected = np.column_stack([basis * np.array([1, 1, 0, 0])[:, None], basis[:, :2]])
+    np.testing.assert_allclose(matrix, expected, rtol=1e-14, atol=0)
+    from discovery import signals
+
+    variance_a = np.asarray(
+        signals.powerlaw(np.repeat(frequencies, 2), np.full(4, 1 / 20), -13.5, 4.2)
+    )
+    variance_band = variance_a[:2]
+    expected_covariance = (expected * np.r_[variance_a, variance_band]) @ expected.T
+    actual = (
+        matrix
+        @ np.asarray(model.evaluate_coefficient_covariance(parameters))
+        @ matrix.T
+    )
+    np.testing.assert_allclose(actual, expected_covariance, rtol=1e-13, atol=0)
+    assert actual[0, 2] != 0  # A and B share the band GP, not independent copies.
+
+    def variance_at_first_toa(amplitude):
+        values = {**parameters, "J1234+5678_systemA_log10_A": amplitude}
+        return (
+            model.evaluate_design_matrix(values)
+            @ model.evaluate_coefficient_covariance(values)
+            @ model.evaluate_design_matrix(values).T
+        )[0, 0]
+
+    derivative = jax.jit(jax.grad(variance_at_first_toa))(-13.5)
+    expected_derivative = 2 * np.log(10) * np.sum(expected[0, :4] ** 2 * variance_a)
+    np.testing.assert_allclose(derivative, expected_derivative, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("flag,values", [("missing", ("A",)), ("be", ("A", "missing"))])
+def test_selected_fourier_gp_rejects_absent_selectors(flag, values):
+    spin_pulsar = _spin_pulsar(retain_timing=False)
+    with pytest.raises(ValueError, match="absent"):
+        build_discovery_linear_model(
+            spin_pulsar.to_discovery_det_timing_design_view(),
+            spin_pulsar.to_discovery_fourier_view(),
+            n_dm_fourier_modes=0,
+            n_chromatic_fourier_modes=0,
+            n_achromatic_robustness_fourier_modes=0,
+            timing=FlatTimingConfig(),
+            selected_fourier_gps=(
+                SelectedFourierGPConfig(
+                    name="selected", flag=flag, values=values, n_fourier_modes=2
+                ),
+            ),
+        )
 
 
 def _timing_prior(spin_pulsar, covariance):
@@ -298,7 +380,8 @@ def test_flat_mode_without_retained_timing_columns_is_a_no_op(n_dm_modes):
     n_proper = 2 * n_dm_modes
     assert linear_model.evaluate_design_matrix(parameters).shape == (4, n_proper)
     assert linear_model.evaluate_coefficient_covariance(parameters).shape == (
-        n_proper, n_proper
+        n_proper,
+        n_proper,
     )
     assert linear_model.n_improper_flat_coefficients == 0
     assert linear_model.improper_flat_design_matrix.shape == (4, 0)
