@@ -1,6 +1,6 @@
 """JAX/x64 numerical primitives for Kalman filtering."""
 
-from typing import TypeAlias
+from typing import Literal, TypeAlias, assert_never
 
 import jax
 import jax.numpy as jnp
@@ -9,6 +9,7 @@ from jax import vmap
 from jaxtyping import Float
 
 from .._shapes import (
+    Array,
     # integer types
     IntegerByEpoch,
     IntScalar,
@@ -28,6 +29,7 @@ from .._shapes import (
     # float types
     Scalar,
     ScalarByEpoch,
+    VectorD,
     # vector types
     VectorM,
     VectorMByEpoch,
@@ -90,6 +92,24 @@ def _prepend_initial_transition(
     )
 
 
+def step_unit_noise_measurement(
+    carry: tuple[VectorS, MatrixSxS], inputs: tuple[Scalar, VectorS]
+) -> tuple[tuple[VectorS, MatrixSxS], tuple[Scalar, Scalar, VectorS]]:
+    """Condition on one scalar observation with unit measurement-noise variance."""
+    x, P = carry
+    y, h = inputs
+
+    P_h = P @ h  # P @ h.T
+    innov_var = 1.0 + h @ P_h
+    k_gain = P_h / innov_var
+    innov = y - h @ x
+
+    x_update = x + k_gain * innov
+    i_minus_kh = jnp.eye(P.shape[0], dtype=P.dtype) - k_gain[:, None] @ h[None, :]
+    P_update = i_minus_kh @ P @ i_minus_kh.T + k_gain[:, None] @ k_gain[None, :]
+    return (x_update, P_update), (innov, innov_var, k_gain)
+
+
 def step_epoch(
     x_P: tuple[VectorS, MatrixSxS],
     FBQyHR: tuple[MatrixSxS, VectorS, MatrixSxS, VectorM, MatrixMxS, MatrixMxM],
@@ -114,7 +134,58 @@ def step_epoch(
     return (x, P_update), (innov, chol_S, K, x_pred, P_pred)
 
 
-def step_epoch_whitening(
+def step_epoch_whitening_rowwise(
+    carry: tuple[VectorS, MatrixSxS, MatrixSxD],
+    inputs: tuple[
+        MatrixSxS, VectorS, MatrixSxS, VectorM, MatrixMxS, MatrixMxM, MatrixMxD
+    ],
+) -> tuple[tuple[VectorS, MatrixSxS, MatrixSxD], tuple[VectorM, MatrixMxD, Scalar]]:
+    x, P, Xi_state = carry
+    F, B, Q, y, H, R, design_matrix_epoch = inputs
+    x_pred, P_pred = predict_state(x, F, B), predict_covariance(P, F, Q)
+    Xi_pred = F @ Xi_state
+
+    chol_R: MatrixMxM = jnp.linalg.cholesky(R)
+    combined_meas_rhs = jnp.concatenate((y[:, None], H, design_matrix_epoch), axis=1)
+    r_whitened_combined = jsp.linalg.solve_triangular(
+        chol_R, combined_meas_rhs, lower=True
+    )
+    r_whitened_y, r_whitened_H, r_whitened_design_mat_epoch = jnp.split(
+        r_whitened_combined, [1, 1 + H.shape[1]], axis=1
+    )
+    r_whitened_y = r_whitened_y[:, 0]
+
+    def step_row(
+        row_carry: tuple[VectorS, MatrixSxS, MatrixSxD],
+        row_inputs: tuple[Scalar, VectorS, VectorD],
+    ) -> tuple[
+        tuple[VectorS, MatrixSxS, MatrixSxD],
+        tuple[Float[Array, ""], VectorD, Float[Array, ""]],
+    ]:
+        x_row, P_row, Xi_row = row_carry
+        y_row, h_row, design_row = row_inputs
+
+        (x_update, P_update), (innov, innov_cov, k_gain) = step_unit_noise_measurement(
+            (x_row, P_row), (y_row, h_row)
+        )
+        design_innov = design_row - h_row @ Xi_row
+        Xi_update = Xi_row + k_gain[:, None] @ design_innov[None, :]
+        return (x_update, P_update, Xi_update), (
+            innov / jnp.sqrt(innov_cov),
+            design_innov / jnp.sqrt(innov_cov),
+            jnp.log(innov_cov),
+        )
+
+    final_carry, (z, whitened_design_matrix, log_innov_vars) = jax.lax.scan(
+        step_row,
+        (x_pred, P_pred, Xi_pred),
+        (r_whitened_y, r_whitened_H, r_whitened_design_mat_epoch),
+    )
+    logdet_S = 2.0 * jnp.sum(jnp.log(jnp.diag(chol_R))) + jnp.sum(log_innov_vars)
+    return final_carry, (z, whitened_design_matrix, logdet_S)
+
+
+def step_epoch_whitening_blockwise(
     carry: tuple[VectorS, MatrixSxS, MatrixSxD],
     inputs: tuple[
         MatrixSxS, VectorS, MatrixSxS, VectorM, MatrixMxS, MatrixMxM, MatrixMxD
@@ -218,6 +289,7 @@ class JaxKalmanFilterBasics:
         x0: VectorS,
         P0: MatrixSxS,
         design_matrix: MatrixMxDByEpoch,
+        rowwise_or_blockwise: Literal["rowwise", "blockwise"] = "rowwise",
     ) -> tuple[VectorMByEpoch, MatrixMxDByEpoch, Scalar]:
         """Whiten observations and design-matrix columns with one KF scan."""
         # Auxiliary-state response to the shared latent coefficients, used to
@@ -228,6 +300,15 @@ class JaxKalmanFilterBasics:
         scan_Fs, scan_Bs, scan_Qs = _prepend_initial_transition(Fs, Bs, Qs)
         inputs = (scan_Fs, scan_Bs, scan_Qs, ys, Hs, Rs, design_matrix)
         initial_carry: tuple[VectorS, MatrixSxS, MatrixSxD] = (x0, P0, Xi_state0)
+
+        match rowwise_or_blockwise:
+            case "rowwise":
+                step_epoch_whitening = step_epoch_whitening_rowwise
+            case "blockwise":
+                step_epoch_whitening = step_epoch_whitening_blockwise
+            case _:
+                assert_never(rowwise_or_blockwise)
+
         _, (z, whitened_design_matrix, logdet_S) = jax.lax.scan(
             step_epoch_whitening, initial_carry, inputs
         )

@@ -1,5 +1,7 @@
 """Innovation whitening for the production hybrid likelihood."""
 
+from typing import Literal
+
 import jax.numpy as jnp
 
 from .._shapes import MatrixMxDByEpoch, Scalar, VectorMByEpoch
@@ -8,9 +10,12 @@ from .kalman import PreparedKFInputs
 
 
 def innovation_whiten(
-    kf_inputs: PreparedKFInputs, design_matrix: MatrixMxDByEpoch
+    kf_inputs: PreparedKFInputs,
+    design_matrix: MatrixMxDByEpoch,
+    *,
+    rowwise_or_blockwise: Literal["rowwise", "blockwise"] = "rowwise",
 ) -> tuple[VectorMByEpoch, MatrixMxDByEpoch, Scalar]:
-    """Whiten residuals and design-matrix columns with one Kalman scan.
+    """Whiten residuals and design-matrix columns with an epoch Kalman scan.
 
     Parameters
     ----------
@@ -22,6 +27,13 @@ def innovation_whiten(
         Linear responses of shape ``(n_epochs, max_obs_dim, n_design_coeffs)``
         in the same block and channel order as ``kf_inputs.y``. Padded rows
         must be zero. An empty final axis is allowed.
+    rowwise_or_blockwise : {"rowwise", "blockwise"}, optional
+        JAX epoch update, selected statically when tracing. The default
+        ``"rowwise"`` Cholesky-whitens each measurement covariance ``R_i``
+        and applies scalar unit-noise updates in the existing row order;
+        it requires positive-definite ``R_i``. ``"blockwise"`` forms and
+        Cholesky-factorizes the innovation covariance ``S_i`` for a joint
+        epoch update; it requires positive-definite ``S_i``.
 
     Returns
     -------
@@ -40,6 +52,11 @@ def innovation_whiten(
     -----
     Linear-coefficient marginalization and the Gaussian normalization term
     are applied by the caller. ``logdet`` is not itself a log likelihood.
+
+    Both modes implement the same Gaussian whitening in exact arithmetic.
+    Forming ``S_i = H_i @ P_pred @ H_i.T + R_i`` in blockwise mode can lose
+    small measurement variances to roundoff. Rowwise mode avoids forming
+    that sum by whitening ``R_i`` before the measurement updates.
     """
     design_matrix = jnp.asarray(design_matrix, dtype=jnp.float64)
     if design_matrix.ndim != 3 or design_matrix.shape[:2] != kf_inputs.y.shape:
@@ -58,4 +75,5 @@ def innovation_whiten(
         x0=kf_inputs.x0,
         P0=kf_inputs.P0,
         design_matrix=design_matrix,
+        rowwise_or_blockwise=rowwise_or_blockwise,
     )
