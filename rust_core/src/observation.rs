@@ -1,5 +1,6 @@
+use crate::linalg::LowerTriangularSolver;
 use crate::{MatrixMxD, MatrixMxM, MatrixMxS, VecM};
-use nalgebra::Scalar;
+use nalgebra::{RealField, Scalar};
 
 pub struct EpochObservation<T: Scalar, const STATE_DIM: usize> {
     /// Observations: m_i × 1
@@ -9,6 +10,13 @@ pub struct EpochObservation<T: Scalar, const STATE_DIM: usize> {
     /// Observation noise covariance: m_i × m_i
     pub(crate) r: MatrixMxM<T>,
     /// Design matrix: m_i × design_cols
+    pub(crate) design: MatrixMxD<T>,
+}
+
+pub(crate) struct MeasurementNoiseWhitenedEpoch<T: Scalar, const STATE_DIM: usize> {
+    pub(crate) l_r: MatrixMxM<T>,
+    pub(crate) y: VecM<T>,
+    pub(crate) h: MatrixMxS<T, STATE_DIM>,
     pub(crate) design: MatrixMxD<T>,
 }
 
@@ -43,6 +51,34 @@ impl<T: Scalar, const STATE_DIM: usize> EpochObservation<T, STATE_DIM> {
         }
 
         Ok(Self { y, h, r, design })
+    }
+}
+
+impl<T: RealField, const STATE_DIM: usize> EpochObservation<T, STATE_DIM> {
+    /// Whitens the measurement noise of an epoch.
+    pub(crate) fn to_r_whitened_epoch<Solver: LowerTriangularSolver<T>>(
+        &self,
+    ) -> Result<MeasurementNoiseWhitenedEpoch<T, STATE_DIM>, String> {
+        let l_r = self
+            .r
+            .clone()
+            .cholesky()
+            .ok_or_else(|| "Measurement noise covariance R is not positive definite".to_string())?
+            .l();
+        let whitened_y = l_r
+            .solve_lower_triangular(&self.y)
+            .ok_or_else(|| "L^-1 solve for measurement y failed".to_string())?;
+        let whitened_h = l_r
+            .solve_lower_triangular(&self.h)
+            .ok_or_else(|| "L^-1 solve for measurement H failed".to_string())?;
+        let mut design = self.design.clone();
+        Solver::solve_in_place(&l_r, &mut design)?;
+        Ok(MeasurementNoiseWhitenedEpoch {
+            l_r,
+            y: whitened_y,
+            h: whitened_h,
+            design,
+        })
     }
 }
 

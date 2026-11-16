@@ -3,6 +3,225 @@ use crate::linalg::{BlasSolver, NalgebraSolver};
 use nalgebra::Const;
 
 #[test]
+fn test_to_r_whitened_epoch_recovers_known_whitened_inputs() {
+    fn check<const STATE_DIM: usize>() {
+        for m in [1, 3] {
+            for columns in [0, 4] {
+                for scale in [1.0_f64, 1e-12] {
+                    let expected_l = MatrixMxM::from_fn(m, m, |i, j| {
+                        scale.sqrt()
+                            * if i == j {
+                                1.0 + 0.4 * i as f64
+                            } else if i > j {
+                                0.17 * (i + j + 1) as f64
+                            } else {
+                                0.0
+                            }
+                    });
+                    let expected_y = VecM::from_fn(m, |i, _| 0.3 * (i + 1) as f64);
+                    let expected_h = MatrixMxS::<f64, STATE_DIM>::from_fn_generic(
+                        Dyn(m),
+                        Const::<STATE_DIM>,
+                        |i, j| 0.2 * ((i + 2 * j + 1) as f64).cos(),
+                    );
+                    let expected_design =
+                        MatrixMxD::from_fn(m, columns, |i, j| 0.4 * ((2 * i + j + 1) as f64).sin());
+                    // A positive-diagonal lower factor uniquely defines this correlated R.
+                    let epoch = EpochObservation::new(
+                        &expected_l * &expected_y,
+                        &expected_l * &expected_h,
+                        &expected_l * expected_l.transpose(),
+                        &expected_l * &expected_design,
+                    )
+                    .unwrap();
+                    for (solver, actual) in [
+                        (
+                            "nalgebra",
+                            epoch.to_r_whitened_epoch::<NalgebraSolver>().unwrap(),
+                        ),
+                        ("blas", epoch.to_r_whitened_epoch::<BlasSolver>().unwrap()),
+                    ] {
+                        let context = format!(
+                            "solver={solver} states={STATE_DIM} m={m} columns={columns} scale={scale}"
+                        );
+                        assert!(
+                            (&actual.l_r - &expected_l).norm() <= 1e-12 * expected_l.norm(),
+                            "L: {context}"
+                        );
+                        assert!(
+                            (&actual.l_r * actual.l_r.transpose() - &epoch.r).norm()
+                                <= 1e-12 * epoch.r.norm(),
+                            "R: {context}"
+                        );
+                        assert!(
+                            (&actual.y - &expected_y).norm() <= 1e-12 * expected_y.norm(),
+                            "y: {context}"
+                        );
+                        assert!(
+                            (&actual.h - &expected_h).norm() <= 1e-12 * expected_h.norm(),
+                            "H: {context}"
+                        );
+                        assert_eq!(actual.design.shape(), (m, columns));
+                        assert!(
+                            (&actual.design - &expected_design).norm()
+                                <= 1e-12 * expected_design.norm(),
+                            "design: {context}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    check::<2>();
+    check::<3>();
+}
+
+#[test]
+fn test_to_r_whitened_epoch_preserves_dual_number_directions() {
+    use num_dual::Dual64;
+
+    fn check<const STATE_DIM: usize>() {
+        for columns in [0, 3] {
+            for scale in [1.0_f64, 1e-12] {
+                let root_scale = scale.sqrt();
+                let expected_l = MatrixMxM::from_fn(3, 3, |i, j| {
+                    if i >= j {
+                        Dual64::new(
+                            root_scale * if i == j { 1.0 + 0.4 * i as f64 } else { 0.2 },
+                            root_scale * 0.07 * (i + j + 1) as f64,
+                        )
+                    } else {
+                        Dual64::from_re(0.0)
+                    }
+                });
+                let expected_y = VecM::from_fn(3, |i, _| {
+                    Dual64::new(0.3 * (i + 1) as f64, -0.1 * (i + 2) as f64)
+                });
+                let expected_h = MatrixMxS::<Dual64, STATE_DIM>::from_fn_generic(
+                    Dyn(3),
+                    Const::<STATE_DIM>,
+                    |i, j| Dual64::new(0.2 * (i + j + 1) as f64, 0.05 * (i + 2 * j + 1) as f64),
+                );
+                let expected_design = MatrixMxD::from_fn(3, columns, |i, j| {
+                    Dual64::new(0.4 * (i + j + 1) as f64, -0.08 * (2 * i + j + 1) as f64)
+                });
+                // For R(t)=L(t)L(t)^T and B(t)=L(t)X(t), the output and its derivative are X(t).
+                let epoch = EpochObservation::new(
+                    &expected_l * &expected_y,
+                    &expected_l * &expected_h,
+                    &expected_l * expected_l.transpose(),
+                    &expected_l * &expected_design,
+                )
+                .unwrap();
+                for (solver, actual) in [
+                    (
+                        "nalgebra",
+                        epoch.to_r_whitened_epoch::<NalgebraSolver>().unwrap(),
+                    ),
+                    ("blas", epoch.to_r_whitened_epoch::<BlasSolver>().unwrap()),
+                ] {
+                    assert_eq!(actual.design.shape(), (3, columns));
+                    for (field, actual_values, expected_values, magnitude) in [
+                        (
+                            "L",
+                            actual.l_r.as_slice(),
+                            expected_l.as_slice(),
+                            root_scale,
+                        ),
+                        ("y", actual.y.as_slice(), expected_y.as_slice(), 1.0),
+                        ("H", actual.h.as_slice(), expected_h.as_slice(), 1.0),
+                        (
+                            "design",
+                            actual.design.as_slice(),
+                            expected_design.as_slice(),
+                            1.0,
+                        ),
+                    ] {
+                        for (index, (actual, expected)) in
+                            actual_values.iter().zip(expected_values).enumerate()
+                        {
+                            assert!(
+                                (actual.re - expected.re).abs()
+                                    <= 2e-12 * (magnitude + expected.re.abs()),
+                                "primal: solver={solver} states={STATE_DIM} columns={columns} scale={scale} field={field} index={index}"
+                            );
+                            assert!(
+                                (actual.eps - expected.eps).abs()
+                                    <= 2e-12 * (magnitude + expected.eps.abs()),
+                                "derivative: solver={solver} states={STATE_DIM} columns={columns} scale={scale} field={field} index={index}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check::<2>();
+    check::<3>();
+}
+
+#[test]
+fn test_to_r_whitened_epoch_rejects_indefinite_measurement_noise() {
+    let epoch = EpochObservation::<f64, 2>::new(
+        VecM::zeros(2),
+        MatrixMxS::zeros(2),
+        MatrixMxM::from_row_slice(2, 2, &[1.0, 2.0, 2.0, 1.0]),
+        MatrixMxD::zeros(2, 0),
+    )
+    .unwrap();
+    for result in [
+        epoch.to_r_whitened_epoch::<NalgebraSolver>(),
+        epoch.to_r_whitened_epoch::<BlasSolver>(),
+    ] {
+        let error = result.err().expect("indefinite R must fail prewhitening");
+        assert!(error.contains("Measurement noise covariance R"));
+    }
+}
+
+#[test]
+fn test_epoch_whitening_rowwise_preserves_small_measurement_variances() {
+    let p = 1e10;
+    let r = 1e-12;
+    let epoch = EpochObservation::<f64, 1>::new(
+        VecM::from_vec(vec![1e-6, -2e-6]),
+        MatrixMxS::from_vec(vec![1.0, 1.0]),
+        MatrixMxM::identity(2, 2) * r,
+        MatrixMxD::from_row_slice(2, 2, &[1.0, 0.0, 1.0, 1.0]),
+    )
+    .unwrap();
+    let mut filter = KalmanFilter::new(VecS::<f64, 1>::zeros(), MatrixSxS::<f64, 1>::new(p));
+    let (_, z, design, logdet, _) = filter
+        .step_epoch_whitening_rowwise::<BlasSolver, false>(
+            &MatrixSxD::zeros(2),
+            &epoch,
+            &MatrixSxS::identity(),
+            &VecS::zeros(),
+            &MatrixSxS::zeros(),
+        )
+        .unwrap();
+    // Stable analytic Cholesky: avoid subtracting two nearly equal O(p) terms.
+    let l00 = (p + r).sqrt();
+    let l10 = p / l00;
+    let l11 = (r + p * r / (p + r)).sqrt();
+    let l = MatrixMxM::from_row_slice(2, 2, &[l00, 0.0, l10, l11]);
+    let expected_z = l.solve_lower_triangular(&epoch.y).unwrap();
+    let expected_design = l.solve_lower_triangular(&epoch.design).unwrap();
+    for (actual, expected) in z
+        .iter()
+        .zip(expected_z.iter())
+        .chain(design.iter().zip(expected_design.iter()))
+    {
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected.abs(),
+            "actual={actual} expected={expected}"
+        );
+    }
+    assert!((logdet - 2.0 * (l00.ln() + l11.ln())).abs() < 1e-9);
+    let expected_p = 1.0 / (1.0 / p + 2.0 / r);
+    assert!((filter.moments.p[(0, 0)] / expected_p - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn test_whitening_outputs_vjp_scalar_combined_seeds() {
     let l = MatrixMxM::<f64>::from_vec(1, 1, vec![4.0]);
     let z = VecM::<f64>::from_vec(vec![1.0]);
@@ -295,6 +514,140 @@ fn test_update_covariance_vjp_matches_forward_and_finite_differences() {
 }
 
 #[test]
+fn test_step_unit_noise_measurement() {
+    let mut filter = KalmanFilter::new(
+        VecS::<f64, 2>::new(1.0, -1.0),
+        MatrixSxS::<f64, 2>::new(2.0, 1.0, 1.0, 2.0),
+    );
+    let h = RowVecS::<f64, 2>::new(1.0, 0.0);
+
+    let (innovation, variance, gain) = filter.step_unit_noise_measurement(&4.0, &h);
+
+    assert!((innovation - 3.0).abs() < 1e-12);
+    assert!((variance - 3.0).abs() < 1e-12);
+    assert!((gain - VecS::<f64, 2>::new(2.0 / 3.0, 1.0 / 3.0)).norm() < 1e-12);
+    assert!((filter.moments.x - VecS::<f64, 2>::new(3.0, 0.0)).norm() < 1e-12);
+    let expected_p = MatrixSxS::<f64, 2>::new(2.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 5.0 / 3.0);
+    assert!((filter.moments.p - expected_p).norm() < 1e-12);
+}
+
+#[test]
+fn test_step_unit_noise_measurement_preserves_small_variance() {
+    let mut filter = KalmanFilter::new(VecS::<f64, 1>::zeros(), MatrixSxS::<f64, 1>::new(1e10));
+    // Prewhitening observations with variance 1e-12 gives h=1e6 and unit noise.
+    let h = RowVecS::<f64, 1>::new(1e6);
+    let (first_innovation, first_variance, _) = filter.step_unit_noise_measurement(&1.0, &h);
+
+    // Scalar posterior precision is 1/p + h^2, avoiding subtraction of large variances.
+    let expected_first_p = 1.0 / (1e-10 + 1e12);
+    assert!((filter.moments.p[(0, 0)] / expected_first_p - 1.0).abs() < 1e-9);
+    assert!((filter.moments.x[0] / 1e-6 - 1.0).abs() < 1e-9);
+    assert!((first_innovation / first_variance.sqrt() / 1e-11 - 1.0).abs() < 1e-9);
+
+    let (second_innovation, second_variance, _) = filter.step_unit_noise_measurement(&-2.0, &h);
+    let expected_second_p = 1.0 / (1e-10 + 2e12);
+    assert!((filter.moments.p[(0, 0)] / expected_second_p - 1.0).abs() < 1e-9);
+    assert!((filter.moments.x[0] / -0.5e-6 - 1.0).abs() < 1e-9);
+    assert!((second_innovation / second_variance.sqrt() + 3.0 / 2.0_f64.sqrt()).abs() < 1e-9);
+}
+
+#[test]
+fn test_step_row_whitening_matches_known_update_and_tape() {
+    let initial_x = VecS::<f64, 2>::new(1.0, -1.0);
+    let initial_p = MatrixSxS::<f64, 2>::new(2.0, 1.0, 1.0, 2.0);
+    let initial_aux =
+        MatrixSxD::<f64, 2>::from_row_slice_generic(Const::<2>, Dyn(2), &[0.5, -1.0, 2.0, 0.25]);
+    let mut filter = KalmanFilter::new(initial_x, initial_p);
+    let mut aux = initial_aux.clone();
+    let (z, design, logdet, tape) = filter.step_row_whitening::<true>(
+        &mut aux,
+        &4.0,
+        &RowVecS::<f64, 2>::new(1.0, 0.0),
+        &RowVecD::from_row_slice(&[2.5, 2.0]),
+    );
+
+    // v=3, s=3, k=[2/3,1/3]^T and auxiliary innovation=[2,3].
+    let expected_gain = VecS::<f64, 2>::new(2.0 / 3.0, 1.0 / 3.0);
+    let expected_aux_innov = RowVecD::from_row_slice(&[2.0, 3.0]);
+    assert!((z - 3.0_f64.sqrt()).abs() < 1e-12);
+    assert!((design - &expected_aux_innov / 3.0_f64.sqrt()).norm() < 1e-12);
+    assert!((logdet - 3.0_f64.ln()).abs() < 1e-12);
+    assert!((filter.moments.x - VecS::<f64, 2>::new(3.0, 0.0)).norm() < 1e-12);
+    let expected_p = MatrixSxS::<f64, 2>::new(2.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 5.0 / 3.0);
+    assert!((filter.moments.p - expected_p).norm() < 1e-12);
+
+    let tape = tape.expect("recorded row must return a tape");
+    assert_eq!(tape.moments_before_row.x, initial_x);
+    assert_eq!(tape.moments_before_row.p, initial_p);
+    assert_eq!(tape.aux_before_row, initial_aux);
+    assert_eq!(tape.innovation, 3.0);
+    assert_eq!(tape.innovation_var, 3.0);
+    assert!((tape.k_gain - expected_gain).norm() < 1e-12);
+    assert_eq!(tape.aux_innov, expected_aux_innov);
+
+    // The existing design response must survive the gain correction.
+    let expected_aux = MatrixSxD::<f64, 2>::from_row_slice_generic(
+        Const::<2>,
+        Dyn(2),
+        &[11.0 / 6.0, 1.0, 8.0 / 3.0, 5.0 / 4.0],
+    );
+    assert!(
+        (&aux - &expected_aux).norm() < 1e-12,
+        "auxiliary update must retain its incoming state: actual={aux:?} expected={expected_aux:?}"
+    );
+}
+
+#[test]
+fn test_step_row_whitening_recording_preserves_outputs_and_state() {
+    fn check<const STATE_DIM: usize>() {
+        for columns in [0, 3] {
+            let initial_x = VecS::<f64, STATE_DIM>::from_fn(|i, _| 0.3 * (i + 1) as f64);
+            let factor =
+                MatrixSxS::<f64, STATE_DIM>::from_fn(|i, j| 0.2 * ((i + 2 * j + 1) as f64).sin());
+            let initial_p = factor * factor.transpose() + MatrixSxS::identity();
+            let mut plain = KalmanFilter::new(initial_x, initial_p);
+            let mut recorded = KalmanFilter::new(initial_x, initial_p);
+            let mut plain_aux = MatrixSxD::<f64, STATE_DIM>::from_fn_generic(
+                Const::<STATE_DIM>,
+                Dyn(columns),
+                |i, j| 0.1 * (i + j + 1) as f64,
+            );
+            let mut recorded_aux = plain_aux.clone();
+
+            for row in 0..2 {
+                let h =
+                    RowVecS::<f64, STATE_DIM>::from_fn(|_, j| 0.4 * ((row + j + 1) as f64).cos());
+                let design = RowVecD::from_fn(columns, |_, j| 0.2 * (row + j + 1) as f64);
+                let y = -0.7 + 0.2 * row as f64;
+                let x_before = recorded.moments.x;
+                let p_before = recorded.moments.p;
+                let aux_before = recorded_aux.clone();
+                let (plain_z, plain_design, plain_logdet, plain_tape) =
+                    plain.step_row_whitening::<false>(&mut plain_aux, &y, &h, &design);
+                let (recorded_z, recorded_design, recorded_logdet, recorded_tape) =
+                    recorded.step_row_whitening::<true>(&mut recorded_aux, &y, &h, &design);
+
+                assert!(plain_tape.is_none());
+                assert_eq!(plain_z, recorded_z);
+                assert_eq!(plain_design, recorded_design);
+                assert_eq!(recorded_design.shape(), (1, columns));
+                assert_eq!(plain_logdet, recorded_logdet);
+                assert_eq!(plain.moments.x, recorded.moments.x);
+                assert_eq!(plain.moments.p, recorded.moments.p);
+                assert_eq!(plain_aux, recorded_aux);
+                assert_eq!(recorded_aux.shape(), (STATE_DIM, columns));
+                let tape = recorded_tape.expect("recorded row must return a tape");
+                assert_eq!(tape.moments_before_row.x, x_before);
+                assert_eq!(tape.moments_before_row.p, p_before);
+                assert_eq!(tape.aux_before_row, aux_before);
+            }
+        }
+    }
+    check::<2>();
+    check::<3>();
+}
+
+#[test]
 fn test_step_epoch_returns_predicted_covariance_and_updates_filter() {
     let mut kf = KalmanFilter::<f64, 1>::new(
         VecS::<f64, 1>::from_vec(vec![1.0]),
@@ -312,7 +665,7 @@ fn test_step_epoch_returns_predicted_covariance_and_updates_filter() {
     .unwrap();
 
     let (innovation, chol_s, gain, p_pred) = kf
-        .step_epoch(&transition, &control, &process_noise, &epoch)
+        .step_epoch_blockwise(&transition, &control, &process_noise, &epoch)
         .unwrap();
 
     // Prediction: 2^2 * 2 + 1 = 9. Conditioning on noise variance 7 gives 9 * 7 / 16.
@@ -349,7 +702,7 @@ fn test_whitening_recording_preserves_outputs() {
         let mut recorded = KalmanFilter::new(initial_x, initial_p);
 
         let (plain_aux, plain_z, plain_design, plain_logdet, plain_tape) = plain
-            .step_epoch_whitening::<BlasSolver, false>(
+            .step_epoch_whitening_rowwise::<BlasSolver, false>(
                 &aux,
                 &epoch,
                 &transition,
@@ -358,7 +711,7 @@ fn test_whitening_recording_preserves_outputs() {
             )
             .unwrap();
         let (recorded_aux, recorded_z, recorded_design, recorded_logdet, recorded_tape) = recorded
-            .step_epoch_whitening::<BlasSolver, true>(
+            .step_epoch_whitening_rowwise::<BlasSolver, true>(
                 &aux,
                 &epoch,
                 &transition,
@@ -379,7 +732,7 @@ fn test_whitening_recording_preserves_outputs() {
 }
 
 #[test]
-fn test_whitening_tape_saves_forward_intermediates() {
+fn test_whitening_rowwise_tape_saves_forward_intermediates() {
     let mut kf = KalmanFilter::<f64, 1>::new(
         VecS::<f64, 1>::from_vec(vec![1.0]),
         MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
@@ -397,7 +750,7 @@ fn test_whitening_tape_saves_forward_intermediates() {
     .unwrap();
 
     let (_, _, _, _, tape) = kf
-        .step_epoch_whitening::<BlasSolver, true>(
+        .step_epoch_whitening_rowwise::<BlasSolver, true>(
             &aux,
             &epoch,
             &transition,
@@ -407,22 +760,24 @@ fn test_whitening_tape_saves_forward_intermediates() {
         .unwrap();
     let tape = tape.expect("recording must return a tape");
 
-    assert!((tape.moments_before.x[0] - 1.0).abs() < 1e-12);
-    assert!((tape.moments_before.p[(0, 0)] - 2.0).abs() < 1e-12);
-    assert!((tape.x_pred[0] - 2.5).abs() < 1e-12);
-    assert!((tape.p_pred[(0, 0)] - 9.0).abs() < 1e-12);
-    assert!((tape.innovation[0] - 4.0).abs() < 1e-12);
-    let expected_aux_innov = MatrixMxD::from_vec(1, 2, vec![4.0, 8.0]);
-    assert!((tape.aux_innov - expected_aux_innov).norm() < 1e-12);
-    assert!((tape.l_chol[(0, 0)] - 4.0).abs() < 1e-12);
-    assert!((tape.k_gain[(0, 0)] - 9.0 / 16.0).abs() < 1e-12);
-    // Nonzero input and a nonidentity transition distinguish before from predicted states.
-    assert!(
-        (&tape.aux_before - &aux).norm() < 1e-12,
-        "saved auxiliary input {:?} differs from original {:?}",
-        tape.aux_before,
-        aux
-    );
+    assert!((tape.moments_before_epoch.x[0] - 1.0).abs() < 1e-12);
+    assert!((tape.moments_before_epoch.p[(0, 0)] - 2.0).abs() < 1e-12);
+    assert_eq!(tape.aux_before_epoch, aux);
+    assert_eq!(tape.rows.len(), 1);
+    let row = &tape.rows[0];
+    let root_r = 7.0_f64.sqrt();
+    assert!((tape.meas_whitened.l_r[(0, 0)] - root_r).abs() < 1e-12);
+    assert!((tape.meas_whitened.y[0] - 6.5 / root_r).abs() < 1e-12);
+    assert!((tape.meas_whitened.h[(0, 0)] - 1.0 / root_r).abs() < 1e-12);
+    assert!((&tape.meas_whitened.design - &epoch.design / root_r).norm() < 1e-12);
+    assert!((row.moments_before_row.x[0] - 2.5).abs() < 1e-12);
+    assert!((row.moments_before_row.p[(0, 0)] - 9.0).abs() < 1e-12);
+    assert!((&row.aux_before_row - &aux * 2.0).norm() < 1e-12);
+    assert!((row.innovation - 4.0 / root_r).abs() < 1e-12);
+    assert!((row.innovation_var - 16.0 / 7.0).abs() < 1e-12);
+    assert!((row.k_gain[0] - 9.0 * root_r / 16.0).abs() < 1e-12);
+    let expected_aux_innov = RowVecD::from_row_slice(&[4.0, 8.0]) / root_r;
+    assert!((&row.aux_innov - expected_aux_innov).norm() < 1e-12);
 }
 
 #[test]
@@ -477,7 +832,7 @@ fn test_whitening() {
     )
     .unwrap();
     let (aux_states, whitened_innovation, whitened_design, logdet_s, _) = kf
-        .step_epoch_whitening::<NalgebraSolver, false>(
+        .step_epoch_whitening_rowwise::<NalgebraSolver, false>(
             &aux_states,
             &epoch_obs,
             &f_transit,
@@ -548,7 +903,7 @@ fn test_run_whitening() {
 
     let epoch_obs = EpochObservation::<f64, N_STATE>::new(y, h, r, design).unwrap();
     let (z, design, logdet_sum, _) = kf
-        .run_whitening::<NalgebraSolver, false>(&[epoch_obs], &[])
+        .run_whitening_rowwise::<NalgebraSolver, false>(&[epoch_obs], &[])
         .unwrap();
     let _expected_z = VecM::<f64>::from_vec(vec![1.0]);
     let _expected_design = MatrixMxD::<f64>::from_vec(1, 2, vec![1.5, 1.0]);
@@ -620,7 +975,7 @@ fn test_run_whitening_matches_dense() {
 
     // Run the whitening and compare to the dense solution.
     let (z_whitened, design_whitened, logdet_sum, _) = kf
-        .run_whitening::<BlasSolver, false>(&epochs, &state_transitions)
+        .run_whitening_rowwise::<BlasSolver, false>(&epochs, &state_transitions)
         .unwrap();
 
     let chol_c = cov_ref.cholesky().unwrap();
@@ -647,7 +1002,7 @@ fn test_run_whitening_matches_dense() {
 }
 
 #[test]
-fn test_run_whitening_recording_preserves_outputs_and_row_alignment() {
+fn test_run_whitening_rowwise_recording_preserves_outputs_and_row_alignment() {
     let initial_x = VecS::<f64, 2>::from_vec(vec![0.7, -0.2]);
     let initial_p = MatrixSxS::<f64, 2>::from_row_slice(&[1.0, 0.2, 0.2, 0.6]);
     let transitions = [
@@ -691,11 +1046,11 @@ fn test_run_whitening_recording_preserves_outputs_and_row_alignment() {
             let transitions = &transitions[..epoch_count - 1];
             let (plain_z, plain_design, plain_logdet, plain_tapes) =
                 KalmanFilter::new(initial_x, initial_p)
-                    .run_whitening::<BlasSolver, false>(epochs, transitions)
+                    .run_whitening_rowwise::<BlasSolver, false>(epochs, transitions)
                     .unwrap();
             let (recorded_z, recorded_design, recorded_logdet, tapes) =
                 KalmanFilter::new(initial_x, initial_p)
-                    .run_whitening::<BlasSolver, true>(epochs, transitions)
+                    .run_whitening_rowwise::<BlasSolver, true>(epochs, transitions)
                     .unwrap();
 
             assert!(plain_tapes.is_none());
@@ -704,22 +1059,38 @@ fn test_run_whitening_recording_preserves_outputs_and_row_alignment() {
             assert!((&plain_z - &recorded_z).norm() < 1e-12);
             assert!((&plain_design - &recorded_design).norm() < 1e-12);
             assert!((plain_logdet - recorded_logdet).abs() < 1e-12);
-            assert_eq!(tapes[0].moments_before.x, initial_x);
-            assert_eq!(tapes[0].moments_before.p, initial_p);
-            assert_eq!(tapes[0].aux_before, MatrixSxD::<f64, 2>::zeros(columns));
+            assert_eq!(tapes[0].moments_before_epoch.x, initial_x);
+            assert_eq!(tapes[0].moments_before_epoch.p, initial_p);
+            assert_eq!(
+                tapes[0].aux_before_epoch,
+                MatrixSxD::<f64, 2>::zeros(columns)
+            );
 
             let mut row_start = 0;
             for (saved, epoch) in tapes.iter().zip(epochs) {
                 let m = epoch.y.len();
-                assert_eq!(saved.innovation.len(), m);
-                assert_eq!(saved.l_chol.shape(), (m, m));
-                assert_eq!(saved.k_gain.shape(), (2, m));
-                assert_eq!(saved.aux_innov.shape(), (m, columns));
-                // Each saved factor must undo whitening on its own concatenated row block.
-                let innovation = &saved.l_chol * recorded_z.rows(row_start, m);
-                let aux_innov = &saved.l_chol * recorded_design.rows(row_start, m);
-                assert!((innovation - &saved.innovation).norm() < 1e-12);
-                assert!((aux_innov - &saved.aux_innov).norm() < 1e-12);
+                assert_eq!(saved.rows.len(), m);
+                assert_eq!(saved.meas_whitened.l_r.shape(), (m, m));
+                assert_eq!(saved.meas_whitened.design.shape(), (m, columns));
+                assert!(
+                    (&saved.meas_whitened.l_r * &saved.meas_whitened.y - &epoch.y).norm() < 1e-12
+                );
+                assert!(
+                    (&saved.meas_whitened.l_r * &saved.meas_whitened.h - &epoch.h).norm() < 1e-12
+                );
+                assert!(
+                    (&saved.meas_whitened.l_r * &saved.meas_whitened.design - &epoch.design).norm()
+                        < 1e-12
+                );
+                for (i, row) in saved.rows.iter().enumerate() {
+                    assert_eq!(row.aux_before_row.shape(), (2, columns));
+                    assert_eq!(row.aux_innov.shape(), (1, columns));
+                    let std = row.innovation_var.sqrt();
+                    assert!((recorded_z[row_start + i] * std - row.innovation).abs() < 1e-12);
+                    assert!(
+                        (recorded_design.row(row_start + i) * std - &row.aux_innov).norm() < 1e-12
+                    );
+                }
                 row_start += m;
             }
             assert_eq!(row_start, recorded_z.len());
@@ -728,7 +1099,7 @@ fn test_run_whitening_recording_preserves_outputs_and_row_alignment() {
 }
 
 #[test]
-fn test_run_whitening_tapes_include_initial_epoch_and_follow_transitions() {
+fn test_run_whitening_rowwise_tapes_include_initial_epoch_and_follow_transitions() {
     let filter = KalmanFilter::new(
         VecS::<f64, 1>::from_vec(vec![1.0]),
         MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
@@ -755,7 +1126,126 @@ fn test_run_whitening_tapes_include_initial_epoch_and_follow_transitions() {
         VecS::<f64, 1>::from_vec(vec![0.5]),
     )];
     let (_, _, _, tapes) = filter
-        .run_whitening::<BlasSolver, true>(&epochs, &transitions)
+        .run_whitening_rowwise::<BlasSolver, true>(&epochs, &transitions)
+        .unwrap();
+    let tapes = tapes.unwrap();
+    assert_eq!(tapes.len(), 2);
+    let first = &tapes[0];
+    let second = &tapes[1];
+
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(second.rows.len(), 2);
+    // The identity transition preserves the first observation's prior.
+    assert!((first.rows[0].moments_before_row.p[(0, 0)] - 2.0).abs() < 1e-12);
+    assert!((first.rows[0].innovation - 2.0_f64.sqrt()).abs() < 1e-12);
+    assert!((first.rows[0].innovation_var - 2.0).abs() < 1e-12);
+    assert!((first.rows[0].k_gain[0] - 1.0 / 2.0_f64.sqrt()).abs() < 1e-12);
+    assert!((second.moments_before_epoch.x[0] - 2.0).abs() < 1e-12);
+    assert!((second.moments_before_epoch.p[(0, 0)] - 1.0).abs() < 1e-12);
+    assert!(
+        (&second.aux_before_epoch - MatrixSxD::<f64, 1>::from_row_slice(&[1.0, -0.5])).norm()
+            < 1e-12
+    );
+    let first_row = &second.rows[0];
+    assert!((first_row.moments_before_row.x[0] - 4.5).abs() < 1e-12);
+    assert!((first_row.moments_before_row.p[(0, 0)] - 5.0).abs() < 1e-12);
+    assert!(
+        (&first_row.aux_before_row - MatrixSxD::<f64, 1>::from_row_slice(&[2.0, -1.0])).norm()
+            < 1e-12
+    );
+    assert!((first_row.innovation - 1.0 / 3.0_f64.sqrt()).abs() < 1e-12);
+    assert!(
+        (&first_row.aux_innov - RowVecD::from_row_slice(&[1.0, 6.0]) / 3.0_f64.sqrt()).norm()
+            < 1e-12
+    );
+    // The next row starts from the previous row's posterior, without another prediction.
+    let second_row = &second.rows[1];
+    assert!((second_row.moments_before_row.x[0] - 41.0 / 8.0).abs() < 1e-12);
+    assert!((second_row.moments_before_row.p[(0, 0)] - 15.0 / 8.0).abs() < 1e-12);
+    assert!(
+        (&second_row.aux_before_row
+            - MatrixSxD::<f64, 1>::from_row_slice(&[21.0 / 8.0, 11.0 / 4.0]))
+        .norm()
+            < 1e-12
+    );
+}
+
+#[test]
+fn test_whitening_blockwise_tape_saves_forward_intermediates() {
+    let mut kf = KalmanFilter::<f64, 1>::new(
+        VecS::<f64, 1>::from_vec(vec![1.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+    );
+    let aux = MatrixSxD::<f64, 1>::from_vec_generic(Const::<1>, Dyn(2), vec![1.0, -2.0]);
+    let transition = MatrixSxS::<f64, 1>::from_vec(vec![2.0]);
+    let control = VecS::<f64, 1>::from_vec(vec![0.5]);
+    let process_noise = MatrixSxS::<f64, 1>::from_vec(vec![1.0]);
+    let epoch = EpochObservation::<f64, 1>::new(
+        VecM::from_vec(vec![6.5]),
+        MatrixMxS::from_vec(vec![1.0]),
+        MatrixMxM::from_vec(1, 1, vec![7.0]),
+        MatrixMxD::from_vec(1, 2, vec![6.0, 4.0]),
+    )
+    .unwrap();
+
+    let (_, _, _, _, tape) = kf
+        .step_epoch_whitening_blockwise::<BlasSolver, true>(
+            &aux,
+            &epoch,
+            &transition,
+            &control,
+            &process_noise,
+        )
+        .unwrap();
+    let tape = tape.expect("recording must return a tape");
+
+    assert!((tape.moments_before.x[0] - 1.0).abs() < 1e-12);
+    assert!((tape.moments_before.p[(0, 0)] - 2.0).abs() < 1e-12);
+    assert!((tape.x_pred[0] - 2.5).abs() < 1e-12);
+    assert!((tape.p_pred[(0, 0)] - 9.0).abs() < 1e-12);
+    assert!((tape.innovation[0] - 4.0).abs() < 1e-12);
+    let expected_aux_innov = MatrixMxD::from_vec(1, 2, vec![4.0, 8.0]);
+    assert!((tape.aux_innov - expected_aux_innov).norm() < 1e-12);
+    assert!((tape.l_chol[(0, 0)] - 4.0).abs() < 1e-12);
+    assert!((tape.k_gain[(0, 0)] - 9.0 / 16.0).abs() < 1e-12);
+    // Nonzero input and a nonidentity transition distinguish before from predicted states.
+    assert!(
+        (&tape.aux_before - &aux).norm() < 1e-12,
+        "saved auxiliary input {:?} differs from original {:?}",
+        tape.aux_before,
+        aux
+    );
+}
+
+#[test]
+fn test_run_whitening_blockwise_tapes_include_initial_epoch_and_follow_transitions() {
+    let filter = KalmanFilter::new(
+        VecS::<f64, 1>::from_vec(vec![1.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+    );
+    let epochs = [
+        EpochObservation::new(
+            VecM::from_vec(vec![3.0]),
+            MatrixMxS::<f64, 1>::from_vec(vec![1.0]),
+            MatrixMxM::from_vec(1, 1, vec![2.0]),
+            MatrixMxD::from_row_slice(1, 2, &[2.0, -1.0]),
+        )
+        .unwrap(),
+        EpochObservation::new(
+            VecM::from_vec(vec![5.5, -3.5]),
+            MatrixMxS::<f64, 1>::from_vec(vec![1.0, -1.0]),
+            MatrixMxM::from_row_slice(2, 2, &[3.0, 0.2, 0.2, 2.0]),
+            MatrixMxD::from_row_slice(2, 2, &[3.0, 5.0, -2.0, 4.0]),
+        )
+        .unwrap(),
+    ];
+    let transitions = [StateTransition::new(
+        MatrixSxS::<f64, 1>::from_vec(vec![2.0]),
+        MatrixSxS::<f64, 1>::from_vec(vec![1.0]),
+        VecS::<f64, 1>::from_vec(vec![0.5]),
+    )];
+    let (_, _, _, tapes) = filter
+        .run_whitening_blockwise::<BlasSolver, true>(&epochs, &transitions)
         .unwrap();
     let tapes = tapes.unwrap();
     assert_eq!(tapes.len(), 2);

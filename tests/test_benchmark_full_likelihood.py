@@ -179,7 +179,9 @@ def test_full_likelihood_cli_and_sampler_accounting(tmp_path, monkeypatch, drive
     assert result["whitening_calls"]["rust_ffi"]["pure_callback"] == 0
     assert not {"common_preparation_s", "rust_preparation_s", "config"} & result.keys()
     for relative in (
+        "src/psrspin/statespace/filtering/_kalman_core.py",
         "src/psrspin/statespace/filtering/rust_whitening.py",
+        "rust_core/src/observation.rs",
         "rust_core/src/native_whitening.rs",
         "rust_core/src/native_whitening/ffi.rs",
         "rust_core/src/ffi/handlers.cc",

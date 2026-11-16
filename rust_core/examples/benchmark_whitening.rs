@@ -118,7 +118,7 @@ fn make_inputs(n_epochs: usize) -> Result<BenchmarkInputs, String> {
 
 fn whiten_kf(inputs: &BenchmarkInputs) -> Result<WhiteningOutput, String> {
     KalmanFilter::new(inputs.x0, inputs.p0)
-        .run_whitening::<BlasSolver, false>(&inputs.epochs, &inputs.transitions)
+        .run_whitening_rowwise::<BlasSolver, false>(&inputs.epochs, &inputs.transitions)
         .map(|(z, design, logdet, _)| (z, design, logdet))
 }
 

@@ -1,5 +1,5 @@
 pub(crate) mod ffi;
-use crate::kalman::{KalmanFilter, StateTransition, run_whitening_f64_vjp};
+use crate::kalman::{KalmanFilter, StateTransition, run_whitening_rowwise_f64_vjp};
 use crate::linalg::BlasSolver;
 use crate::observation::EpochObservation;
 use crate::{MatrixMxD, MatrixMxM, MatrixMxS, MatrixSxS, VecM, VecS};
@@ -235,7 +235,7 @@ impl WhiteningInput<'_> {
     ) -> Result<f64, String> {
         let (filter, transitions, epochs) = self.prepare::<STATE_DIM>()?;
         let (z_compact, g_compact, logdet, _) =
-            filter.run_whitening::<BlasSolver, false>(&epochs, &transitions)?;
+            filter.run_whitening_rowwise::<BlasSolver, false>(&epochs, &transitions)?;
         z_out.fill(0.0);
         g_out.fill(0.0);
         let mut row_start = 0;
@@ -320,19 +320,16 @@ impl WhiteningInput<'_> {
         out: &mut WhiteningCotangents<'_>,
     ) -> Result<(), String> {
         let (filter, transitions, epochs) = self.prepare::<STATE_DIM>()?;
-        let (z_compact, g_compact, _, tapes) =
-            filter.run_whitening::<BlasSolver, true>(&epochs, &transitions)?;
+        let (_, _, _, tapes) =
+            filter.run_whitening_rowwise::<BlasSolver, true>(&epochs, &transitions)?;
         out.y_bar.fill(0.0);
         out.h_bar.fill(0.0);
         out.r_bar.fill(0.0);
         out.design_bar.fill(0.0);
 
-        let initial_state_bar = run_whitening_f64_vjp(
+        let initial_state_bar = run_whitening_rowwise_f64_vjp(
             tapes.expect("recorded whitening must have tapes"),
-            &epochs,
             &transitions,
-            z_compact.as_view(),
-            g_compact.as_view(),
             z_compact_bar,
             g_compact_bar,
             logdet_bar,

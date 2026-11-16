@@ -691,7 +691,7 @@ fn test_native_model_whitening() {
         )
         .unwrap();
         let (z, d, logdet, _) = crate::kalman::KalmanFilter::new(initial.x, initial.p)
-            .run_whitening::<crate::linalg::NalgebraSolver, false>(&shared_epochs, &transitions)
+            .run_whitening_rowwise::<crate::linalg::NalgebraSolver, false>(&shared_epochs, &transitions)
             .unwrap();
 
         let chol_c = cov_ref.cholesky().unwrap();

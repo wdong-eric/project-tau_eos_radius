@@ -8,13 +8,15 @@ pub mod state_space_models {
 pub mod linalg;
 pub(crate) mod native_whitening;
 
-use nalgebra::{Const, DMatrix, DVector, Dyn, OMatrix, SMatrix, SVector};
+use nalgebra::{Const, DMatrix, DVector, Dyn, OMatrix, RowDVector, RowSVector, SMatrix, SVector};
 use nalgebra::{DMatrixView, DVectorView};
 
 pub type VecS<T, const S: usize> = SVector<T, S>;
+pub type RowVecS<T, const S: usize> = RowSVector<T, S>;
 pub type MatrixSxS<T, const S: usize> = SMatrix<T, S, S>;
 pub type MatrixSxM<T, const S: usize> = OMatrix<T, Const<S>, Dyn>;
 pub type VecM<T> = DVector<T>;
+pub type RowVecD<T> = RowDVector<T>;
 /// Type alias for an `nalgebra::OMatrix``, used for matrices with shape `m_i × state_dim`.
 pub type MatrixMxS<T, const S: usize> = OMatrix<T, Dyn, Const<S>>;
 /// Type alias for a `nalgebra::DMatrix`, used for square matrices with shape `m_i × m_i` (e.g., measurement noise covariance).

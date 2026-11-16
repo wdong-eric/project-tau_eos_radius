@@ -52,7 +52,7 @@ fn read_values(input: &mut impl Read, count: usize) -> Vec<f64> {
 
 fn evaluate<Solver: LowerTriangularSolver<f64>>(inputs: &Inputs) -> Output {
     KalmanFilter::new(inputs.x0, inputs.p0)
-        .run_whitening::<Solver, false>(&inputs.epochs, &inputs.transitions)
+        .run_whitening_rowwise::<Solver, false>(&inputs.epochs, &inputs.transitions)
         .map(|(z, design, logdet, _)| (z, design, logdet))
         .unwrap()
 }
