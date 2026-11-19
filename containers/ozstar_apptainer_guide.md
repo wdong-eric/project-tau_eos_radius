@@ -10,7 +10,7 @@ A recommended workflow is:
 Put heavy, stable dependencies inside a `.sif` Apptainer image.
 Keep active scripts and analysis code outside the image in a normal Git checkout.
 Bind the Git checkout and data directories into the container at runtime.
-Rebuild the image only when dependencies or build instructions change.
+Rebuild the image when dependencies, build instructions, or compiled sources included in it change.
 ```
 
 Useful references:
@@ -538,7 +538,7 @@ For a GPU Viterbi run, add `--nv` to `apptainer exec`.
 
 ### 5.4. uv mini-example for Eric's work using Tempo2
 
-The active recipe, [`containers/timing_env.def`](timing_env.def), installs conda-forge `tempo2`/`libstempo`, syncs the project dependencies from `pyproject.toml` and `uv.lock`, and installs the Parkes clock bundled with PPTA DR3.
+The base recipe, [`containers/timing_env.def`](timing_env.def), installs conda-forge `tempo2`/`libstempo`, syncs the project dependencies from `pyproject.toml` and `uv.lock`, and installs the Parkes clock bundled with PPTA DR3. It does not build the optional Rust extension. The separate [`containers/timing_env-rust.def`](timing_env-rust.def) adds that extension; see section 5.6 for its build and run instructions.
 
 This differs from the normal conda-style Tempo2 image in one important way: micromamba provides the base Python and compiled timing stack, but uv does the project dependency sync from the lock file. The intended layer order is:
 
@@ -608,7 +608,7 @@ IMAGE="/fred/oz022/wdong/tau_eos_radius/containers/timing_env-<printed-hash>.sif
 bash containers/check_image.sh "$IMAGE"
 ```
 
-Replace `<printed-hash>` before running the command. The helper hashes the recipe, `pyproject.toml`, and `uv.lock`, so changing the clock pin in the recipe selects a new image name. No change to `build_container.sh` is needed. Keep the old image for comparison.
+Replace `<printed-hash>` before running the command. For this base recipe, the helper hashes the recipe, `pyproject.toml`, and `uv.lock`, so changing the clock pin in the recipe selects a new image name. Keep the old image for comparison.
 
 `check_image.sh` verifies the installed clock files against the manifest, then checks the Python imports, Tempo2 runtime directories, extended `longdouble` precision, CHOLMOD solve, and JAX 64-bit setting. A missing manifest or changed clock causes it to fail. Older images without the manifest need rebuilding. This is an environment check; it does not validate timing residuals or posterior recovery.
 
@@ -679,6 +679,90 @@ Do not print the build date before every command, because that pollutes stdout i
 
 ```bash
 apptainer run "$IMAGE"
+```
+
+### 5.6. Optional Rust callback and FFI image
+
+Use `timing_env.def` for JAX-only work and `timing_env-rust.def` when you need the Rust extension. These are independent recipes: the Rust recipe builds the full environment and does not require an existing base `.sif`. Both images can coexist and serve simultaneous jobs. Each job selects its image with `scripts/submit_ozstar.py --image`; installing the extension does not select a numerical backend automatically.
+
+#### What the Rust recipe adds, and why
+
+The Python/JAX environment, CUDA dependencies and PPTA clock setup are the same as in the base recipe. Changes to that shared environment should be applied to both recipes. The Rust additions are:
+
+1. **Build inputs in `%files`.** Copy `Cargo.toml`, `Cargo.lock`, the Rust package's `pyproject.toml`, `build.rs`, `cbindgen.toml`, and `rust_core/src/`. Copying these explicitly avoids importing a workstation's `target/` directory or macOS binaries. Python application code remains outside the image.
+2. **Linux build dependencies.** Add `curl` to obtain rustup, `pkg-config` to discover system libraries, and `libopenblas-dev` for the crate's Linux `openblas-src` system feature. The existing `build-essential` supplies the C++17 compiler for the XLA FFI adapter.
+3. **Rust and Maturin.** Install the minimal Rust 1.97.1 toolchain, matching the development toolchain used when this recipe was added, and Maturin with the Rust package's `>=1.9.4,<2` constraint. Maturin's resolved version is recorded; it is not pinned by `uv.lock`. Rust build directories live under `/opt/rust-build` so the host's home-directory bind cannot supply the toolchain. `set -euxo pipefail` makes failures in build pipelines stop the build.
+4. **Release wheel after the JAX installation.** Set `PYO3_PYTHON=/opt/conda/bin/python` and build with `--release --locked --features ffi`. This uses the image's Python ABI and installed `jaxlib` headers. `ffi` includes the Python callback bindings too. `--compatibility linux` produces a wheel for this Linux environment, using its system OpenBLAS; it is not a portable manylinux distribution. Install with `--no-deps` so wheel installation does not change the locked Python stack. This follows the [Maturin wheel workflow](https://www.maturin.rs/distribution.html).
+5. **Build evidence and cleanup.** Save copied-source checksums in `/opt/tau_eos_radius/rust-source.sha256`, and compiler, Maturin, extension and JAX versions in `/opt/tau_eos_radius/rust-build.txt`. Keep the copied source for inspection, but remove the temporary Rust toolchain, Cargo cache, compiled target directory and wheel. The installed extension and its runtime libraries remain. The image is intended to run the extension, not rebuild it during jobs.
+6. **Import and registration check.** Import `psrspin_core` and register both whitening and pullback FFI targets during construction. The image identifies itself with `BUILD_RECIPE=containers/timing_env-rust.def`; `check_image.sh` uses this marker to require the extension and repeat registration checks for Rust images. Base images do not acquire a Rust requirement. These checks do not execute a likelihood or validate gradients.
+
+The build helper also hashes all Rust inputs listed above when its recipe is named `timing_env-rust.def`. Changing Rust source, its lockfile or FFI adapter therefore selects a new image instead of reusing a stale binary. Local `target/`, wheels and benchmark results do not affect that hash. The base recipe's hashing remains unchanged. Keep the recipe filename when using this helper, and keep its input list aligned with `%files` if future build inputs are added.
+
+#### Build and inspect
+
+Run from the Linux checkout on OzSTAR, with network access for dependency downloads:
+
+```bash
+module load apptainer
+cd /fred/oz022/wdong/tau_eos_radius
+bash containers/build_container.sh containers/timing_env-rust.def
+
+# Replace <printed-hash> with the path printed by the helper.
+IMAGE="/fred/oz022/wdong/tau_eos_radius/containers/timing_env-rust-<printed-hash>.sif"
+bash containers/check_image.sh "$IMAGE"
+apptainer exec --cleanenv "$IMAGE" cat /opt/tau_eos_radius/rust-build.txt
+```
+
+To build the JAX-only image as well, run `bash containers/build_container.sh` without the recipe argument. The different recipe basenames keep their output names separate. For two Rust revisions, build from separate checkouts and keep both resulting image paths. Avoid editing build inputs during a build.
+
+#### Check numerical agreement on a compute node
+
+Before production use, run the existing small full-likelihood comparison through Slurm. It exercises JAX, Rust callback and Rust FFI, checks likelihood/gradient agreement, and runs short NUTS diagnostics:
+
+```bash
+python3 scripts/submit_ozstar.py \
+    --image "$IMAGE" --time 00:30:00 --cpus-per-task 1 --mem 8G \
+    --parallel-cpu-chains --no-mail \
+    script scripts/benchmark_full_likelihood.py \
+    --cases small --repeat 3 --warmup 8 --draws 4 --max-depth 3 \
+    --output benchmark/results/ozstar-rust-check-NEW.json
+```
+
+Use a new output filename each time. Here `--parallel-cpu-chains` with one requested CPU exposes one JAX CPU device and sets OpenBLAS/OMP/MKL thread counts to one; it does not change the benchmark's chain count. Add `--dry-run` before `script` to inspect the submission without launching it. The small run checks implementation agreement, not posterior convergence, scientific recovery or production performance. Inspect the Slurm exit status and log, and require a completed JSON result before treating it as passed.
+
+#### Run inference
+
+In your run TOML, add or edit the existing backend table:
+
+```toml
+[backend]
+whitening = "rust_ffi"
+```
+
+Use `"rust_callback"` for the callback route or `"jax"` for the JAX route. The current FFI targets are registered only for CPU. For these Rust FFI examples, request no GPU and do not add `--nv`.
+
+Submit your actual config, replacing `configs/my-run.toml` and choosing a new output directory:
+
+```bash
+python3 scripts/submit_ozstar.py \
+    --image "$IMAGE" --time 04:00:00 --cpus-per-task 1 --mem 8G \
+    --parallel-cpu-chains --no-mail \
+    psrspin run configs/my-run.toml --output-directory runs/my-rust-run
+```
+
+The resource values are examples, not sizing estimates. The script already binds the project checkout and sets `PYTHONPATH` to its `src/`; `psrspin_core` is imported from the image's Python installation. Add `--bind` before `psrspin` for config/data directories outside the checkout. For parallel chains, align the config's chain method/count and requested CPU resources as usual. Keep the image path, source revision and resolved run config with the results.
+
+Inside an existing CPU allocation, the equivalent direct command is:
+
+```bash
+PROJECT_ROOT="$PWD"
+apptainer exec --cleanenv \
+    --bind "$PROJECT_ROOT:$PROJECT_ROOT" --pwd "$PROJECT_ROOT" \
+    --env "PYTHONPATH=$PROJECT_ROOT/src" \
+    --env JAX_PLATFORMS=cpu --env OPENBLAS_NUM_THREADS=1 \
+    --env OMP_NUM_THREADS=1 --env MKL_NUM_THREADS=1 \
+    "$IMAGE" python -m psrspin.cli run configs/my-run.toml \
+    --output-directory runs/my-rust-run-direct
 ```
 
 ---

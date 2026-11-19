@@ -12,12 +12,22 @@ echo "Image directory: $IMAGE_DIR"
 
 mkdir -p "$IMAGE_DIR"
 
-LOCKHASH=$(sha256sum \
+LOCKHASH=$({
+    sha256sum \
     "$PROJECT_ROOT/pyproject.toml" \
     "$PROJECT_ROOT/uv.lock" \
-    "$DEF_FILE" \
-    | sha256sum \
-    | cut -c1-12)
+    "$DEF_FILE" || exit
+    # Match the Rust recipe's %files inputs; never hash target/ or local wheels.
+    if [ "$(basename "$DEF_FILE")" = "timing_env-rust.def" ]; then
+        find "$PROJECT_ROOT/rust_core/Cargo.toml" \
+            "$PROJECT_ROOT/rust_core/Cargo.lock" \
+            "$PROJECT_ROOT/rust_core/pyproject.toml" \
+            "$PROJECT_ROOT/rust_core/build.rs" \
+            "$PROJECT_ROOT/rust_core/cbindgen.toml" \
+            "$PROJECT_ROOT/rust_core/src" \
+            -type f -print0 | sort -z | xargs -0 sha256sum
+    fi
+} | sha256sum | cut -c1-12)
 
 IMAGE_NAME=$(basename "$DEF_FILE" .def)-${LOCKHASH}.sif
 IMAGE_PATH="$IMAGE_DIR/$IMAGE_NAME"

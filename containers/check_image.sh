@@ -38,6 +38,15 @@ factor = cholesky(csc_matrix([[2.0, 0.0], [0.0, 3.0]]))
 np.testing.assert_allclose(factor(np.ones(2)), [0.5, 1.0 / 3.0])
 
 assert jax.config.x64_enabled
+if os.environ.get("BUILD_RECIPE") == "containers/timing_env-rust.def":
+    import psrspin_core
+
+    print("Rust extension:", psrspin_core.__file__)
+    registrations = psrspin_core.ffi_registrations()
+    assert set(registrations) == {"psrspin_whiten", "psrspin_whiten_pullback"}
+    for name, capsule in registrations.items():
+        jax.ffi.register_ffi_target(name, capsule, platform="cpu")
+    print("Rust FFI targets registered")
 print("JAX:", jax.devices())
 print("Environment checks passed")
 PY

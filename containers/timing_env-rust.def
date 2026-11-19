@@ -1,0 +1,144 @@
+Bootstrap: docker
+From: mambaorg/micromamba:1.4.6-jammy
+
+%files
+    pyproject.toml /opt/tau_eos_radius/pyproject.toml
+    uv.lock /opt/tau_eos_radius/uv.lock
+    rust_core/Cargo.toml /opt/tau_eos_radius/rust_core/Cargo.toml
+    rust_core/Cargo.lock /opt/tau_eos_radius/rust_core/Cargo.lock
+    rust_core/pyproject.toml /opt/tau_eos_radius/rust_core/pyproject.toml
+    rust_core/build.rs /opt/tau_eos_radius/rust_core/build.rs
+    rust_core/cbindgen.toml /opt/tau_eos_radius/rust_core/cbindgen.toml
+    rust_core/src /opt/tau_eos_radius/rust_core/src
+
+%post -c /bin/bash
+    set -euxo pipefail
+
+    export CONDA_PREFIX=/opt/conda
+    export TEMPO2_PREFIX="${CONDA_PREFIX}"
+    export TEMPO2="${TEMPO2_PREFIX}/share/tempo2"
+
+    apt-get update
+    # build-essential supplies compiler for Python extensions;
+    # libsuitesparse-dev supplies CHOLMOD headers and libraries for scikit-sparse
+    apt-get install -y \
+        git \
+        ca-certificates \
+        build-essential \
+        libsuitesparse-dev \
+        curl \
+        pkg-config \
+        libopenblas-dev
+
+    micromamba install -qy -n base -c conda-forge \
+        python=3.11 \
+        pip \
+        tempo2 \
+        libstempo
+
+    micromamba clean -a -y
+
+    # uv layer, built on top of the mamba Python.
+    "${CONDA_PREFIX}/bin/python" -m pip install --no-cache-dir uv
+
+    cd /opt/tau_eos_radius
+
+    # uv layer: sync project dependencies into the mamba Python.
+    UV_PROJECT_ENVIRONMENT="${CONDA_PREFIX}" \
+      "${CONDA_PREFIX}/bin/uv" sync \
+        --frozen \
+        --inexact \
+        --extra cuda \
+        --no-dev \
+        --no-install-project \
+        --no-managed-python
+
+    "${CONDA_PREFIX}/bin/uv" cache clean
+
+    # Build against the same Python and JAX headers used by jobs.
+    export CARGO_HOME=/opt/rust-build/cargo
+    export RUSTUP_HOME=/opt/rust-build/rustup
+    export PATH="${CARGO_HOME}/bin:${CONDA_PREFIX}/bin:$PATH"
+    export PYO3_PYTHON="${CONDA_PREFIX}/bin/python"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.97.1 --no-modify-path
+    "${CONDA_PREFIX}/bin/python" -m pip install --no-cache-dir 'maturin>=1.9.4,<2'
+
+    cd /opt/tau_eos_radius/rust_core
+    find Cargo.toml Cargo.lock pyproject.toml build.rs cbindgen.toml src \
+        -type f -print0 | sort -z | xargs -0 sha256sum \
+        > /opt/tau_eos_radius/rust-source.sha256
+    # This wheel stays in this image, whose OpenBLAS supplies its shared library.
+    maturin build --release --locked --features ffi --compatibility linux \
+        --interpreter "$PYO3_PYTHON" --out /opt/rust-build/wheels
+    "${CONDA_PREFIX}/bin/python" -m pip install --no-cache-dir --no-deps \
+        /opt/rust-build/wheels/*.whl
+    {
+        rustc --version
+        cargo --version
+        maturin --version
+        "${CONDA_PREFIX}/bin/python" -m pip show psrspin-core jax jaxlib
+    } > /opt/tau_eos_radius/rust-build.txt
+    cd /opt/tau_eos_radius
+    rm -rf /opt/rust-build /opt/tau_eos_radius/rust_core/target /tmp/rustup-init.sh
+
+        # Pin the Parkes clock used by the published PPTA DR3 analysis.
+        # At https://data.csiro.au/collection/csiro:59374
+    "${CONDA_PREFIX}/bin/python" - <<'PY'
+import hashlib
+import os
+from pathlib import Path
+from urllib.request import urlopen
+
+source = "https://data.csiro.au/dap/ws/v2/collections/59374/data/65351980"
+expected = "c8131f51e17eef409450459d7097f9eceec2efd3dccd1394cc7214460ef342fa"
+
+with urlopen(source, timeout=60) as response:
+    data = response.read()
+
+if hashlib.sha256(data).hexdigest() != expected:
+    raise RuntimeError("PPTA DR3 clock checksum mismatch")
+
+destination = Path(os.environ["TEMPO2"]) / "clock/pks2gps.clk"
+destination.write_bytes(data)
+print("Installed verified PPTA DR3 clock:", destination)
+PY
+
+    sha256sum "$TEMPO2"/clock/*.clk \
+        > /opt/tau_eos_radius/clock-files.sha256
+
+    "${CONDA_PREFIX}/bin/python" - <<'PY'
+import discovery, jax, pint, libstempo, enterprise.pulsar, sksparse.cholmod
+import numpy as np
+import psrspin_core
+assert np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant
+registrations = psrspin_core.ffi_registrations()
+assert set(registrations) == {"psrspin_whiten", "psrspin_whiten_pullback"}
+for name, capsule in registrations.items():
+    jax.ffi.register_ffi_target(name, capsule, platform="cpu")
+print(jax.devices())
+PY
+
+    BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "export BUILD_DATE=\"${BUILD_DATE}\"" >> "${APPTAINER_ENVIRONMENT}"
+    echo 'export BUILD_RECIPE="containers/timing_env-rust.def"' >> "${APPTAINER_ENVIRONMENT}"
+    micromamba list -n base > /opt/tau_eos_radius/conda-packages.txt
+
+    apt-get clean all -y
+    rm -rf /var/lib/apt/lists/*
+
+%environment
+    export CONDA_PREFIX=/opt/conda
+    export TEMPO2_PREFIX="${CONDA_PREFIX}"
+    export TEMPO2="${TEMPO2_PREFIX}/share/tempo2"
+    export PATH="${CONDA_PREFIX}/bin:$PATH"
+    export PYTHONNOUSERSITE=1
+    export JAX_ENABLE_X64=1
+
+%runscript
+    if [ "$#" -eq 0 ]; then
+        echo "timing_env-rust container built ${BUILD_DATE:-unknown} from ${BUILD_RECIPE:-unknown}"
+        echo "Run a command with: apptainer run <image.sif> <command>"
+        exit 0
+    fi
+    exec "$@"
